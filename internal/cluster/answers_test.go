@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -97,7 +98,7 @@ func checkStoredAnswers(t *testing.T, from string, store zones.Reader, answers [
 	access, log := settings.NewStore(), slog.New(slog.DiscardHandler)
 	served := make(chan error, 1)
 	go func() {
-		served <- listener.Serve(ctx, wire.Handlers{Query: query.Handler(access, store, filtering.NewStore(networks.NewStore()), nil, forward.New(ctx, access, log))}, log)
+		served <- listener.Serve(ctx, wire.Handlers{Query: query.Handler(access, store, filtering.NewStore(networks.NewStore()), nil, forward.New(ctx, access, events.NewStream(), log))}, log)
 	}()
 	defer func() {
 		stop()
