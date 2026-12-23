@@ -113,7 +113,7 @@ func (l *Listener) Serve(ctx context.Context, handler Handler, log *slog.Logger)
 	s := &server{handler, log}
 	udp, tcp := s.newServer(), s.newServer()
 	udp.PacketConn = l.udp
-	tcp.Listener = netutil.LimitListener(l.tcp, maxTCPConnections)
+	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {

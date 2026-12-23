@@ -21,6 +21,8 @@ const (
 	// Most clients give up after 5 seconds, so a later answer is of no use.
 	answerTimeout  = 4500 * time.Millisecond
 	attemptTimeout = 1500 * time.Millisecond
+	// A failure is kept too, so that retries do not add to the trouble (RFC 9520).
+	failureSeconds = 1
 	// A lost packet is common enough to ask a silent upstream again.
 	rounds = 2
 	// While upstreams are silent, questions pile up. Each takes a goroutine and
@@ -71,7 +73,11 @@ func (f *Forwarder) Answer(q wire.Query) wire.Response {
 		if response, ok := f.cached(q); ok {
 			return response, nil
 		}
-		return f.ask(q)
+		response, err := f.ask(q)
+		if err != nil {
+			f.cache.put(k, failure, failureSeconds)
+		}
+		return response, err
 	})
 	if err != nil {
 		f.warn("no upstream answered", err)
@@ -104,8 +110,8 @@ func (f *Forwarder) ask(q wire.Query) (wire.Response, error) {
 	servers := f.servers()
 	for range rounds {
 		var silent []netip.AddrPort
-		for _, server := range servers {
-			response, seconds, err := exchange(ctx, server, q)
+		for i, server := range servers {
+			response, seconds, err := exchange(ctx, share(ctx, len(servers)-i), server, q)
 			if err == nil {
 				f.keep(q, response, seconds)
 				return response, nil
@@ -123,8 +129,14 @@ func (f *Forwarder) ask(q wire.Query) (wire.Response, error) {
 	return wire.Response{}, failures
 }
 
-func exchange(ctx context.Context, server netip.AddrPort, q wire.Query) (wire.Response, uint32, error) {
-	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
+// share gives each of the upstreams still to ask the same part of the time left.
+func share(ctx context.Context, upstreams int) time.Duration {
+	deadline, _ := ctx.Deadline()
+	return min(attemptTimeout, time.Until(deadline)/time.Duration(upstreams))
+}
+
+func exchange(ctx context.Context, timeout time.Duration, server netip.AddrPort, q wire.Query) (wire.Response, uint32, error) {
+	attempt, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := wire.Exchange(attempt, server, q)
 	if err != nil {

@@ -109,11 +109,11 @@ func (c *cache) remove(element *list.Element) {
 
 func sizeOf(k key, response wire.Response) int {
 	// Measured, and rounded up.
-	const perEntry, perRecord = 500, 250
+	const perEntry, perRecord = 500, 100
 	size := perEntry + len(k.name)
 	for _, section := range [][]wire.Record{response.Answer, response.Authority} {
 		for _, r := range section {
-			size += perRecord + 2*r.Size()
+			size += perRecord + r.MemorySize()
 		}
 	}
 	return size

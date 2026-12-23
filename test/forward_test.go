@@ -1,7 +1,10 @@
 package test
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -478,5 +481,113 @@ func TestClientsOutsideTheAllowedRangesAreRefused(t *testing.T) {
 	}
 	if got := codes(); !slices.Equal(got, allowed) {
 		t.Errorf("after a reset the answers are %v", got)
+	}
+}
+
+func TestWorkingUpstreamIsReachedPastSeveralSilentOnes(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	for i := range 4 {
+		silent := startUpstream(t, func(upstreamQuery) *dnsmessage.Message { return nil })
+		createUpstream(t, node, fmt.Sprintf("%d-silent", i), silent.address)
+	}
+	good := startUpstream(t, func(q upstreamQuery) *dnsmessage.Message { return q.reply(addressRecord(q.name(), 60, 1)) })
+	createUpstream(t, node, "good", good.address)
+	start := time.Now()
+	requireAnswer(t, clientQuery{name: "www.example."}.ask(t, node), "www.example. 60 A 192.0.2.1")
+	if passed := time.Since(start); passed > 5*time.Second {
+		t.Errorf("the answer took %s", passed)
+	}
+}
+
+func TestFailureIsNotAskedAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message { return q.negative(dnsmessage.RCodeServerFailure) })
+	start := time.Now()
+	for range 5 {
+		if got := (clientQuery{name: "www.example."}).ask(t, node); got.RCode != dnsmessage.RCodeServerFailure {
+			t.Errorf("answered %+v", got)
+		}
+	}
+	if asked := len(upstream.queries()); asked > 1+int(time.Since(start)/time.Second) {
+		t.Errorf("the upstream was asked %d times", asked)
+	}
+	for len(upstream.queries()) < 2 {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("the upstream is never asked again")
+		}
+		clientQuery{name: "www.example."}.ask(t, node)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestDNAMEOfTheNameItselfAnswersANY(t *testing.T) {
+	t.Parallel()
+	node, _ := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+		return q.reply(rawRecord("old.example.", typeDNAME, 60, labels("new", "example")))
+	})
+	for range 2 {
+		if got := (clientQuery{name: "old.example.", recordType: dnsmessage.TypeALL}).ask(t, node); len(got.Answers) != 1 {
+			t.Errorf("answered %+v", got)
+		}
+	}
+}
+
+func TestUpstreamAnswerLargerThanItMayBeIsAskedAgainOverTCP(t *testing.T) {
+	t.Parallel()
+	const records = 400
+	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+		var all []dnsmessage.Resource
+		for i := range records {
+			all = append(all, addressRecord(q.name(), 60, byte(i)))
+		}
+		return q.reply(all...)
+	})
+	var got dnsmessage.Message
+	if err := got.Unpack(exchange(t, "tcp", node.DNSAddresses[0], clientQuery{name: "big.example."}.pack(t))); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Answers) != records {
+		t.Errorf("answered %s with %d records", got.RCode, len(got.Answers))
+	}
+	upstream.requireQueries(t, "an answer that is cut off", 2)
+}
+
+func TestClientThatStopsSendingOverTCPStillGetsItsAnswers(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	node, _ := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+		<-release
+		return q.reply(addressRecord(q.name(), 60, 1))
+	})
+	connection, err := net.Dial("tcp", node.DNSAddresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	const questions = 3
+	for i := range questions {
+		packet := clientQuery{name: fmt.Sprintf("host%d.example.", i)}.pack(t)
+		if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := connection.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	// Gives the node time to notice the end. The test passes without it, but
+	// would then not always catch a node that hangs up.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	replies, err := io.ReadAll(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range questions {
+		if len(replies) < 2 || len(replies) < 2+int(binary.BigEndian.Uint16(replies)) {
+			t.Fatalf("only %d answers came back", i)
+		}
+		replies = replies[2+int(binary.BigEndian.Uint16(replies)):]
 	}
 }

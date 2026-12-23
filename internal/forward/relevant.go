@@ -86,13 +86,14 @@ func answers(r wire.Record, q wire.Query, chain []wire.Name) bool {
 		recordType = covered
 	}
 	owner := r.Name.Key()
+	last := chain[len(chain)-1]
 	switch {
-	case recordType == wire.TypeDNAME && q.Type != wire.TypeDNAME:
+	case owner == last && (recordType == q.Type || q.Type == wire.TypeANY):
+		return true
+	case recordType == wire.TypeDNAME:
 		return slices.ContainsFunc(chain[:len(chain)-1], func(name wire.Name) bool { return name != owner && isIn(name, owner) })
-	case owner == chain[len(chain)-1]:
-		return recordType == q.Type || q.Type == wire.TypeANY
 	default:
-		return recordType == wire.TypeCNAME && slices.Contains(chain, owner)
+		return recordType == wire.TypeCNAME && owner != last && slices.Contains(chain, owner)
 	}
 }
 
@@ -132,7 +133,11 @@ func isIn(name, domain wire.Name) bool {
 	return ok
 }
 
+// shortestTTL is 0 without records.
 func shortestTTL(response wire.Response) uint32 {
+	if len(response.Answer)+len(response.Authority) == 0 {
+		return 0
+	}
 	shortest := ^uint32(0)
 	for _, section := range [][]wire.Record{response.Answer, response.Authority} {
 		for _, r := range section {

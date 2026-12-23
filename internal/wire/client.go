@@ -13,6 +13,9 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// truncatedFlag is the TC flag in the third byte of a message.
+const truncatedFlag = 0x02
+
 var errOtherQuestion = errors.New("the answer is to another question")
 
 // Exchange asks a server a question, over UDP and then over TCP if the answer
@@ -74,11 +77,15 @@ func exchange(ctx context.Context, network string, server netip.AddrPort, query 
 // readDatagram waits for the answer and ignores any other packet, because
 // anyone can send one.
 func readDatagram(connection net.Conn, query *dns.Msg) (*dns.Msg, error) {
-	buffer := make([]byte, dns.MsgPrefixSize+dns.DefaultMsgSize)
+	buffer := make([]byte, dns.MsgPrefixSize+4096)
 	for {
 		n, err := connection.Read(buffer[dns.MsgPrefixSize:])
 		if err != nil {
 			return nil, err
+		}
+		if n == len(buffer)-dns.MsgPrefixSize {
+			// The rest was lost, because the server ignores the size it was told.
+			buffer[dns.MsgPrefixSize+2] |= truncatedFlag
 		}
 		answer, err := decodeAnswer(buffer[:dns.MsgPrefixSize+n], query)
 		if !errors.Is(err, errOtherQuestion) {
@@ -179,5 +186,27 @@ func (d Data) NegativeTTL() (seconds uint32, ok bool) {
 	return soa.Minttl, true
 }
 
-// Size is about how many bytes the record takes in a message.
-func (r Record) Size() int { return r.Data.rr.Len() }
+// MemorySize is about how many bytes the record's data takes in memory, and
+// never much less. A list can take far more there than in a message: an empty
+// TXT string is one byte in one and sixteen in the other.
+func (r Record) MemorySize() int {
+	const header, perString, perListItem, worstCase = 100, 16, 16, 32
+	size := header + 2*r.Data.rr.Len()
+	switch rr := r.Data.rr.(type) {
+	case *dns.A, *dns.AAAA, *dns.CNAME, *dns.DNAME, *dns.NS, *dns.PTR, *dns.MX, *dns.SOA, *dns.SRV,
+		*dns.DS, *dns.DNSKEY, *dns.RRSIG, *dns.RFC3597:
+		return size
+	case *dns.TXT:
+		size += perListItem * cap(rr.Txt)
+		for _, text := range rr.Txt {
+			size += perString + 2*len(text)
+		}
+		return size
+	case *dns.NSEC:
+		return size + 2*cap(rr.TypeBitMap)
+	case *dns.NSEC3:
+		return size + 2*cap(rr.TypeBitMap)
+	default:
+		return header + worstCase*rr.Len()
+	}
+}
