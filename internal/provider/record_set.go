@@ -66,11 +66,7 @@ func (r *recordSetResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "All the values of one name and record type in one zone.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:      true,
-				Description:   recordSetIDText,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"id":       idAttribute(recordSetIDText),
 			"zone_id":  schema.StringAttribute{Required: true, Description: recordZoneText, PlanModifiers: replace},
 			"name":     schema.StringAttribute{Required: true, Description: recordNameText, PlanModifiers: []planmodifier.String{replaceIfOtherName()}},
 			"type":     schema.StringAttribute{Optional: true, Computed: true, Description: recordTypeText + " Needed with values. Another type replaces the record set."},

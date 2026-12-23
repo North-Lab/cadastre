@@ -4,6 +4,7 @@ package query
 import (
 	"net/netip"
 
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -11,6 +12,11 @@ import (
 // Access says which clients may ask.
 type Access interface {
 	Allows(client netip.Addr) bool
+}
+
+// Filter says which names a client is refused.
+type Filter interface {
+	RulesFor(client netip.Addr) *filtering.Rules
 }
 
 // Answerer answers questions that no local zone answers.
@@ -21,8 +27,9 @@ type Answerer interface {
 }
 
 // Handler answers allowed clients from the local zones first, and then from
-// elsewhere, which asks upstreams. A local CNAME can lead from one to the other.
-func Handler(access Access, local zones.Reader, elsewhere Answerer) wire.Handler {
+// elsewhere, which asks upstreams, if the filter does not block the name. A local
+// CNAME can lead from one to the other.
+func Handler(access Access, local zones.Reader, filter Filter, elsewhere Answerer) wire.Handler {
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
 			return wire.Response{Code: wire.Refused}
@@ -30,27 +37,36 @@ func Handler(access Access, local zones.Reader, elsewhere Answerer) wire.Handler
 		forwards := elsewhere.Enabled()
 		response := wire.Response{Code: wire.Refused}
 		if q.Type.IsForOneAnswer() {
-			response = resolve(q, local, elsewhere, forwards)
+			response = resolve(q, local, filter, elsewhere, forwards)
 		}
 		response.RecursionAvailable = forwards
 		return response
 	}
 }
 
-func resolve(q wire.Query, local zones.Reader, elsewhere Answerer, forwards bool) wire.Response {
+func resolve(q wire.Query, local zones.Reader, filter Filter, elsewhere Answerer, forwards bool) wire.Response {
 	found, elsewhereName := local.Lookup(q)
 	if elsewhereName == "" {
 		return found
 	}
-	response := wire.Response{Code: wire.Refused}
-	if forwards {
-		q.Name = elsewhereName
-		response = elsewhere.Answer(q)
-		// A name error would also deny the local names below this one (RFC 8020).
-		// With CNAMEs in the answer, it is about the name that they lead to.
-		if response.Code == wire.NameError && len(response.Answer) == 0 && local.HasNamesIn(elsewhereName) {
-			response.Code, response.AuthenticatedData = wire.Success, false
+	q.Name = elsewhereName
+	ask := func(q wire.Query) wire.Response {
+		if !forwards {
+			return wire.Response{Code: wire.Refused}
 		}
+		return elsewhere.Answer(q)
+	}
+	var response wire.Response
+	if len(found.Answer) == 0 {
+		response = filtered(q, filter.RulesFor(q.Client), ask)
+	} else {
+		// The name asked for is local, so filtering must not break where it leads.
+		response = ask(q)
+	}
+	// A name error would also deny the local names below this one (RFC 8020).
+	// With CNAMEs in the answer, it is about the name that they lead to.
+	if response.Code == wire.NameError && len(response.Answer) == 0 && local.HasNamesIn(elsewhereName) {
+		response.Code, response.AuthenticatedData = wire.Success, false
 	}
 	switch {
 	case len(found.Answer) == 0:
