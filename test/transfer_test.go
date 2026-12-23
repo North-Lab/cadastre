@@ -90,6 +90,7 @@ func TestLargestRecordIsTransferred(t *testing.T) {
 func TestIncrementalTransferGetsTheWholeZoneUnlessTheClientHasIt(t *testing.T) {
 	t.Parallel()
 	node, zone, key := startWithTransferKey(t)
+	requireRecords(t, "an empty zone", key.transfer(t, node, transferRequest("home.example", typeIXFR, rawSOA("home.example", 0))))
 	createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
 	current := uint32(serial(t, node, zone.Id))
 	whole := "www.home.example. 60 A 192.0.2.1"

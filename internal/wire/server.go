@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"golang.org/x/net/netutil"
+
+	"github.com/North-Lab/cadastre/internal/logs"
 )
 
 const (
@@ -132,8 +134,8 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 // Serve answers messages until the context ends, and then releases the address.
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
-	s := &server{handlers.Query, handlers.Updates, handlers.Transfers, log}
-	udp, tcp := s.newServer(), s.newServer()
+	s := newServer(handlers, log)
+	udp, tcp := s.forLibrary(), s.forLibrary()
 	udp.PacketConn = l.udp
 	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
 
@@ -173,9 +175,19 @@ type server struct {
 	updates   Updater
 	transfers Transferrer
 	log       *slog.Logger
+	// sending has a place for each zone transfer that is under way.
+	sending chan struct{}
+	tooMany logs.Throttle
 }
 
-func (s *server) newServer() *dns.Server {
+func newServer(handlers Handlers, log *slog.Logger) *server {
+	return &server{
+		handler: handlers.Query, updates: handlers.Updates, transfers: handlers.Transfers, log: log,
+		sending: make(chan struct{}, maxTransfers),
+	}
+}
+
+func (s *server) forLibrary() *dns.Server {
 	server := dns.NewServer()
 	server.UDPSize = udpQuerySize
 	server.ReadTimeout = tcpReadTimeout
@@ -225,11 +237,11 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		m.UDPSize = udpQuerySize
 	}
 	if m.Opcode == dns.OpcodeUpdate && m.Version == 0 {
-		s.serveUpdate(w, m)
+		s.serveUpdate(w, m, limit)
 		return
 	}
 	if s.transfers != nil && m.Version == 0 && asksForTransfer(m) {
-		s.serveTransfer(ctx, w, m)
+		s.serveTransfer(ctx, w, m, limit)
 		return
 	}
 	s.reply(w, m, s.answer(w, m), limit)

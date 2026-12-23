@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -75,32 +76,46 @@ func (w recordingWriter) Write(p []byte) (int, error) { return w.conn.Write(p) }
 
 func (w recordingWriter) Close() error { return w.conn.Close() }
 
+func newRecordingWriter() (recordingWriter, *recorder) {
+	sent := &recorder{}
+	return recordingWriter{conn: &halfCloseConn{Conn: sent, replied: make(chan struct{}, 1)}}, sent
+}
+
+func (r *recorder) replies() [][]byte {
+	var replies [][]byte
+	for stream := r.written.Bytes(); len(stream) > 0; {
+		size := 2 + int(binary.BigEndian.Uint16(stream))
+		replies = append(replies, stream[2:size])
+		stream = stream[size:]
+	}
+	return replies
+}
+
 // Respond returns the replies to one message over TCP, from the same steps as the
 // server's, which is all in one goroutine. The error is about something that no
 // message may cause, such as a panic. A message that the server does not accept
 // has no replies.
 func Respond(handlers Handlers, packet []byte) ([][]byte, error) {
 	var log bytes.Buffer
-	s := &server{handlers.Query, handlers.Updates, handlers.Transfers, slog.New(slog.NewTextHandler(&log, nil))}
+	replies, err := newServer(handlers, slog.New(slog.NewTextHandler(&log, nil))).respond(packet)
+	if log.Len() > 0 {
+		return nil, fmt.Errorf("the server logged %s", log.String())
+	}
+	return replies, err
+}
+
+func (s *server) respond(packet []byte) ([][]byte, error) {
 	m := &dns.Msg{Data: append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)}
 	m.Options = dns.MsgOptionUnpackQuestion
 	if m.Unpack() != nil || s.accept(m) != dns.MsgAccept {
 		return nil, nil
 	}
 	m.Options = dns.MsgOptionUnpack
-	var sent recorder
-	s.ServeDNS(context.Background(), recordingWriter{conn: &halfCloseConn{Conn: &sent, replied: make(chan struct{}, 1)}}, m)
-	if log.Len() > 0 {
-		return nil, fmt.Errorf("the server logged %s", log.String())
-	}
-	var replies [][]byte
-	for stream := sent.written.Bytes(); len(stream) > 0; {
-		size := 2 + int(binary.BigEndian.Uint16(stream))
-		replies = append(replies, stream[2:size])
-		stream = stream[size:]
-	}
+	w, sent := newRecordingWriter()
+	s.ServeDNS(context.Background(), w, m)
+	replies := sent.replies()
 	if len(replies) == 0 {
-		return nil, fmt.Errorf("the message has no reply")
+		return nil, errors.New("the message has no reply")
 	}
 	return replies, nil
 }
@@ -108,20 +123,23 @@ func Respond(handlers Handlers, packet []byte) ([][]byte, error) {
 // Reply is what a client reads from the replies to one message.
 type Reply struct {
 	Code Code
-	// IsSigned is whether every message has a signature, which was good.
+	// IsSigned is whether the request and every reply have a signature. Those of
+	// the replies are good.
 	IsSigned bool
 	Answer   []Record
 }
 
-// ReadReplies decodes the replies to a signed request, and checks what it can
+// ReadReplies decodes the replies to a request, and checks what it can
 // without knowing the question.
 func ReadReplies(request []byte, replies [][]byte, key Key) (Reply, error) {
-	result := Reply{IsSigned: true}
+	result := Reply{}
 	asked := &dns.Msg{Data: append(make([]byte, 2), request...)}
-	if err := asked.Unpack(); err != nil {
-		return Reply{}, err
+	var options dns.TSIGOption
+	// The rest of a broken message can hide the signature that was put after it.
+	if err := asked.Unpack(); err == nil && signatureOf(asked) != nil {
+		options.RequestMAC = signatureOf(asked).MAC
+		result.IsSigned = true
 	}
-	options := dns.TSIGOption{RequestMAC: signatureOf(asked).MAC}
 	for i, reply := range replies {
 		m := &dns.Msg{Data: append(make([]byte, 2), reply...)}
 		if err := m.Unpack(); err != nil {
@@ -132,6 +150,8 @@ func ReadReplies(request []byte, replies [][]byte, key Key) (Reply, error) {
 		}
 		if t := signatureOf(m); t == nil || t.MACSize == 0 {
 			result.IsSigned = false
+		} else if options.RequestMAC == "" {
+			return Reply{}, fmt.Errorf("reply %d has a signature, and the request does not", i)
 		} else if err := dns.TSIGVerify(m, signer{key}, &options); err != nil {
 			return Reply{}, fmt.Errorf("reply %d, with the MAC %s: %w", i, hex.EncodeToString([]byte(t.MAC)), err)
 		}

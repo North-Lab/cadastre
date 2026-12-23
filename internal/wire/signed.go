@@ -24,12 +24,14 @@ type signedRequest struct {
 	key       Key
 	signature *dns.TSIG
 	layout    messageLayout
+	// limit is the size of the largest reply that the client takes.
+	limit int
 }
 
 // authenticate checks who sent a message. It returns false once it has answered
 // one that is refused.
-func (s *server) authenticate(w dns.ResponseWriter, m *dns.Msg, keys Keys) (signedRequest, bool) {
-	r := signedRequest{client: clientAddress(w.RemoteAddr()), signature: signatureOf(m)}
+func (s *server) authenticate(w dns.ResponseWriter, m *dns.Msg, keys Keys, limit int) (signedRequest, bool) {
+	r := signedRequest{client: clientAddress(w.RemoteAddr()), signature: signatureOf(m), limit: limit}
 	if !keys.Allows(r.client) {
 		s.replyUnsigned(w, m, Refused, nil)
 		return r, false
@@ -53,11 +55,11 @@ func (s *server) authenticate(w dns.ResponseWriter, m *dns.Msg, keys Keys) (sign
 	switch code := verify(m, r.signature, r.key); code {
 	case Success:
 		return r, true
-	case BadTime, BadTruncation:
-		s.refuse(w, m, keys, r, code)
-	default:
+	case FormatError:
 		keys.LogRefusal(r.client, r.keyName, code)
 		s.replyUnsigned(w, m, code, r.signature)
+	default:
+		s.refuse(w, m, keys, r, code)
 	}
 	return r, false
 }
@@ -83,12 +85,23 @@ func (s *server) replyUnsigned(w dns.ResponseWriter, m *dns.Msg, code Code, sign
 	m.WriteTo(w)
 }
 
+// replySigned signs the response, unless it says that the key or the signature is
+// bad. That can also turn out later, if the key changes in the meantime.
 func (s *server) replySigned(w dns.ResponseWriter, m *dns.Msg, response Response, r signedRequest) {
-	becomeResponse(m)
 	code := response.Code
+	if code == BadKey || code == BadSignature {
+		s.replyUnsigned(w, m, code, r.signature)
+		return
+	}
+	becomeResponse(m)
 	response.Code = headerCode(code)
 	fill(m, response)
-	if err := r.sign(m, code, &dns.TSIGOption{RequestMAC: r.signature.MAC}); err != nil {
+	err := r.sign(m, code, &dns.TSIGOption{RequestMAC: r.signature.MAC})
+	if err == nil && len(response.Answer) > 0 && len(m.Data)-dns.MsgPrefixSize > r.limit {
+		m.Answer, m.Truncated = nil, true
+		err = r.sign(m, code, &dns.TSIGOption{RequestMAC: r.signature.MAC})
+	}
+	if err != nil {
 		s.logUnpackable(m, err)
 		return
 	}

@@ -19,6 +19,8 @@ func (n *Node) Transfer(from wire.Transfer) ([]wire.Record, zones.Outcome, error
 	switch {
 	case err != nil:
 		return nil, zones.Outcome{Code: wire.BadKey, Reason: err.Error()}, nil
+	case from.Key.Version != key.SecretVersion:
+		return nil, zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}, nil
 	case !key.ZoneTransfers:
 		return nil, zones.Outcome{Code: wire.Refused, Reason: "the key has no permission for zone transfers"}, nil
 	case !limits.AllowsZone(from.Zone):

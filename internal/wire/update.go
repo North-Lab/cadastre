@@ -69,8 +69,8 @@ type Step struct {
 	Value  Data
 }
 
-func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg) {
-	r, ok := s.authenticate(w, m, s.updates)
+func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg, limit int) {
+	r, ok := s.authenticate(w, m, s.updates, limit)
 	if !ok {
 		return
 	}

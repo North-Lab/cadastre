@@ -367,13 +367,15 @@ It gets every record of the zone, also those that the key's `names` and `types` 
 
 A request for only the changes since a serial number (IXFR, RFC 1995) gets the whole zone too. If the client already has the latest version, it gets only the SOA record, and also over UDP, which tells it to ask again over TCP. The node does not tell other servers about changes with NOTIFY.
 
+If you delete a zone and create it again, its serial number starts at 1. Delete the copies that other servers made of the old zone, or they keep it as the newer one.
+
 | Answer | Why |
 |---|---|
 | `REFUSED` | The request is not signed, the key does not have `zone_transfers` or the zone, or an AXFR came over UDP. Or the client is outside the list of [who may ask](#choose-who-may-ask). |
 | `NOTAUTH` with `BADKEY`, `BADSIG` or `BADTIME` | As for [an update](#let-dns-software-change-records), but the same request can come again. |
 | `NOTAUTH` alone | There is no such zone. |
 | `FORMERR` | An IXFR does not have the SOA record of the version that the client has. |
-| `SERVFAIL` | The node has not loaded its zones, or a record is so large that it does not fit in a message with its signature. The log says which. |
+| `SERVFAIL` | The node is sending 32 zones on this address already, has not loaded its state, or has a record so large that it does not fit in a message with its signature. The log says which. |
 
 The node logs `a zone transfer was refused` with the reason, at most once a minute.
 

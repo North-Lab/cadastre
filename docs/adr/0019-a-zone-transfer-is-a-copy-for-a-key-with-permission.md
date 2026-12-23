@@ -27,10 +27,13 @@ Tools such as ExternalDNS read a whole zone with AXFR (RFC 5936) before they dec
 
 - An AXFR over UDP, which RFC 5936 does not define, gets REFUSED.
 - A repeated request is answered again, unlike a repeated update. It changes nothing, and whoever could copy the request could also read the answer to it.
+- An IXFR of a zone without any record set gets its SOA record twice, which is that whole zone. dnspython takes this for a broken answer, while `dig` accepts it. An AXFR works with both.
 - An ordinary query that is signed gets an answer without a signature. No tool that we know needs one.
 
 ## Consequences
 
 - A record of nearly 64 KiB might not fit in a message beside a signature with a very long key name. The transfer then fails with SERVFAIL before it starts.
 - The library closes a connection when no query has come for a while, and gives each write half a second. Our connections keep both from ending a transfer that is under way.
+- One address sends at most 32 zones at once, and one connection one. The next request gets SERVFAIL, or waits for its connection. Otherwise a client that reads slowly could fill the memory with copies.
+- A zone that is deleted and created again starts at serial number 1. A server that copied the old one with IXFR then thinks that it has a newer version, until its copy is deleted.
 - Nothing tells another DNS server about a change, so one that copies zones from Cadastre has to ask by itself.

@@ -117,10 +117,6 @@ func (z *fuzzedZones) send(t *testing.T, packet []byte) (reply wire.Reply, accep
 	}
 	reply, err = wire.ReadReplies(signed, replies, fuzzKey)
 	if err != nil {
-		// A request that cannot be decoded gets FORMERR, which needs no reading.
-		if len(replies) == 1 && replies[0][3]&0xF == byte(wire.FormatError) {
-			return wire.Reply{Code: wire.FormatError}, true
-		}
 		t.Fatal(err)
 	}
 	return reply, true
@@ -277,7 +273,11 @@ func FuzzSignature(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(replies) > 1 || len(replies) == 1 && replies[0][3]&0xF == byte(wire.Success) || z.updates > 0 || !reflect.DeepEqual(z.store.Snapshot(), before) {
+		reply, err := wire.ReadReplies(packet, replies, fuzzKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(replies) > 0 && reply.Code == wire.Success || z.updates > 0 || !reflect.DeepEqual(z.store.Snapshot(), before) {
 			t.Fatalf("a message without a good signature had an effect, and %d replies: %x", len(replies), replies)
 		}
 	})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"codeberg.org/miekg/dns"
 )
@@ -13,6 +14,10 @@ import (
 // transferMessageSize is about how large the messages of a transfer get. Names
 // further on could not be compressed, because a pointer reaches no more than this.
 const transferMessageSize = 16 << 10
+
+// maxTransfers is how many can be under way at once on one address, each with a
+// list of the zone's records.
+const maxTransfers = 32
 
 // Transferrer gives the zones that clients ask for with AXFR (RFC 5936) or IXFR
 // (RFC 1995).
@@ -38,8 +43,8 @@ func asksForTransfer(m *dns.Msg) bool {
 	return t == TypeAXFR || t == TypeIXFR
 }
 
-func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns.Msg) {
-	r, ok := s.authenticate(w, m, s.transfers)
+func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns.Msg, limit int) {
+	r, ok := s.authenticate(w, m, s.transfers, limit)
 	if !ok {
 		return
 	}
@@ -58,6 +63,20 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 		s.refuse(w, m, s.transfers, r, Refused)
 		return
 	}
+	if isStream {
+		end := stream.startTransfer()
+		defer end()
+	}
+	select {
+	case s.sending <- struct{}{}:
+		defer func() { <-s.sending }()
+	default:
+		if s.tooMany.Allows(time.Now()) {
+			s.log.Warn("too many zone transfers are under way", "client", r.client.Unmap().String(), "key", string(r.keyName))
+		}
+		s.replySigned(w, m, Response{Code: ServerFailure}, r)
+		return
+	}
 	records, code := s.transfers.Transfer(Transfer{Client: r.client, KeyName: r.keyName, Key: r.key, Zone: Name(question.Header().Name)})
 	if code != Success {
 		s.replySigned(w, m, Response{Code: code}, r)
@@ -69,7 +88,7 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 		s.replySigned(w, m, Response{Authoritative: true, Answer: records[:1]}, r)
 		return
 	}
-	s.sendTransfer(ctx, stream, w, m, r, toRRs(records))
+	s.sendTransfer(ctx, stream, w, m, r, records)
 }
 
 // heldSOA returns the SOA record of the version that the client of an IXFR has.
@@ -89,9 +108,9 @@ func isCurrent(held *dns.SOA, latest Record) bool {
 // sendTransfer signs every message, each with the MAC of the one before it (RFC
 // 8945, section 5.3.1). Once it has started, it can report an error only by
 // closing the connection.
-func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.ResponseWriter, m *dns.Msg, r signedRequest, records []dns.RR) {
+func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.ResponseWriter, m *dns.Msg, r signedRequest, records []Record) {
 	zone := m.Question[0].Header().Name
-	if room := r.roomInMessage(); slices.ContainsFunc(records, func(rr dns.RR) bool { return rr.Len() > room }) {
+	if room := r.roomInMessage(); slices.ContainsFunc(records, func(record Record) bool { return record.size() > room }) {
 		s.log.Error("a zone transfer failed", "zone", zone, "key", string(r.keyName), "error", errRecordTooLarge)
 		s.replySigned(w, m, Response{Code: ServerFailure}, r)
 		return
@@ -104,7 +123,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.
 	options := dns.TSIGOption{RequestMAC: r.signature.MAC}
 	for len(records) > 0 {
 		n := countForMessage(records)
-		m.Answer, records = records[:n], records[n:]
+		m.Answer, records = toRRs(records[:n]), records[n:]
 		if err := r.sign(m, Success, &options); err != nil {
 			s.log.Error("a zone transfer broke off", "zone", zone, "key", string(r.keyName), "error", fmt.Errorf("packing a message: %w", err))
 			stream.Close()
@@ -123,10 +142,10 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.
 
 // countForMessage returns how many of the records go in the next message, which
 // is at least one.
-func countForMessage(records []dns.RR) int {
+func countForMessage(records []Record) int {
 	size := 0
-	for i, rr := range records {
-		if size += rr.Len(); size > transferMessageSize && i > 0 {
+	for i, record := range records {
+		if size += record.size(); size > transferMessageSize && i > 0 {
 			return i
 		}
 	}

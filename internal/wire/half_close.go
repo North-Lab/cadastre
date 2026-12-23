@@ -38,9 +38,12 @@ type halfCloseConn struct {
 
 	// writing makes each reply's deadline its own.
 	writing sync.Mutex
+	// transferring lets a client have one zone transfer at a time.
+	transferring sync.Mutex
 
-	mu      sync.Mutex
-	replies int
+	mu        sync.Mutex
+	replies   int
+	transfers int
 }
 
 // SetDeadline leaves writes alone. The library calls it before it waits for the
@@ -51,11 +54,39 @@ func (c *halfCloseConn) SetDeadline(at time.Time) error { return c.Conn.SetReadD
 // is too short for a zone transfer over a slow network.
 func (c *halfCloseConn) SetWriteDeadline(time.Time) error { return nil }
 
-// Read holds back the end of the stream until every query has its reply.
+// startTransfer waits for the client's earlier zone transfers. Until the caller
+// ends this one, the connection stays open even if no query comes.
+func (c *halfCloseConn) startTransfer() (end func()) {
+	count := func(n int) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.transfers += n
+	}
+	count(1)
+	c.transferring.Lock()
+	return func() {
+		c.transferring.Unlock()
+		count(-1)
+	}
+}
+
+func (c *halfCloseConn) isTransferring() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transfers > 0
+}
+
+// Read holds back the end of the stream until every query has its reply. While
+// there is a zone transfer it goes on reading, because closing a connection with
+// a query that nobody read would also throw away the rest of the zone.
 func (c *halfCloseConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	for n == 0 && errors.Is(err, os.ErrDeadlineExceeded) && c.isTransferring() {
+		c.Conn.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
+		n, err = c.Conn.Read(p)
+	}
 	c.queries.add(p[:n])
-	if errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
+	if errors.Is(err, io.EOF) {
 		c.waitForReplies()
 	}
 	return n, err
