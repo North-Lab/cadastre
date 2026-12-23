@@ -88,7 +88,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}
 }
 
-// The files in testdata are in the format of the first version. A node must always
+// The files in testdata start in the format of the first version. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.
 func TestStoredLogAndSnapshotStillLoad(t *testing.T) {

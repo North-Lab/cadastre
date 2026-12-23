@@ -205,7 +205,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 			return RecordSet{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID)}
 		}
 	}
-	if err := checkCNAME(place, len(labels) == 0, parsed.recordType); err != nil {
+	if err := z.checkPlace(parsed.name, labels, parsed.recordType); err != nil {
 		return RecordSet{}, err
 	}
 	if _, taken := z.sets[wanted.ID]; taken {
@@ -218,17 +218,38 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	return set.RecordSet, nil
 }
 
-// checkCNAME keeps a CNAME the only record set of its name (RFC 2181, section 10.1).
-func checkCNAME(place *heldName, atApex bool, wanted wire.Type) error {
+// checkPlace refuses a type that cannot be at a name, or beside what is there.
+func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) error {
+	atApex := len(labels) == 0
+	refuse := func(reason string) error { return &Problem{Conflict, "type", reason} }
 	switch {
 	case wanted == wire.TypeCNAME && atApex:
-		return &Problem{Conflict, "type", "a zone's own name cannot have a CNAME, because it has an SOA"}
-	case place == nil:
+		return refuse("a zone's own name cannot have a CNAME, because it has an SOA")
+	case wanted == wire.TypeDS && atApex:
+		return refuse("a zone's own name cannot have a DS, because that belongs in the zone above")
+	}
+	// Nothing can exist below a DNAME (RFC 6672, section 2.4).
+	for i := range labels {
+		if above := z.apex.find(labels[i+1:]); above != nil && above.sets[wire.TypeDNAME] != nil {
+			return &Problem{Conflict, "name", fmt.Sprintf("%q is below %q, whose DNAME redirects every name below it", name, above.sets[wire.TypeDNAME].Name)}
+		}
+	}
+	place := z.apex.find(labels)
+	if place == nil {
 		return nil
+	}
+	has := func(t wire.Type) bool { return place.sets[t] != nil }
+	switch {
+	// A CNAME is the only record set of its name (RFC 2181, section 10.1).
 	case wanted == wire.TypeCNAME && len(place.sets) > 0:
-		return &Problem{Conflict, "type", "a name with other record sets cannot have a CNAME"}
-	case place.sets[wire.TypeCNAME] != nil:
-		return &Problem{Conflict, "type", "a name with a CNAME cannot have other record sets"}
+		return refuse("a name with other record sets cannot have a CNAME")
+	case has(wire.TypeCNAME):
+		return refuse("a name with a CNAME cannot have other record sets")
+	case wanted == wire.TypeDNAME && len(place.children) > 0:
+		return refuse("a name cannot have a DNAME while names below it have record sets")
+	// RFC 6672, section 2.3.
+	case !atApex && (wanted == wire.TypeDNAME && has(wire.TypeNS) || wanted == wire.TypeNS && has(wire.TypeDNAME)):
+		return refuse("a name cannot have both a DNAME and NS records, unless it is the zone's own name")
 	}
 	return nil
 }
@@ -323,14 +344,14 @@ func parseSet(set RecordSet) (parsedSet, error) {
 	if err != nil {
 		return parsedSet{}, invalid("type", err)
 	}
-	if recordType == wire.TypeNS && isWildcard(name) {
-		return parsedSet{}, invalid("type", errors.New("a wildcard cannot have NS records, because their meaning is not defined (RFC 4592)"))
+	if isWildcard(name) && (recordType == wire.TypeNS || recordType == wire.TypeDNAME) {
+		return parsedSet{}, invalid("type", fmt.Errorf("a wildcard cannot have %s records, because their meaning is not defined (RFC 4592)", recordType))
 	}
 	if len(set.Values) == 0 {
 		return parsedSet{}, invalid("values", errors.New("a record set needs at least one value"))
 	}
-	if recordType == wire.TypeCNAME && len(set.Values) > 1 {
-		return parsedSet{}, invalid("values", errors.New("a name can have only one CNAME"))
+	if (recordType == wire.TypeCNAME || recordType == wire.TypeDNAME) && len(set.Values) > 1 {
+		return parsedSet{}, invalid("values", fmt.Errorf("a name can have only one %s", recordType))
 	}
 	parsed := parsedSet{name: name, key: name.Key(), recordType: recordType}
 	for i, text := range set.Values {
@@ -356,4 +377,15 @@ func (p parsedSet) records(owner wire.Name, ttl uint32) []wire.Record {
 		records[i] = wire.Record{Name: owner, TTL: ttl, Data: value}
 	}
 	return records
+}
+
+// SameValues reports whether two valid record sets have one type and mean the
+// same values, in any order and spelling.
+func (s RecordSet) SameValues(other RecordSet) bool {
+	a, errA := parseSet(s)
+	b, errB := parseSet(other)
+	if errA != nil || errB != nil || s.Type != other.Type || len(a.values) != len(b.values) {
+		return false
+	}
+	return !slices.ContainsFunc(a.values, func(value wire.Data) bool { return !slices.ContainsFunc(b.values, value.Equal) })
 }

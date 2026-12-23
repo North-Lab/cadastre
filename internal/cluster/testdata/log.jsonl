@@ -11,3 +11,8 @@
 {"zones":{"operation":"replace-zone","zone":{"id":"z1","name":"home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":0,"ttl":3600},"serial":0}}}
 {"zones":{"operation":"delete-record-set","record_set":{"id":"old","zone_id":"z1","name":"","type":"","ttl":0,"values":null}}}
 {"zones":{"operation":"delete-zone","zone":{"id":"z2","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"srv","zone_id":"z1","name":"_sip._tcp.home.example","type":"SRV","ttl":60,"values":["0 5 5060 Sip.home.example."]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"caa","zone_id":"z1","name":"types.home.example","type":"CAA","ttl":60,"values":["0 issue \"ca.example.net\""]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"https","zone_id":"z1","name":"types.home.example","type":"HTTPS","ttl":60,"values":["1 . port=8443 alpn=h2,h3"]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"sshfp","zone_id":"z1","name":"types.home.example","type":"SSHFP","ttl":60,"values":["4 1 00112233445566778899AABBCCDDEEFF00112233"]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"naptr","zone_id":"z1","name":"types.home.example","type":"NAPTR","ttl":60,"values":["100 10 \"s\" \"SIP+D2U\" \"\" ."]}}}

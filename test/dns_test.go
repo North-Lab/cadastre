@@ -141,7 +141,7 @@ func createZone(t *testing.T, node *harness.Node, settings client.ZoneSettings) 
 }
 
 func recordSet(name, recordType string, ttl int32, values ...string) client.RecordSetSettings {
-	return client.RecordSetSettings{Name: name, Type: client.RecordSetSettingsType(recordType), Ttl: ttl, Values: values}
+	return client.RecordSetSettings{Name: name, Type: recordType, Ttl: ttl, Values: values}
 }
 
 func createRecordSet(t *testing.T, node *harness.Node, zoneID string, settings client.RecordSetSettings) client.RecordSet {

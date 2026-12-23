@@ -10,36 +10,6 @@ import (
 	"codeberg.org/miekg/dns/rdata"
 )
 
-// Type is a record type, or a type that only a question can have.
-type Type uint16
-
-const (
-	TypeA     = Type(dns.TypeA)
-	TypeNS    = Type(dns.TypeNS)
-	TypeCNAME = Type(dns.TypeCNAME)
-	TypeSOA   = Type(dns.TypeSOA)
-	TypeMX    = Type(dns.TypeMX)
-	TypeTXT   = Type(dns.TypeTXT)
-	TypeAAAA  = Type(dns.TypeAAAA)
-	TypeDS    = Type(dns.TypeDS)
-	TypeIXFR  = Type(dns.TypeIXFR)
-	TypeAXFR  = Type(dns.TypeAXFR)
-	TypeANY   = Type(dns.TypeANY)
-)
-
-var storedTypes = map[string]Type{
-	"A": TypeA, "AAAA": TypeAAAA, "CNAME": TypeCNAME, "MX": TypeMX, "NS": TypeNS, "TXT": TypeTXT,
-}
-
-// ParseType reads the name of a type that a record set can have.
-func ParseType(text string) (Type, error) {
-	t, ok := storedTypes[text]
-	if !ok {
-		return 0, fmt.Errorf("%q is not a supported record type", text)
-	}
-	return t, nil
-}
-
 type Data struct {
 	rr     dns.RR
 	target Name
@@ -51,76 +21,6 @@ type Record struct {
 	Name Name
 	TTL  uint32
 	Data Data
-}
-
-// ParseData reads a value in zone-file syntax. Names in it must be full.
-func ParseData(t Type, text string) (Data, error) {
-	data, err := parseData(t, text)
-	if err != nil {
-		return Data{}, fmt.Errorf("%q is not a valid %s value: %w", text, dns.TypeToString[uint16(t)], err)
-	}
-	return data, nil
-}
-
-func parseData(t Type, text string) (Data, error) {
-	if err := checkOneValue(text); err != nil {
-		return Data{}, err
-	}
-	const noOrigin = ""
-	parsed, err := dns.NewData(uint16(t), text, noOrigin)
-	if err != nil {
-		return Data{}, describeSyntaxError(t)
-	}
-	switch value := parsed.(type) {
-	case rdata.A:
-		return newData(&dns.A{A: value})
-	case rdata.AAAA:
-		if value.Addr.Zone() != "" {
-			return Data{}, errors.New("an address in DNS has no zone")
-		}
-		return newData(&dns.AAAA{AAAA: value})
-	case rdata.TXT:
-		if len(value.Txt) == 0 {
-			return Data{}, describeSyntaxError(t)
-		}
-		return newData(&dns.TXT{TXT: value})
-	case rdata.CNAME:
-		return newDataWithTarget(value.Target, func(target string) dns.RR {
-			return &dns.CNAME{CNAME: rdata.CNAME{Target: target}}
-		})
-	case rdata.NS:
-		return newDataWithTarget(value.Ns, func(target string) dns.RR {
-			return &dns.NS{NS: rdata.NS{Ns: target}}
-		})
-	case rdata.MX:
-		return newDataWithTarget(value.Mx, func(target string) dns.RR {
-			return &dns.MX{MX: rdata.MX{Preference: value.Preference, Mx: target}}
-		})
-	}
-	return Data{}, errors.New("the type is not supported")
-}
-
-func newData(rr dns.RR) (Data, error) {
-	canonical, err := pack(rr)
-	return Data{rr: rr, canonical: canonical}, err
-}
-
-func newDataWithTarget(text string, build func(target string) dns.RR) (Data, error) {
-	target, err := ParseName(text)
-	if err != nil {
-		return Data{}, err
-	}
-	canonical, err := pack(build(string(target.Key())))
-	return Data{build(string(target)), target, canonical}, err
-}
-
-func pack(rr dns.RR) (string, error) {
-	*rr.Header() = dns.Header{Name: "."}
-	m := dns.Msg{Answer: []dns.RR{rr}}
-	if err := m.Pack(); err != nil {
-		return "", errors.New("it does not fit in a DNS message")
-	}
-	return string(m.Data), nil
 }
 
 // checkOneValue refuses what the library's zone-file parser drops in silence:
@@ -146,22 +46,7 @@ func checkOneValue(text string) error {
 	return nil
 }
 
-func describeSyntaxError(t Type) error {
-	switch t {
-	case TypeA:
-		return errors.New("expected an IPv4 address")
-	case TypeAAAA:
-		return errors.New("expected an IPv6 address")
-	case TypeTXT:
-		return errors.New(`expected one or more strings, each in double quotes`)
-	case TypeMX:
-		return errors.New("expected a preference and a full name with its trailing dot, such as 10 mail.example.com.")
-	default:
-		return errors.New("expected a full name with its trailing dot, such as www.example.com.")
-	}
-}
-
-// Target is the name that a CNAME, NS or MX value points to.
+// Target is the first name in a value, such as the one that a CNAME points to.
 func (d Data) Target() Name { return d.target }
 
 // Equal reports whether two values of one type mean the same.
@@ -214,4 +99,9 @@ func FitInMessage(records []Record) bool {
 		size += r.Data.record(r.Name, r.TTL).Len()
 	}
 	return size <= dns.MaxMsgSize
+}
+
+// Alias is the data of a CNAME that points to the target.
+func Alias(target Name) Data {
+	return Data{rr: &dns.CNAME{CNAME: rdata.CNAME{Target: string(target)}}, target: target}
 }

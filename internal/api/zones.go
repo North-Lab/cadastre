@@ -45,7 +45,7 @@ type ZoneList struct {
 
 type RecordSetSettings struct {
 	Name   string   `json:"name" example:"www.home.example." doc:"The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard. It cannot be changed, except for its case."`
-	Type   string   `json:"type" enum:"A,AAAA,CNAME,MX,NS,TXT" doc:"It cannot be changed."`
+	Type   string   `json:"type" example:"A" doc:"The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused."`
 	TTL    uint32   `json:"ttl" maximum:"2147483647" doc:"Seconds for which clients may remember the values."`
 	Values []string `json:"values" minItems:"1" nullable:"false" example:"[\"192.0.2.1\"]" doc:"Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes."`
 }

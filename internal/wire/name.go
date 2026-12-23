@@ -160,3 +160,21 @@ func (n Name) LabelsBelow(zone Name) ([]string, bool) {
 	}
 	return strings.Split(front, "."), true
 }
+
+// Move puts a name that is below from at the same place below to. It returns
+// false when the new name is too long.
+func (n Name) Move(from, to Name) (Name, bool) {
+	front := string(n)
+	if from != "." {
+		front = front[:len(front)-len(from)]
+	}
+	moved := front + string(to)
+	if to == "." {
+		moved = front
+	}
+	const rootLabel = 1
+	if len(moved)+rootLabel > maxNameLength {
+		return "", false
+	}
+	return Name(moved), true
+}

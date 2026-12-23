@@ -35,6 +35,7 @@ const (
 	ServerFailure = Code(dns.RcodeServerFailure)
 	NameError     = Code(dns.RcodeNameError)
 	Refused       = Code(dns.RcodeRefused)
+	NameTooLong   = Code(dns.RcodeYXDomain)
 )
 
 // Query is one question of class IN.
@@ -244,7 +245,7 @@ func (s *server) logUnpackable(m *dns.Msg, err error) {
 	attributes := []any{"error", err}
 	if len(m.Question) > 0 {
 		question := m.Question[0]
-		attributes = append(attributes, "name", question.Header().Name, "type", dns.TypeToString[uint16(questionType(question))])
+		attributes = append(attributes, "name", question.Header().Name, "type", questionType(question).String())
 	}
 	s.log.Error("a DNS response could not be packed", attributes...)
 }

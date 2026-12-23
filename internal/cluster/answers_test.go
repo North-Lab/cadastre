@@ -64,6 +64,24 @@ func checkStoredAnswers(t *testing.T, from string, store zones.Reader) {
 		{"lab.home.example.", dnsmessage.TypeNS, bodies{
 			&dnsmessage.NSResource{NS: name("ns.lab.home.example.")},
 		}},
+		{"_sip._tcp.home.example.", dnsmessage.TypeSRV, bodies{
+			&dnsmessage.SRVResource{Weight: 5, Port: 5060, Target: name("Sip.home.example.")},
+		}},
+		{"types.home.example.", 257, bodies{
+			&dnsmessage.UnknownResource{Type: 257, Data: []byte("\x00\x05issueca.example.net")},
+		}},
+		{"types.home.example.", dnsmessage.TypeHTTPS, bodies{
+			&dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{
+				Priority: 1, Target: name("."),
+				Params: []dnsmessage.SVCParam{{Key: 1, Value: []byte("\x02h2\x02h3")}, {Key: 3, Value: []byte{0x20, 0xfb}}},
+			}},
+		}},
+		{"types.home.example.", 44, bodies{
+			&dnsmessage.UnknownResource{Type: 44, Data: []byte("\x04\x01\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00\x11\x22\x33")},
+		}},
+		{"types.home.example.", 35, bodies{
+			&dnsmessage.UnknownResource{Type: 35, Data: []byte("\x00\x64\x00\x0a\x01s\x07SIP+D2U\x00\x00")},
+		}},
 	} {
 		response := ask(t, listener.Addr(), dnsmessage.Question{Name: name(test.name), Type: test.recordType, Class: dnsmessage.ClassINET})
 		records := response.Answers

@@ -29,66 +29,6 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
-// Defines values for RecordSetType.
-const (
-	RecordSetTypeA     RecordSetType = "A"
-	RecordSetTypeAAAA  RecordSetType = "AAAA"
-	RecordSetTypeCNAME RecordSetType = "CNAME"
-	RecordSetTypeMX    RecordSetType = "MX"
-	RecordSetTypeNS    RecordSetType = "NS"
-	RecordSetTypeTXT   RecordSetType = "TXT"
-)
-
-// Valid indicates whether the value is a known member of the RecordSetType enum.
-func (e RecordSetType) Valid() bool {
-	switch e {
-	case RecordSetTypeA:
-		return true
-	case RecordSetTypeAAAA:
-		return true
-	case RecordSetTypeCNAME:
-		return true
-	case RecordSetTypeMX:
-		return true
-	case RecordSetTypeNS:
-		return true
-	case RecordSetTypeTXT:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RecordSetSettingsType.
-const (
-	RecordSetSettingsTypeA     RecordSetSettingsType = "A"
-	RecordSetSettingsTypeAAAA  RecordSetSettingsType = "AAAA"
-	RecordSetSettingsTypeCNAME RecordSetSettingsType = "CNAME"
-	RecordSetSettingsTypeMX    RecordSetSettingsType = "MX"
-	RecordSetSettingsTypeNS    RecordSetSettingsType = "NS"
-	RecordSetSettingsTypeTXT   RecordSetSettingsType = "TXT"
-)
-
-// Valid indicates whether the value is a known member of the RecordSetSettingsType enum.
-func (e RecordSetSettingsType) Valid() bool {
-	switch e {
-	case RecordSetSettingsTypeA:
-		return true
-	case RecordSetSettingsTypeAAAA:
-		return true
-	case RecordSetSettingsTypeCNAME:
-		return true
-	case RecordSetSettingsTypeMX:
-		return true
-	case RecordSetSettingsTypeNS:
-		return true
-	case RecordSetSettingsTypeTXT:
-		return true
-	default:
-		return false
-	}
-}
-
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
 	// Location Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'
@@ -158,8 +98,10 @@ type RecordSet struct {
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
 
-	// Type It cannot be changed.
-	Type RecordSetType `json:"type"`
+	// Type The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+	//
+	// Examples: A
+	Type string `json:"type"`
 
 	// Values Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
 	//
@@ -167,9 +109,6 @@ type RecordSet struct {
 	Values []string `json:"values"`
 	ZoneId string   `json:"zone_id"`
 }
-
-// RecordSetType It cannot be changed.
-type RecordSetType string
 
 // RecordSetList defines model for RecordSetList.
 type RecordSetList struct {
@@ -186,17 +125,16 @@ type RecordSetSettings struct {
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
 
-	// Type It cannot be changed.
-	Type RecordSetSettingsType `json:"type"`
+	// Type The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+	//
+	// Examples: A
+	Type string `json:"type"`
 
 	// Values Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
 	//
 	// Examples: ["192.0.2.1"]
 	Values []string `json:"values"`
 }
-
-// RecordSetSettingsType It cannot be changed.
-type RecordSetSettingsType string
 
 // SOA defines model for SOA.
 type SOA struct {

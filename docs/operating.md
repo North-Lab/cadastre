@@ -93,17 +93,45 @@ A change is in that node's DNS as soon as the request returns. Repeating a reque
 |---|---|
 | `A` | `192.0.2.10` |
 | `AAAA` | `2001:db8::10` |
-| `CNAME`, `NS` | `www.home.example.` |
+| `CAA` | `0 issue "ca.example.net"` |
+| `CNAME`, `DNAME`, `NS`, `PTR` | `www.home.example.` |
+| `DS` | `60485 13 2` and a digest in hexadecimal |
+| `HTTPS`, `SVCB` | `1 . alpn=h2,h3 ipv4hint=192.0.2.10` |
 | `MX` | `10 mail.home.example.` |
+| `NAPTR` | `100 10 "s" "SIP+D2U" "" _sip._udp.home.example.` |
+| `SRV` | `0 5 5060 sip.home.example.` |
+| `SSHFP` | `4 2` and a fingerprint in hexadecimal |
+| `TLSA` | `3 1 1` and a digest in hexadecimal |
 | `TXT` | `"v=spf1 -all"` |
 
-Names in values must end with a dot, so that a short name is refused instead of guessed at. Write a space in one as `\032`. TXT strings need their double quotes, which JSON writes as `\"`.
+Names in values must end with a dot, so that a short name is refused instead of guessed at. Write a space in one as `\032`. Strings need their double quotes, which JSON writes as `\"`.
+
+Every other type that holds data works too, such as `LOC`, `OPENPGPKEY`, `SMIMEA` and `URI`. A value that is not valid is refused with what its type expects and an example. These types are refused:
+
+| Type | Why |
+|---|---|
+| `SOA` | The zone's `soa` settings make it. |
+| `RRSIG`, `NSEC`, `NSEC3`, `NSEC3PARAM`, `SIG`, `NXT` | Signing a zone makes them, and Cadastre does not sign its zones. |
+| `ZONEMD` | It is a digest of one version of the zone, and storing it already makes a new version. |
+| `NULL` | RFC 1035 does not allow it in a zone. |
+| `ANY`, `AXFR`, `IXFR` | They only exist in questions. |
+| `OPT`, `TSIG`, `TKEY`, `NXNAME` | They only exist in messages. |
+
+A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TYPE731` with `\# 4 0a000001`, does not work.
+
+**Spelling.** `2001:db8::1` and `2001:DB8:0::1` are the same value, and so are names in another case and `HTTPS` parameters in another order. A record set cannot have the same value twice, however it is written. A read returns the spelling that you wrote.
+
+**Long texts.** DNS holds a `TXT` value as strings of at most 255 bytes, which clients join without a space. The node splits a longer string into such parts, and a value can also have several strings of its own: `"first part" "second part"`.
 
 **SOA.** The zone's `soa` settings make its SOA record, so it is not a record set. Every setting has a default, and the serial number increases by itself. `negative_ttl` is how long clients remember that a name does not exist, 300 seconds unless you change it.
 
 **NS.** Cadastre creates no NS records. Give the zone's own name an `NS` record set if something reads it. An `NS` record set on a name below that delegates the name: the node then refers clients to those servers and does not answer for anything under it.
 
-**CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME.
+**CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME. A name with a CNAME can have no other record set, so the zone's own name cannot have one.
+
+**DNAME.** A `DNAME` record set redirects every name below its own to the same name below the target, but not its own name. No name below it can have record sets.
+
+**DS.** A `DS` record set belongs beside the `NS` record set that delegates a name, not at the zone's own name.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
@@ -143,9 +171,8 @@ resource "cadastre_zone" "home" {
 resource "cadastre_record_set" "www" {
   zone_id = cadastre_zone.home.id
   name    = "www.home.example"
-  type    = "A"
   ttl     = 300
-  values  = ["192.0.2.10"]
+  a       = ["192.0.2.10"]
 }
 ```
 
@@ -166,7 +193,29 @@ dig @192.0.2.1 www.home.example
 
 **Zones** have the settings of the API: `name` and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again.
 
-**Record sets** take `zone_id`, `name`, `type`, `ttl` and `values`, all required. The order of the values has no meaning. TXT strings need their own double quotes: `values = ["\"v=spf1 -all\""]`.
+**Record sets** take `zone_id`, `name`, `ttl` and their values, all required. Seven types have a field of their own, without zone-file syntax. The field makes the type, so leave `type` out:
+
+| Field | Value |
+|---|---|
+| `a`, `aaaa` | A list of addresses. |
+| `caa` | A list of objects with `flags`, `tag` and `value`. |
+| `cname` | One name. |
+| `mx` | A list of objects with `preference` and `exchange`. |
+| `srv` | A list of objects with `priority`, `weight`, `port` and `target`. |
+| `txt` | A list of texts of any length, without extra quotes. |
+
+```hcl
+resource "cadastre_record_set" "mail" {
+  zone_id = cadastre_zone.home.id
+  name    = "home.example"
+  ttl     = 300
+  mx      = [{ preference = 10, exchange = "mail.home.example." }]
+}
+```
+
+For any other type, set `type` and `values`, as in the API. Strings then need their own double quotes: `values = ["0 issue \"ca.example.net\""]`. This form also works for the seven types. The state always has both forms, so changing from one to the other plans nothing. The order of the values has no meaning, and another spelling of the same value plans nothing. Names in values need their trailing dot in both forms.
+
+A field is null when it cannot show the values, such as a TXT that is not UTF-8. `values` always has everything.
 
 Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
@@ -181,7 +230,7 @@ tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 ```
 
-An ID works in place of the zone's name, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
+An ID works in place of the zone's name, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 

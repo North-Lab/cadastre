@@ -1,0 +1,381 @@
+package wire
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/deleg"
+	"codeberg.org/miekg/dns/deleg/delegutil"
+	"codeberg.org/miekg/dns/rdata"
+	"codeberg.org/miekg/dns/svcb"
+	"codeberg.org/miekg/dns/svcb/svcbutil"
+)
+
+// forms are for the types in which the library accepts more than it reads.
+// They match the fields of a value with one space between them.
+var forms = func() map[Type]*regexp.Regexp {
+	const (
+		number = `[-+]?\d{1,15}(\.\d{1,15})?`
+		angle  = `\d{1,3}( \d{1,2}( \d{1,2}(\.\d{1,15})?)?)? `
+		node   = `^\S+ ([[:xdigit:]]{4}:){3}[[:xdigit:]]{4}$`
+	)
+	return map[Type]*regexp.Regexp{
+		Type(dns.TypeLOC):  regexp.MustCompile(`^` + angle + `[NSns] ` + angle + `[EWew] ` + number + `[Mm]?( [\d.]+[Mm]?){0,3}$`),
+		Type(dns.TypeGPOS): regexp.MustCompile(`^` + number + ` ` + number + ` ` + number + `$`),
+		Type(dns.TypeNID):  regexp.MustCompile(node),
+		Type(dns.TypeL64):  regexp.MustCompile(node),
+		TypeCAA:            regexp.MustCompile(`^\S+ [[:alnum:]]+ `),
+	}
+}()
+
+var errSyntax = errors.New("syntax")
+
+// ParseData reads a value in zone-file syntax. Names in it must be full.
+func ParseData(t Type, text string) (Data, error) {
+	data, err := parseData(t, text)
+	if errors.Is(err, errSyntax) {
+		err = fmt.Errorf("expected %s", storedTypes[uint16(t)])
+	}
+	if err != nil {
+		return Data{}, fmt.Errorf("%q is not a valid %s value: %w", text, t, err)
+	}
+	return data, nil
+}
+
+func parseData(t Type, text string) (Data, error) {
+	if err := checkOneValue(text); err != nil {
+		return Data{}, err
+	}
+	rr, err := parseRR(t, text)
+	if err != nil {
+		return Data{}, err
+	}
+	data := Data{rr: rr}
+	err = eachName(rr, func(text string, isMailbox bool) (string, error) {
+		if isMailbox {
+			mailbox, err := ParseMailbox(text)
+			return mailbox.escaped, err
+		}
+		name, err := ParseName(text)
+		if data.target == "" {
+			data.target = name
+		}
+		return string(name), err
+	})
+	if err != nil {
+		return Data{}, err
+	}
+	data.canonical, err = pack(canonicalForm(rr))
+	return data, err
+}
+
+func parseRR(t Type, text string) (dns.RR, error) {
+	fields := splitFields(text)
+	if form := forms[t]; form != nil && !form.MatchString(strings.Join(fields, " ")) {
+		return nil, errSyntax
+	}
+	value, err := readValue(t, text, fields)
+	if err != nil {
+		return nil, errSyntax
+	}
+	rr := dns.TypeToRR[uint16(t)]()
+	dns.TypeToRDATA[uint16(t)](rr, value)
+	if hasEmptyList(rr) {
+		return nil, errSyntax
+	}
+	return rr, tidy(rr, text, fields)
+}
+
+func pack(rr dns.RR) (string, error) {
+	*rr.Header() = dns.Header{Name: "."}
+	m := dns.Msg{Answer: []dns.RR{rr}}
+	if err := m.Pack(); err != nil {
+		if rr.Len() > dns.MaxMsgSize-dns.MsgHeaderSize {
+			return "", errors.New("it does not fit in a DNS message")
+		}
+		return "", errSyntax
+	}
+	return string(m.Data), nil
+}
+
+func readValue(t Type, text string, fields []string) (dns.RDATA, error) {
+	switch uint16(t) {
+	// The library guesses where the strings of these types end.
+	case dns.TypeHINFO:
+		if len(fields) != 2 {
+			return nil, errSyntax
+		}
+		return rdata.HINFO{Cpu: fields[0], Os: fields[1]}, nil
+	case dns.TypeISDN:
+		if len(fields) != 1 && len(fields) != 2 {
+			return nil, errSyntax
+		}
+		return rdata.ISDN{Address: fields[0], SubAddress: strings.Join(fields[1:], "")}, nil
+	case dns.TypeUINFO:
+		if len(fields) != 1 {
+			return nil, errSyntax
+		}
+		return rdata.UINFO{Uinfo: fields[0]}, nil
+	case dns.TypeDHCID, dns.TypeEID, dns.TypeNIMLOC, dns.TypeOPENPGPKEY, dns.TypeDELEG, dns.TypeDELEGPARAM:
+		// The library takes a first word with a space after it for the owner's
+		// name, unless a space comes first.
+		text = " " + text
+	}
+	const noOrigin = ""
+	return dns.NewData(uint16(t), text, noOrigin)
+}
+
+// splitFields returns the words and quoted strings of a value, with their
+// escapes. It leaves out parentheses, which only group.
+func splitFields(text string) []string {
+	var fields []string
+	var field []byte
+	quoted := false
+	finish := func() {
+		if len(field) > 0 || quoted {
+			fields = append(fields, string(field))
+		}
+		field = field[:0]
+	}
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '\\':
+			_, width, _ := parseEscape(text[i+1:])
+			field = append(field, text[i:i+1+width]...)
+			i += width
+		case c == '"':
+			finish()
+			quoted = !quoted
+		case quoted:
+			field = append(field, c)
+		case c == ' ':
+			finish()
+		case c != '(' && c != ')':
+			field = append(field, c)
+		}
+	}
+	finish()
+	return fields
+}
+
+// hasEmptyList finds a value that ends before its data, or its strings, start.
+func hasEmptyList(rr dns.RR) bool {
+	found := false
+	eachField(reflect.ValueOf(rr), func(field reflect.Value, tag string) {
+		switch tag {
+		case "hex", "base64", "txt":
+			found = found || field.Len() == 0
+		}
+	})
+	return found
+}
+
+// eachName replaces every name in a record's data.
+func eachName(rr dns.RR, replace func(text string, isMailbox bool) (string, error)) error {
+	var failure error
+	eachField(reflect.ValueOf(rr), func(field reflect.Value, tag string) {
+		if tag != "name" && tag != "cname" && tag != "mname" {
+			return
+		}
+		names := []reflect.Value{field}
+		if field.Kind() == reflect.Slice {
+			names = nil
+			for i := range field.Len() {
+				names = append(names, field.Index(i))
+			}
+		}
+		for _, name := range names {
+			replaced, err := replace(name.String(), tag == "mname")
+			if failure = cmp.Or(failure, err); err == nil {
+				name.SetString(replaced)
+			}
+		}
+	})
+	return failure
+}
+
+// eachField visits the fields of a record's data that have one of the library's
+// tags, which say how a field is encoded.
+func eachField(v reflect.Value, visit func(field reflect.Value, tag string)) {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		eachField(v.Elem(), visit)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			field := v.Type().Field(i)
+			if tag := field.Tag.Get("dns"); tag != "" {
+				visit(v.Field(i), tag)
+			}
+			isList := field.Type.Kind() == reflect.Slice && field.Type.Elem().Kind() == reflect.Interface
+			if field.Anonymous || isList {
+				eachField(v.Field(i), visit)
+			}
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			eachField(v.Index(i), visit)
+		}
+	}
+}
+
+// canonicalForm is the same for every spelling of a record.
+func canonicalForm(rr dns.RR) dns.RR {
+	rr = rr.Clone()
+	eachName(rr, func(text string, _ bool) (string, error) { return string(Name(text).Key()), nil })
+	if caa, ok := rr.(*dns.CAA); ok {
+		caa.Tag = strings.ToLower(caa.Tag)
+	}
+	return rr
+}
+
+// tidy does for one type what the library leaves to its user.
+func tidy(rr dns.RR, text string, fields []string) error {
+	switch rr := rr.(type) {
+	case *dns.AAAA:
+		if rr.Addr.Zone() != "" {
+			return errAddressZone
+		}
+	case *dns.CAA:
+		rr.Value = unescape(rr.Value)
+	case *dns.URI:
+		if rr.Target == "" {
+			return errSyntax
+		}
+		rr.Target = unescape(rr.Target)
+	case *dns.CSYNC:
+		slices.Sort(rr.TypeBitMap)
+		rr.TypeBitMap = slices.Compact(rr.TypeBitMap)
+	case *dns.HIP:
+		if len(rr.Hit) > 2*255 {
+			return errors.New("the host identity tag is longer than 255 bytes")
+		}
+	case *dns.LOC:
+		return checkAltitude(fields)
+	case *dns.SVCB:
+		return cmp.Or(checkKeyNumbers(text), tidyService(&rr.SVCB))
+	case *dns.HTTPS:
+		return cmp.Or(checkKeyNumbers(text), tidyService(&rr.SVCB.SVCB))
+	case *dns.DELEG:
+		return cmp.Or(checkKeyNumbers(text), tidyDelegation(&rr.DELEG))
+	case *dns.DELEGPARAM:
+		return cmp.Or(checkKeyNumbers(text), tidyDelegation(&rr.DELEG.DELEG))
+	}
+	return nil
+}
+
+var errAddressZone = errors.New("an address in DNS has no zone")
+
+func unescape(text string) string {
+	var plain []byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c == '\\' {
+			decoded, width, _ := parseEscape(text[i+1:])
+			c = decoded
+			i += width
+		}
+		plain = append(plain, c)
+	}
+	return string(plain)
+}
+
+// checkAltitude finds an altitude that does not fit in its 32 bits, which the
+// library would convert in a way that depends on the processor.
+func checkAltitude(fields []string) error {
+	altitude := fields[1+slices.IndexFunc(fields, func(f string) bool { return strings.EqualFold(f, "E") || strings.EqualFold(f, "W") })]
+	metres, err := strconv.ParseFloat(strings.TrimRight(altitude, "Mm"), 64)
+	if err != nil || metres < -100000 || metres > 42849672.95 {
+		return errors.New("the altitude is not between -100000 and 42849672.95 metres")
+	}
+	return nil
+}
+
+// tidyService checks the parameters of a service and puts them in the order
+// that they have on the wire (RFC 9460, sections 2.2 and 8).
+func tidyService(s *rdata.SVCB) error {
+	if s.Priority == 0 && len(s.Value) > 0 {
+		return errors.New("a priority of 0 makes an alias, which has no parameters")
+	}
+	name := svcbutil.KeyToString
+	if err := sortParameters(s.Value, svcbutil.PairToKey, name); err != nil {
+		return err
+	}
+	given := func(key uint16) bool {
+		return slices.ContainsFunc(s.Value, func(p svcb.Pair) bool { return svcbutil.PairToKey(p) == key })
+	}
+	for _, pair := range s.Value {
+		switch pair := pair.(type) {
+		case *svcb.MANDATORY:
+			slices.Sort(pair.Key)
+			if len(pair.Key) == 0 || len(slices.Compact(slices.Clone(pair.Key))) != len(pair.Key) {
+				return errors.New("mandatory must list one or more parameters, each once")
+			}
+			for _, key := range pair.Key {
+				if key == svcb.KeyMandatory || !given(key) {
+					return errors.New("mandatory lists a parameter that is not one of the others in the value")
+				}
+			}
+		case *svcb.ALPN:
+			if len(pair.Alpn) == 0 {
+				return errors.New("alpn has no value")
+			}
+		case *svcb.ECHCONFIG:
+			if len(pair.ECH) == 0 {
+				return errors.New("ech has no value")
+			}
+		case *svcb.NODEFAULTALPN:
+			if !given(svcb.KeyAlpn) {
+				return errors.New("no-default-alpn needs alpn beside it")
+			}
+		case *svcb.IPV6HINT:
+			for _, address := range pair.Hint {
+				if address.Zone() != "" {
+					return errAddressZone
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func tidyDelegation(d *rdata.DELEG) error {
+	for _, info := range d.Value {
+		if addresses, ok := info.(*deleg.SERVERIPV6); ok {
+			for _, address := range addresses.IPs {
+				if address.Zone() != "" {
+					return errAddressZone
+				}
+			}
+		}
+	}
+	return sortParameters(d.Value, delegutil.InfoToKey, delegutil.KeyToString)
+}
+
+func sortParameters[P any](parameters []P, key func(P) uint16, name func(uint16) string) error {
+	slices.SortStableFunc(parameters, func(a, b P) int { return cmp.Compare(key(a), key(b)) })
+	for i := 1; i < len(parameters); i++ {
+		if k := key(parameters[i]); k == key(parameters[i-1]) {
+			return fmt.Errorf("the parameter %s is there more than once", name(k))
+		}
+	}
+	return nil
+}
+
+var numberedKey = regexp.MustCompile(`(?:^|[ ,="(])key([-+]?\d+)`)
+
+// checkKeyNumbers finds the numbers of parameters that the library would cut to 16 bits.
+func checkKeyNumbers(text string) error {
+	for _, match := range numberedKey.FindAllStringSubmatch(text, -1) {
+		if _, err := strconv.ParseUint(match[1], 10, 16); err != nil {
+			return fmt.Errorf("key%s is not a parameter; the number goes up to 65534", match[1])
+		}
+	}
+	return nil
+}
