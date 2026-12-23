@@ -128,8 +128,17 @@ func FuzzCanonicalText(f *testing.F) {
 			return
 		}
 		for _, r := range fromRRs(m.Answer) {
-			if text := r.Data.Canonical(); text != r.Data.Canonical() || strings.ContainsAny(text, "\r\n") {
+			text := r.Data.Canonical()
+			if text == "" || strings.ContainsAny(text, "\r\n") {
 				t.Errorf("%s %x is written as %q", r.Data.Type(), data, text)
+			}
+			if !r.Data.Type().IsStored() || strings.HasPrefix(text, `\#`) {
+				continue
+			}
+			if again, err := ParseData(r.Data.Type(), text); err != nil {
+				t.Errorf("%s %x is written as %q, which cannot be read: %v", r.Data.Type(), data, text, err)
+			} else if again.Canonical() != text {
+				t.Errorf("%s %x is written as %q, and that is read as %q", r.Data.Type(), data, text, again.Canonical())
 			}
 		}
 	})

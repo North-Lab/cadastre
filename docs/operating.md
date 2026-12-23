@@ -567,7 +567,7 @@ nas.int.example.com,AAAA
 
 `Type` is a name or a number. If there is a column `Class`, only the class `IN` is asked. Other columns are ignored. Each question is asked once, however often it is in the files. Zone transfers, `ANY` and lines that cannot be used are skipped, and the report counts them and says where the first one is.
 
-**Special names are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each of `localhost`, `home.arpa`, `internal`, `invalid`, `local`, `onion` and `test`. Servers often treat these differently, and captured queries can lack them.
+**Special names are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each of `localhost`, `home.arpa`, `internal`, `invalid`, `local`, `onion` and `test`. Servers often treat these differently, and captured queries can lack them. The report marks a difference in one with `not captured`, as no client is known to have asked for it. It still counts for the exit code, until you accept it.
 
 **From Technitium.** This is the format that Technitium 13.4 and later export, so use its file as it is:
 
@@ -603,7 +603,7 @@ Each difference is one line with its cause, name and type, and what both servers
 | `different-local-answer` | The values differ, and one of them is a private or Tailscale address or comes from a zone that the server holds. |
 | `different-answer` | Any other values that differ. |
 | `error-from-old`, `error-from-new`, `error-from-both` | A server answered an error, such as `SERVFAIL`. When both do, nothing was compared. If both say `REFUSED` to everything, they do not let this computer ask. |
-| `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. |
+| `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. For a local CNAME, that can be about its target, which is asked for separately and then named in front. |
 
 A difference counts only if it is still there when both are asked again. These are expected, so they are only counted:
 
@@ -628,6 +628,14 @@ missing-name-on-new old-printer.int.example.com. A
 ```
 
 A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. A comment can follow after a space and a `#`. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
+
+**Values that change by themselves** are not in the line, so that it still covers the difference tomorrow. `(public-address)` stands for one or more public addresses of any value, and an `HTTPS` or `SVCB` record is written without its public hints and `ech`. What the servers said comes after the `#`:
+
+```text
+different-local-answer www.example.com. A 192.168.1.5 => (public-address) # old: 192.168.1.5; new: 192.0.2.80
+```
+
+If a zone of the server has the name as a CNAME, `behind` and its target follow. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
 
 ## Use OpenTofu
 

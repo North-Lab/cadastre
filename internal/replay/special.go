@@ -7,8 +7,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// specialQuestions are about private addresses and names that no public server
-// knows (RFC 6303, RFC 7793 and IANA's registry of special-use names). Two servers
+// specialQuestions are about special names (RFC 6303, RFC 7793 and IANA's registry of special-use names). Two servers
 // often treat them differently, and a capture can lack them.
 var specialQuestions = func() []Question {
 	var questions []Question
@@ -31,7 +30,7 @@ var specialQuestions = func() []Question {
 
 // special returns the special questions that were not captured.
 func (c *Captured) special() []Question {
-	return slices.DeleteFunc(slices.Clone(specialQuestions), func(q Question) bool { return c.seen[q] })
+	return slices.DeleteFunc(slices.Clone(specialQuestions), func(q Question) bool { return c.has(q) })
 }
 
 // ToAsk returns every question of a replay: the captured ones, and the special ones.

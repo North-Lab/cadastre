@@ -140,6 +140,8 @@ func (c *Captured) add(q Question) {
 	c.Questions = append(c.Questions, q)
 }
 
+func (c *Captured) has(q Question) bool { return c.seen[q] }
+
 func (c *Captured) skip(reason, where string) {
 	i := slices.IndexFunc(c.Skipped, func(s Skipped) bool { return s.Reason == reason })
 	if i < 0 {

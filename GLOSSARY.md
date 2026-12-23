@@ -152,6 +152,10 @@ _Avoid_: out of use, not in use, disabled
 An **Upstream** that is asked for every name that no **Forwarding rule** covers. Every Upstream is one unless it is only for rules.
 _Avoid_: global forwarder
 
+**Special name**:
+A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address.
+_Avoid_: special-use domain, local name, empty zone
+
 **Forwarding rule**:
 The choice of **Upstreams** for one domain and everything below it.
 _Avoid_: conditional forwarder
@@ -191,7 +195,7 @@ A name and type that a client once asked another DNS server, as that server logg
 _Avoid_: log entry, sample
 
 **Replay**:
-Asking an old and a new DNS server the same **Captured queries**, to find the answers that would change.
+Asking an old and a new DNS server the same **Captured queries**, and also about some **Special names**, to find the answers that would change.
 _Avoid_: comparison test, shadowing, mirroring
 
 **Accepted difference**:

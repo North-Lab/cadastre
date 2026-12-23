@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
 	"github.com/North-Lab/cadastre/internal/replay"
-	"github.com/North-Lab/cadastre/internal/settings"
 )
 
 const (
@@ -37,10 +37,10 @@ func replayCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	servers := replay.Servers{Rate: *rate, Timeout: *timeout}
 	err := func() (err error) {
-		if servers.Old, err = settings.ParseAddress(*old, dnsPort); err != nil {
+		if servers.Old, err = addresses.ParseServer(*old, dnsPort); err != nil {
 			return fmt.Errorf("-old: %w", err)
 		}
-		if servers.New, err = settings.ParseAddress(*new, dnsPort); err != nil {
+		if servers.New, err = addresses.ParseServer(*new, dnsPort); err != nil {
 			return fmt.Errorf("-new: %w", err)
 		}
 		switch {
@@ -69,7 +69,7 @@ func replayCommand(args []string, stdout, stderr io.Writer) int {
 func runReplay(ctx context.Context, servers replay.Servers, files []string, acceptFile string, showExpected bool, stdout, stderr io.Writer) (differences int, err error) {
 	var accepted replay.Accepted
 	if acceptFile != "" {
-		if err := withFile(acceptFile, func(r io.Reader) error {
+		if err := withFile(acceptFile, func(r io.Reader) (err error) {
 			accepted, err = replay.ReadAccepted(acceptFile, r)
 			return err
 		}); err != nil {

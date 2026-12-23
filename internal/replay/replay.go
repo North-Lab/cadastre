@@ -31,7 +31,7 @@ type difference struct {
 }
 
 // values is how a line of accepted differences names the values.
-func (d difference) values() string { return d.old.String() + " => " + d.new.String() }
+func (d difference) values() string { return d.old.lasting() + " => " + d.new.lasting() }
 
 type replayer struct {
 	old, new wire.Client
@@ -40,7 +40,7 @@ type replayer struct {
 }
 
 // Run asks both servers every question. It fails if a server answers nothing at
-// all, before it asks any of them.
+// all, before it asks any of them, or if ctx ends.
 func Run(ctx context.Context, servers Servers, questions []Question) (*Report, error) {
 	turns := time.NewTicker(time.Second / time.Duration(servers.Rate))
 	defer turns.Stop()
@@ -73,6 +73,9 @@ func Run(ctx context.Context, servers Servers, questions []Question) (*Report, e
 	}
 	close(next)
 	working.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return newReport(differences), nil
 }
 
@@ -94,23 +97,50 @@ func (r *replayer) compare(ctx context.Context, q Question) difference {
 func (r *replayer) compareOnce(ctx context.Context, q Question) difference {
 	old, new := r.ask(ctx, q)
 	d := difference{q, compare(old, new), old, new}
-	if d.cause != rotatingAddresses {
-		return d
-	}
-	// Behind a CNAME in a zone of the server, only the target's own answer says
-	// whether that is in such a zone too.
-	if r.hasLocalTarget(ctx, r.old, old, q.Type) || r.hasLocalTarget(ctx, r.new, new, q.Type) {
-		d.cause = DifferentLocalAnswer
+	if d.cause == rotatingAddresses {
+		// Behind a CNAME in a zone of the server, only the target's own answer says
+		// whether that is in such a zone too.
+		d.old, d.new = r.withTarget(ctx, r.old, old, q.Type), r.withTarget(ctx, r.new, new, q.Type)
+		d.cause = compare(d.old, d.new)
 	}
 	return d
 }
 
-func (r *replayer) hasLocalTarget(ctx context.Context, server wire.Client, a answer, recordType wire.Type) bool {
+// withTarget finds out whether the values behind a CNAME are the server's own. If
+// it does not say, it returns that failure instead, so that it is reported.
+func (r *replayer) withTarget(ctx context.Context, server wire.Client, a answer, recordType wire.Type) answer {
 	if !a.authoritative || len(a.aliases) == 0 {
-		return false
+		return a
 	}
-	<-r.turns
-	return r.askOne(ctx, server, Question{a.aliases[len(a.aliases)-1], recordType}).authoritative
+	q := Question{a.aliases[len(a.aliases)-1], recordType}
+	var target answer
+	for range attempts {
+		if target = r.askInTurn(ctx, server, q); target.err == nil {
+			break
+		}
+	}
+	if target.err != nil || target.isError() {
+		target.target = q.Name
+		return target
+	}
+	a.ownValues = target.authoritative
+	return a
+}
+
+func (r *replayer) askInTurn(ctx context.Context, server wire.Client, q Question) answer {
+	if err := r.waitForTurn(ctx); err != nil {
+		return answer{err: err}
+	}
+	return r.askOne(ctx, server, q)
+}
+
+func (r *replayer) waitForTurn(ctx context.Context) error {
+	select {
+	case <-r.turns:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ask asks both servers at the same time. One that does not answer is asked
@@ -118,7 +148,9 @@ func (r *replayer) hasLocalTarget(ctx context.Context, server wire.Client, a ans
 func (r *replayer) ask(ctx context.Context, q Question) (old, new answer) {
 	var asking sync.WaitGroup
 	for attempt := range attempts {
-		<-r.turns
+		if err := r.waitForTurn(ctx); err != nil {
+			return answer{err: err}, answer{err: err}
+		}
 		if attempt == 0 || old.err != nil {
 			asking.Go(func() { old = r.askOne(ctx, r.old, q) })
 		}

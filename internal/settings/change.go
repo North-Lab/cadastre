@@ -301,7 +301,7 @@ func (u Upstream) server() (wire.Server, error) {
 	if !known {
 		return wire.Server{}, invalid("protocol", fmt.Errorf("the protocol is %q, and must be %s, %s or %s", protocol, wire.Plain, wire.DoT, wire.DoH))
 	}
-	address, err := ParseAddress(u.Address, port)
+	address, err := addresses.ParseServer(u.Address, port)
 	if err != nil {
 		return wire.Server{}, invalid("address", err)
 	}
@@ -357,25 +357,6 @@ func checkTLSName(name string) error {
 		return fmt.Errorf("%q is not a host name, such as dns.example.com", name)
 	}
 	return nil
-}
-
-// ParseAddress reads the address of one DNS server, with an optional port.
-func ParseAddress(text string, defaultPort uint16) (netip.AddrPort, error) {
-	server, err := netip.ParseAddrPort(text)
-	if err != nil {
-		address, err := netip.ParseAddr(text)
-		if err != nil {
-			return netip.AddrPort{}, fmt.Errorf("%q is not an IP address with an optional port, such as 192.0.2.53, 192.0.2.53:5353 or [2001:db8::53]:5353", text)
-		}
-		server = netip.AddrPortFrom(address, defaultPort)
-	}
-	if server.Port() == 0 {
-		return netip.AddrPort{}, fmt.Errorf("%q has port 0, which no server can have", text)
-	}
-	if server.Addr().IsUnspecified() || server.Addr().IsMulticast() || server.Addr().Unmap() == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-		return netip.AddrPort{}, fmt.Errorf("%q is not the address of one server", text)
-	}
-	return server, nil
 }
 
 // Check finds mistakes in the ranges.
