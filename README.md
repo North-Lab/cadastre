@@ -19,5 +19,6 @@ Public authoritative DNS is not a goal.
 - `docs/adr/`: the decisions, and why.
 - `docs/operating.md`: how to run it, and how to manage it with OpenTofu.
 - `docs/fuzzing.md`: how to look for input that breaks a node.
+- `test/differences_test.go`: where Cadastre's answers differ from those of NSD, and why. The test that compares them needs `nsd` on the `PATH`.
 - `api/openapi.yaml`: the API, generated from the code by `go generate ./...`.
 - GitHub Issues: the Spec for the current milestone, and its Tickets.

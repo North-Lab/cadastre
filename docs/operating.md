@@ -267,6 +267,7 @@ Every other type that holds data works too, such as `LOC`, `OPENPGPKEY`, `SMIMEA
 | `SOA` | The zone's `soa` settings make it. |
 | `RRSIG`, `NSEC`, `NSEC3`, `NSEC3PARAM`, `SIG`, `NXT` | Signing a zone makes them, and Cadastre does not sign its zones. |
 | `ZONEMD` | It is a digest of one version of the zone, and storing it already makes a new version. |
+| `DELEG`, `DELEGPARAM` | They have assigned numbers only since recently, and Cadastre does not know those yet. |
 | `NULL` | RFC 1035 does not allow it in a zone. |
 | `ANY`, `AXFR`, `IXFR` | They only exist in questions. |
 | `OPT`, `TSIG`, `TKEY`, `NXNAME` | They only exist in messages. |
@@ -582,6 +583,20 @@ curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.
 ```
 
 Devices often ask over IPv6 from a public address. If yours do, add your network's prefix. `DELETE` on the same address brings the first list back.
+
+## Limits for each client
+
+One client that is broken, slow or hostile cannot use up a node. No setting changes these limits:
+
+| Limit | What happens above it |
+|---|---|
+| 64 open connections from one address, for DNS over TCP, for the API, and for the cluster's port, each counted by itself | The node closes a new one at once, and logs `a client has too many connections, and gets no more`. |
+| 512 open connections in all, for each address and port that the node listens on | A new one waits until another ends. |
+| 16 questions in progress on one DNS connection | The node reads the next one after an answer. |
+| 10 seconds without a question on a DNS connection | The node closes it, as RFC 7766 allows. |
+| 4 seconds for a client to take a DNS answer, or 30 seconds for each part of an API answer | The node closes the connection. |
+
+All clients behind one router with NAT, or behind one proxy, share an address and so its 64 connections. DNS over UDP needs no connection and has no such limit.
 
 ## Filter by client group
 
@@ -931,4 +946,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
