@@ -129,7 +129,7 @@ func TestZonesAndForwardingRulesWinOverSpecialNames(t *testing.T) {
 	node, general := startForwarding(t, answerWith(1))
 	router := startUpstream(t, answerWith(2))
 	forRouter := createUpstreamForRules(t, node, "router", router)
-	for _, domain := range []string{"168.192.in-addr.arpa", "lan.internal", "dev.localhost"} {
+	for _, domain := range []string{"168.192.in-addr.arpa", "lan.internal", "dev.localhost", "service.arpa", "ip6.arpa"} {
 		createRule(t, node, domain, forRouter)
 	}
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.arpa"})
@@ -140,10 +140,16 @@ func TestZonesAndForwardingRulesWinOverSpecialNames(t *testing.T) {
 	reverse := createZone(t, node, client.ZoneSettings{Name: "10.in-addr.arpa", Overlay: &overlay})
 	createRecordSet(t, node, reverse.Id, recordSet("9.0.0.10.in-addr.arpa", "PTR", 60, "nas.home.arpa."))
 
-	for _, name := range []string{"5.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa.", "nas.lan.internal.", "x.dev.localhost."} {
+	for _, name := range []string{"5.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa.", "nas.lan.internal.", "x.dev.localhost.", "1.0.0.d.f.ip6.arpa."} {
 		requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.2")
 	}
-	router.requireQueries(t, "names of its rules", 4)
+	// The fake answers with an A record, which is no answer to this question.
+	requireAnswer(t, clientQuery{name: "service.arpa.", recordType: typeDS}.ask(t, node))
+	router.requireQueries(t, "names of its rules", 6)
+	ds := askAnyone(t, node, "home.arpa.", typeDS)
+	if ds.RCode != dnsmessage.RCodeSuccess || !ds.Authoritative || len(ds.Answers) != 0 || len(ds.Authorities) != 1 {
+		t.Errorf("DS of home.arpa. answers %s, authoritative %v, %q, %q, want no data", ds.RCode, ds.Authoritative, show(ds.Answers), show(ds.Authorities))
+	}
 	requireAnswer(t, askAnyone(t, node, "nas.home.arpa.", dnsmessage.TypeA), "nas.home.arpa. 60 A 192.0.2.9")
 	requireAnswer(t, askAnyone(t, node, "me.home.arpa.", dnsmessage.TypeA), "me.home.arpa. 60 CNAME app.localhost.", "app.localhost. 10800 A 127.0.0.1")
 

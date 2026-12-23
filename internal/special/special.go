@@ -70,17 +70,10 @@ var domains = func() map[wire.Name]kind {
 }()
 
 var (
-	nobody       = must(wire.ParseMailbox("nobody.invalid."))
-	loopbackIPv4 = must(wire.ParseData(wire.TypeA, "127.0.0.1"))
-	loopbackIPv6 = must(wire.ParseData(wire.TypeAAAA, "::1"))
+	nobody       = wire.Must(wire.ParseMailbox("nobody.invalid."))
+	loopbackIPv4 = wire.Must(wire.ParseData(wire.TypeA, "127.0.0.1"))
+	loopbackIPv6 = wire.Must(wire.ParseData(wire.TypeAAAA, "::1"))
 )
-
-func must[T any](value T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return value
-}
 
 // Answer answers a question about a special name. It returns false for any other
 // name, and for a question that has to be forwarded although its name is special.
@@ -95,11 +88,12 @@ func Answer(q wire.Query) (wire.Response, bool) {
 	switch k {
 	case loopback:
 		response.Answer = matching(q, loopbackIPv4, loopbackIPv6)
+	case noData:
 	case nonexistent:
 		response.Code = wire.NameError
 	case emptyZone, emptyZoneExceptDS:
 		if isApex {
-			response.Answer = matching(q, soa(domain), must(wire.ParseData(wire.TypeNS, string(domain))))
+			response.Answer = matching(q, soa(domain), wire.Must(wire.ParseData(wire.TypeNS, string(domain))))
 		} else {
 			response.Code = wire.NameError
 		}

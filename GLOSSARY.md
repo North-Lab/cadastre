@@ -49,7 +49,7 @@ A **Zone** that answers "does not exist" for a name it does not hold.
 _Avoid_: normal zone, primary zone
 
 **Overlay zone**:
-A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's.
+A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's. A **Special name** goes there only if a **Forwarding rule** covers it.
 _Avoid_: split zone, fallthrough zone, split-horizon
 
 **Record set**:

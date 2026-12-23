@@ -1,4 +1,6 @@
 // Package query decides how a query is answered: the ordered steps of ADR 0007.
+// The last two, special names and upstreams, are in package forward, because one
+// lookup of the forwarding rule has to decide both.
 package query
 
 import (

@@ -52,7 +52,7 @@ The rest of the special-use registry is forwarded like any other name:
 - **`ipv4only.arpa`, `170.0.0.192.in-addr.arpa` and `171.0.0.192.in-addr.arpa`:** the same (RFC 8880). An upstream may do DNS64, and its answer for the first one tells clients so.
 - **`eap.arpa`, `eap-noob.arpa` and `6tisch.arpa`:** their RFCs (9965, 9031) ask nothing of a resolver.
 
-Four choices go with that:
+These choices go with that:
 
 - **A zone that answers such a name, or a forwarding rule for it, wins**, also one for a domain above it. Someone made it on purpose, and a router may know the names of its DHCP clients. This is also the way to turn a special name off, which RFC 6303 requires, so there is no setting for it. The DS question for `home.arpa` is no exception: RFC 8375 would forward it even then, but the owner of the zone or rule decides.
 - **A special name that falls through an overlay zone is still special.** An overlay asks upstream for the rest of a public domain, and these have none. Only a rule sends them on.

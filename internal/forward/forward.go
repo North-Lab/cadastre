@@ -1,5 +1,6 @@
-// Package forward answers questions about names that Cadastre does not hold, by
-// asking upstreams and remembering what they say.
+// Package forward answers questions about names that Cadastre does not hold: the
+// last two steps of ADR 0007. It answers special names that no forwarding rule
+// covers itself. For the others it asks upstreams and remembers what they say.
 package forward
 
 import (

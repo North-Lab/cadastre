@@ -24,6 +24,15 @@ type Record struct {
 	Data Data
 }
 
+// Must returns a value that is known to be valid, such as a parsed constant. It
+// panics on an error.
+func Must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
 // checkOneValue refuses what the library's zone-file parser drops in silence:
 // comments, and anything after the first line.
 func checkOneValue(text string) error {
