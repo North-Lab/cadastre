@@ -153,11 +153,16 @@ func TestLocalCNAMEIsFollowedUpstream(t *testing.T) {
 		recordSet("broken.home.example", "CNAME", 30, "broken.elsewhere.example."),
 		recordSet("unasked.home.example", "CNAME", 30, "unasked.elsewhere.example."),
 		recordSet("over.home.example", "CNAME", 30, "public.over.example."),
+		recordSet("moved.home.example", "DNAME", 30, "new.elsewhere.example."),
 	} {
 		createRecordSet(t, node, zone.Id, set)
 	}
 	createRecordSet(t, node, overlay.Id, recordSet("alias.over.example", "CNAME", 30, "real.over.example."))
 
+	movedAlias := strings.Join(show([]dnsmessage.Resource{
+		rawRecord("moved.home.example.", typeDNAME, 30, labels("new", "elsewhere", "example")),
+		cname("www.moved.home.example.", 30, "www.new.elsewhere.example."),
+	}), ", ")
 	const aliases = "alias.home.example. 30 CNAME Middle.home.example., Middle.home.example. 30 CNAME www.elsewhere.example."
 	for _, test := range []struct {
 		q         clientQuery
@@ -169,6 +174,8 @@ func TestLocalCNAMEIsFollowedUpstream(t *testing.T) {
 		{clientQuery{name: "alias.home.example.", ad: true}, dnsmessage.RCodeSuccess, aliases + ", www.elsewhere.example. 60 A 192.0.2.200", "", 1},
 		{clientQuery{name: "over.home.example."}, dnsmessage.RCodeSuccess, "over.home.example. 30 CNAME public.over.example., public.over.example. 60 A 192.0.2.200", "", 1},
 		{clientQuery{name: "alias.over.example."}, dnsmessage.RCodeSuccess, "alias.over.example. 30 CNAME real.over.example., real.over.example. 60 A 192.0.2.200", "", 1},
+		{clientQuery{name: "www.moved.home.example.", recordType: dnsmessage.TypeCNAME}, dnsmessage.RCodeSuccess, movedAlias, "", 0},
+		{clientQuery{name: "www.moved.home.example."}, dnsmessage.RCodeSuccess, movedAlias + ", www.new.elsewhere.example. 60 A 192.0.2.200", "", 1},
 		{clientQuery{name: "gone.home.example."}, dnsmessage.RCodeNameError, "gone.home.example. 30 CNAME gone.elsewhere.example.", publicSOA, 1},
 		{clientQuery{name: "broken.home.example."}, dnsmessage.RCodeServerFailure, "broken.home.example. 30 CNAME broken.elsewhere.example.", "", 1},
 		{clientQuery{name: "alias.home.example.", recordType: dnsmessage.TypeCNAME}, dnsmessage.RCodeSuccess, "alias.home.example. 30 CNAME Middle.home.example.", "", 0},

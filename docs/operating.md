@@ -125,7 +125,7 @@ dig @192.0.2.1 www.home.example
 
 A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
 
-**Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not.
+**Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not. Only a mailbox can have one, written `\.`: in `soa.mailbox` and in `RP`, `MG`, `MR` and `MINFO` values, such as `joe\.north.home.example.`.
 
 **Values** use zone-file syntax:
 
@@ -133,17 +133,45 @@ A change is in that node's DNS as soon as the request returns. Repeating a reque
 |---|---|
 | `A` | `192.0.2.10` |
 | `AAAA` | `2001:db8::10` |
-| `CNAME`, `NS` | `www.home.example.` |
+| `CAA` | `0 issue "ca.example.net"` |
+| `CNAME`, `DNAME`, `NS`, `PTR` | `www.home.example.` |
+| `DS` | `60485 13 2` and a digest in hexadecimal |
+| `HTTPS`, `SVCB` | `1 . alpn=h2,h3 ipv4hint=192.0.2.10` |
 | `MX` | `10 mail.home.example.` |
+| `NAPTR` | `100 10 "s" "SIP+D2U" "" _sip._udp.home.example.` |
+| `SRV` | `0 5 5060 sip.home.example.` |
+| `SSHFP` | `4 2` and a fingerprint in hexadecimal |
+| `TLSA` | `3 1 1` and a digest in hexadecimal |
 | `TXT` | `"v=spf1 -all"` |
 
-Names in values must end with a dot, so that a short name is refused instead of guessed at. Write a space in one as `\032`. TXT strings need their double quotes, which JSON writes as `\"`.
+Names in values must end with a dot, so that a short name is refused instead of guessed at. Write a space in one as `\032`. Strings need their double quotes, which JSON writes as `\"`.
+
+Every other type that holds data works too, such as `LOC`, `OPENPGPKEY`, `SMIMEA` and `URI`. A value that is not valid is refused with what its type expects and an example. These types are refused:
+
+| Type | Why |
+|---|---|
+| `SOA` | The zone's `soa` settings make it. |
+| `RRSIG`, `NSEC`, `NSEC3`, `NSEC3PARAM`, `SIG`, `NXT` | Signing a zone makes them, and Cadastre does not sign its zones. |
+| `ZONEMD` | It is a digest of one version of the zone, and storing it already makes a new version. |
+| `NULL` | RFC 1035 does not allow it in a zone. |
+| `ANY`, `AXFR`, `IXFR` | They only exist in questions. |
+| `OPT`, `TSIG`, `TKEY`, `NXNAME` | They only exist in messages. |
+
+A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TYPE731` with `\# 4 0a000001`, does not work. In `HTTPS` and `SVCB`, write a parameter by its name, such as `alpn` and not `key1`. Numbers are for parameters without a name.
+
+**Spelling.** `2001:db8::1` and `2001:DB8:0::1` are the same value, and so are names in another case and `HTTPS` parameters in another order. A record set cannot have the same value twice, however it is written. A read returns the spelling that you wrote.
+
+**Long texts.** DNS holds a `TXT` value as strings of at most 255 bytes, which clients join without a space. The node splits a longer string into such parts, and a value can also have several strings of its own: `"first part" "second part"`.
 
 **SOA.** The zone's `soa` settings make its SOA record, so it is not a record set. Every setting has a default, and the serial number increases by itself. `negative_ttl` is how long clients remember that a name does not exist, 300 seconds unless you change it.
 
 **NS.** Cadastre creates no NS records. Give the zone's own name an `NS` record set if something reads it. An `NS` record set on a name below that delegates the name: the node then refers clients to those servers and does not answer for anything under it.
 
-**CNAME.** The node follows a CNAME through all its zones, and then asks upstream for a target that they do not answer for. Without upstreams, the answer ends with the CNAME.
+**CNAME.** The node follows a CNAME through all its zones, and then asks upstream for a target that they do not answer for. Without upstreams, the answer ends with the CNAME. A name with a CNAME can have no other record set, so the zone's own name cannot have one.
+
+**DNAME.** A `DNAME` record set redirects every name below its own to the same name below the target, but not its own name. The node follows it like a CNAME. No name below it can have record sets.
+
+**DS.** A `DS` record set belongs beside the `NS` record set that delegates a name, not at the zone's own name.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
@@ -163,6 +191,7 @@ An overlay holds a name that has a record set of any type:
 - **Other types of a held name are never asked upstream.** With only an `A` record set for `nas.example.com`, its `AAAA` answers "no data", so a public IPv6 address cannot bypass yours.
 - **A wildcard holds every name it matches**, and so hides the public ones. As in any zone, `*.example.com` does not match `b.example.com` or names below it once you hold `a.b.example.com`. An overlay asks upstream for those.
 - **The zone's own name** is asked upstream until you give it a record set, so the public website and mail servers of `example.com` keep working. The first record set there, even an `NS` one, hides all its public types. Copy those you need, such as `MX` and `TXT`. The SOA record is always the zone's own.
+- **A `DNAME` record set holds every name below its own**, and an `NS` record set below the zone's own name holds its name and every name below it.
 - **A more specific zone wins.** With an authoritative zone `lab.example.com` as well, nothing below that name is asked upstream.
 
 A public "does not exist" comes with the public zone's SOA, and one from your zone with your SOA, which tells you who answered. When a public name does not exist but your zones have names below it, the answer is "no data", because "does not exist" would deny those too. CNAMEs inside an upstream's answer lead to public records, even when your zone holds the target.
@@ -232,9 +261,8 @@ resource "cadastre_zone" "home" {
 resource "cadastre_record_set" "www" {
   zone_id = cadastre_zone.home.id
   name    = "www.home.example"
-  type    = "A"
   ttl     = 300
-  values  = ["192.0.2.10"]
+  a       = ["192.0.2.10"]
 }
 ```
 
@@ -258,7 +286,29 @@ Give either a token or a password. One in the provider block wins over both envi
 
 **Zones** have the settings of the API: `name`, `overlay`, which is false unless you set it, and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again. Changing `overlay` keeps the zone and its record sets.
 
-**Record sets** take `zone_id`, `name`, `type`, `ttl` and `values`, all required. The order of the values has no meaning. TXT strings need their own double quotes: `values = ["\"v=spf1 -all\""]`.
+**Record sets** take `zone_id`, `name`, `ttl` and their values, all required. Seven types have a field of their own, without zone-file syntax. The field makes the type, so leave `type` out:
+
+| Field | Value |
+|---|---|
+| `a`, `aaaa` | A list of addresses. |
+| `caa` | A list of objects with `flags`, `tag` and `value`. |
+| `cname` | One name. |
+| `mx` | A list of objects with `preference` and `exchange`. |
+| `srv` | A list of objects with `priority`, `weight`, `port` and `target`. |
+| `txt` | A list of texts of any length, without extra quotes. |
+
+```hcl
+resource "cadastre_record_set" "mail" {
+  zone_id = cadastre_zone.home.id
+  name    = "home.example"
+  ttl     = 300
+  mx      = [{ preference = 10, exchange = "mail.home.example." }]
+}
+```
+
+For any other type, set `type` and `values`, as in the API. Strings then need their own double quotes: `values = ["0 issue \"ca.example.net\""]`. This form also works for the seven types. The state always has both forms, so changing from one to the other plans nothing. The order of the values has no meaning, and another spelling of the same value plans nothing. Names in values need their trailing dot in both forms.
+
+A field is null when it cannot show the values, such as a TXT that is not UTF-8. `values` always has everything.
 
 **Upstreams** take `name` and `address`, and **client access** takes `allowed_ranges`, whose order has no meaning:
 
@@ -303,7 +353,7 @@ tofu import cadastre_client_access.lab client-access
 tofu import cadastre_api_token.dashboard dashboard
 ```
 
-An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
+An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 

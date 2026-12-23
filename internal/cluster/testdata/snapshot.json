@@ -1,9 +1,14 @@
-{"zones":[{"zone":{"id":"z1","name":"home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":0,"ttl":3600},"serial":11},"record_sets":[
+{"zones":[{"zone":{"id":"z1","name":"home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":0,"ttl":3600},"serial":16},"record_sets":[
 {"id":"cname","zone_id":"z1","name":"*.home.example","type":"CNAME","ttl":0,"values":["HP\\032Printer.home.example."]},
+{"id":"srv","zone_id":"z1","name":"_sip._tcp.home.example","type":"SRV","ttl":60,"values":["0 5 5060 Sip.home.example."]},
 {"id":"mx","zone_id":"z1","name":"HOME.example","type":"MX","ttl":90,"values":["10 Mail.home.example."]},
 {"id":"a","zone_id":"z1","name":"HP Printer.home.example","type":"A","ttl":60,"values":["192.0.2.1","192.0.2.2"]},
 {"id":"ns","zone_id":"z1","name":"lab.home.example","type":"NS","ttl":60,"values":["ns.lab.home.example."]},
 {"id":"txt","zone_id":"z1","name":"text.home.example","type":"TXT","ttl":60,"values":["\"two words\" \"\\\"quoted\\\"; \\195\\169\"","\"\"","bare"]},
+{"id":"caa","zone_id":"z1","name":"types.home.example","type":"CAA","ttl":60,"values":["0 issue \"ca.example.net\""]},
+{"id":"https","zone_id":"z1","name":"types.home.example","type":"HTTPS","ttl":60,"values":["1 . port=8443 alpn=h2,h3"]},
+{"id":"naptr","zone_id":"z1","name":"types.home.example","type":"NAPTR","ttl":60,"values":["100 10 \"s\" \"SIP+D2U\" \"\" ."]},
+{"id":"sshfp","zone_id":"z1","name":"types.home.example","type":"SSHFP","ttl":60,"values":["4 1 00112233445566778899AABBCCDDEEFF00112233"]},
 {"id":"aaaa","zone_id":"z1","name":"www.home.example.","type":"AAAA","ttl":60,"values":["2001:DB8:0::1","::ffff:192.0.2.1"]}
 ]},
 {"zone":{"id":"z3","name":"over.example","overlay":true,"soa":{"primary_server":"over.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":1},"record_sets":[]},

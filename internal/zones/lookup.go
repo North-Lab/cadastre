@@ -30,6 +30,15 @@ func (n *heldName) find(labels []string) *heldName {
 	return n
 }
 
+// types lists the types of the name's record sets.
+func (n *heldName) types() string {
+	var names []string
+	for _, t := range slices.Sorted(maps.Keys(n.sets)) {
+		names = append(names, t.String())
+	}
+	return strings.Join(names, ", ")
+}
+
 func (n *heldName) add(labels []string, set *recordSet) {
 	for _, label := range slices.Backward(labels) {
 		child := n.children[label]
@@ -61,45 +70,42 @@ func (n *heldName) remove(labels []string, recordType wire.Type) {
 	}
 }
 
-// Lookup answers a question from the zones, following CNAMEs from zone to
-// zone. It also returns the name to ask elsewhere, if there is one: that is the
-// name in the question or what CNAMEs lead to, when no zone answers for it. The
-// response then has only those CNAMEs.
+// maxAsked bounds the names in one answer. A DNAME that points below itself makes
+// a new name every time. The client can ask again from where the answer ends.
+const maxAsked = 16
+
+// Lookup answers a question from the zones, following CNAMEs and DNAMEs from
+// zone to zone. It also returns the name to ask elsewhere, if there is one: that
+// is the name in the question or what those lead to, when no zone answers for
+// it. The response then has only the CNAMEs and DNAMEs.
 func (s *Store) Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	response.Authoritative = true
 	asked := map[wire.Name]bool{}
-	for q.Name != "" && !asked[q.Name.Key()] {
+	for q.Name != "" && !asked[q.Name.Key()] && len(asked) < maxAsked {
+		asked[q.Name.Key()] = true
 		z := s.closest(q.Name)
 		if z == nil {
 			return response, q.Name
 		}
-		parent := s.parentSide(q, z)
-		found := z.locate(q)
-		unanswered := z.Overlay && !z.holds(found, q.Type)
-		if parent != nil {
-			unanswered = parent.Overlay
-		}
-		if unanswered {
-			return response, q.Name
-		}
-		if len(asked) == 0 {
-			response.Authoritative = true
-		}
-		asked[q.Name.Key()] = true
-		if parent != nil {
-			response.Authority = parent.negativeSOA()
+		if parent := s.parentSide(q, z); parent != nil {
+			if !parent.answerDS(q, &response) {
+				return response, q.Name
+			}
 			break
+		}
+		found := z.locate(q)
+		if z.Overlay && !z.holds(found, q.Type) {
+			return response, q.Name
 		}
 		q.Name = z.answer(q, found, &response)
 	}
 	return response, ""
 }
 
-// parentSide returns the zone above z when it has to answer instead of z. That
-// is so for DS at the top of z (RFC 4035, section 3.1.4.1), which no zone holds
-// because local zones are unsigned. Above an overlay, the public answer can
-// prove to a client that z may be unsigned.
+// parentSide returns the zone above z when it has to answer instead of z, which
+// is so for DS at the top of z (RFC 4035, section 3.1.4.1).
 func (s *Store) parentSide(q wire.Query, z *zone) *zone {
 	above, ok := z.parsed.key.Parent()
 	if q.Type != wire.TypeDS || q.Name.Key() != z.parsed.key || !ok {
@@ -136,29 +142,32 @@ func (s *Store) closest(name wire.Name) *zone {
 	return nil
 }
 
-// location is where a zone looks for the answer to a question.
+// location is where a zone finds the answer to a question. One field is set, or
+// none when nothing in the zone matches.
 type location struct {
-	// name is nil when nothing in the zone matches.
-	name *heldName
-	// delegated means that name is a zone cut, and that the servers of the zone
-	// below it have the answer.
-	delegated bool
+	// cut is the NS record set of a zone below, whose servers have the answer.
+	cut *recordSet
+	// dname redirects the name in the question.
+	dname *recordSet
+	name  *heldName
 }
 
 func (z *zone) locate(q wire.Query) location {
+	if cut := z.delegation(q); cut != nil {
+		return location{cut: cut}
+	}
 	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
 	place := z.apex
-	for i, label := range slices.Backward(labels) {
+	for _, label := range slices.Backward(labels) {
+		if dname := place.sets[wire.TypeDNAME]; dname != nil {
+			return location{dname: dname}
+		}
 		child := place.children[label]
 		if child == nil {
 			// The closest name that exists is place, so only its wildcard can match (RFC 4592).
 			return location{name: place.children[wildcard]}
 		}
 		place = child
-		// The parent's side of a zone cut answers for DS itself (RFC 4035, section 3.1.4.1).
-		if place.sets[wire.TypeNS] != nil && (i > 0 || q.Type != wire.TypeDS) {
-			return location{place, true}
-		}
 	}
 	return location{name: place}
 }
@@ -167,20 +176,25 @@ func (z *zone) locate(q wire.Query) location {
 // zone has does not count for other types, or an overlay would always hide the
 // public addresses, mail servers and DNSSEC keys of its own name.
 func (z *zone) holds(found location, asked wire.Type) bool {
-	return found.name != nil && (len(found.name.sets) > 0 || found.name == z.apex && asked == wire.TypeSOA)
+	if found.name == nil {
+		return found != location{}
+	}
+	return len(found.name.sets) > 0 || found.name == z.apex && asked == wire.TypeSOA
 }
 
 // answer adds what the zone says about the question to the response. When that
-// is a CNAME to follow, it returns the target.
+// is a CNAME or a DNAME to follow, it returns the target.
 func (z *zone) answer(q wire.Query, found location, response *wire.Response) (target wire.Name) {
 	place := found.name
-	if place == nil {
+	switch {
+	case found.cut != nil:
+		z.refer(found.cut, response)
+		return ""
+	case found.dname != nil:
+		return found.dname.redirect(q, response)
+	case place == nil:
 		response.Code = wire.NameError
 		response.Authority = z.negativeSOA()
-		return ""
-	}
-	if found.delegated {
-		z.refer(place.sets[wire.TypeNS], response)
 		return ""
 	}
 
@@ -193,6 +207,69 @@ func (z *zone) answer(q wire.Query, found location, response *wire.Response) (ta
 		response.Authority = z.negativeSOA()
 	}
 	response.Answer = append(response.Answer, records...)
+	return target
+}
+
+// delegation returns the NS record set that takes the question out of this zone,
+// or nil. The parent's side of a zone cut answers for DS itself (RFC 4035,
+// section 3.1.4.1).
+func (z *zone) delegation(q wire.Query) *recordSet {
+	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
+	if q.Type == wire.TypeDS && len(labels) > 0 {
+		labels = labels[1:]
+	}
+	place := z.apex
+	for _, label := range slices.Backward(labels) {
+		if place = place.children[label]; place == nil {
+			return nil
+		}
+		if ns := place.sets[wire.TypeNS]; ns != nil {
+			return ns
+		}
+	}
+	return nil
+}
+
+// answerDS answers for the name of a zone that is held apart from this one. The
+// name exists even if this zone has nothing for it. It returns false when an
+// overlay has nothing for it, because the public answer can prove to a client
+// that the zone may be unsigned.
+func (z *zone) answerDS(q wire.Query, response *wire.Response) bool {
+	if cut := z.delegation(q); cut != nil {
+		z.refer(cut, response)
+		return true
+	}
+	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
+	place := z.apex.find(labels)
+	held := place != nil && len(place.sets) > 0
+	switch {
+	case held && place.sets[wire.TypeDS] != nil:
+		response.Answer = append(response.Answer, place.sets[wire.TypeDS].records(q.Name)...)
+	case z.Overlay && !held:
+		return false
+	default:
+		response.Authority = z.negativeSOA()
+	}
+	return true
+}
+
+// redirect answers for a name below a DNAME, with the CNAME that it stands for
+// (RFC 6672, section 3.2). It returns the target when that is to be followed.
+func (set *recordSet) redirect(q wire.Query, response *wire.Response) (target wire.Name) {
+	itself := set.records(set.parsed.name)[0]
+	isSame := func(r wire.Record) bool { return r.Name == itself.Name && r.Data.Equal(itself.Data) }
+	if !slices.ContainsFunc(response.Answer, isSame) {
+		response.Answer = append(response.Answer, itself)
+	}
+	target, fits := q.Name.Move(set.parsed.name, set.parsed.values[0].Target())
+	if !fits {
+		response.Code = wire.NameTooLong
+		return ""
+	}
+	response.Answer = append(response.Answer, wire.Record{Name: q.Name, TTL: set.TTL, Data: wire.Alias(target)})
+	if q.Type == wire.TypeCNAME || q.Type == wire.TypeANY {
+		return ""
+	}
 	return target
 }
 

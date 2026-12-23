@@ -86,6 +86,9 @@ func (d *recordSetData) Schema(_ context.Context, _ datasource.SchemaRequest, re
 			"values":  schema.SetAttribute{Computed: true, ElementType: types.StringType, Description: "Each value in zone-file syntax, as it was written."},
 		},
 	}
+	for _, f := range typedFields {
+		resp.Schema.Attributes[f.name] = f.dataAttribute()
+	}
 }
 
 func (d *recordSetData) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {

@@ -26,4 +26,4 @@ A zone is authoritative or an overlay. An overlay exists because the same domain
 - A name that exists locally with another record type answers "no data" and does not fall through. Otherwise a public AAAA would bypass a local A.
 - A name exists locally when it has a record set. The SOA that Cadastre gives every zone answers SOA queries, but does not count, and neither does a name that only has names below it. Otherwise every overlay would hide the public website, mail servers and DNSSEC keys of its own name.
 
-A local CNAME, in either kind of zone, is followed through the local zones and then upstream. An upstream's answer is final: CNAMEs in it are not looked up locally.
+A local CNAME or DNAME, in either kind of zone, is followed through the local zones and then upstream. An upstream's answer is final: CNAMEs in it are not looked up locally.

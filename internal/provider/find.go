@@ -45,7 +45,7 @@ func findRecordSet(ctx context.Context, api *client.Client, zoneID, name, record
 		return client.RecordSet{}, err
 	}
 	i := slices.IndexFunc(list.RecordSets, func(s client.RecordSet) bool {
-		return string(s.Type) == recordType && sameName(s.Name, name)
+		return s.Type == recordType && sameName(s.Name, name)
 	})
 	if i < 0 {
 		return client.RecordSet{}, fmt.Errorf("the zone has no %s record set for %q", recordType, name)

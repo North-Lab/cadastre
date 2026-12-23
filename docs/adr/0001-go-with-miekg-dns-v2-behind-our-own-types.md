@@ -17,7 +17,7 @@ The library is pre-1.0, says breaking changes are allowed, expects 1.0 around 20
 
 ## Names with a dot inside a label
 
-v2 deliberately has no escaping in domain names. The two-label wire name `[www.example][com]` therefore decodes to the same string as `www.example.com`, and encodes back as a different packet (confirmed on v0.6.158). A cache or filter must not confuse the two, so the wire package inspects the raw message before anything uses a name from it, and rejects any name with a dot inside a label. The mailbox field of SOA records is exempt, because dots are legitimate there and v2 handles it separately.
+v2 deliberately has no escaping in domain names. The two-label wire name `[www.example][com]` therefore decodes to the same string as `www.example.com`, and encodes back as a different packet (confirmed on v0.6.158). A cache or filter must not confuse the two, so the wire package inspects the raw message before anything uses a name from it, and rejects any name with a dot inside a label. Mailbox fields are exempt, because dots are legitimate there and v2 writes them as `\.`: the mailboxes of SOA, RP, MG, MR and MINFO records. v2 does not escape a backslash, so a mailbox with one could still look like another, and is rejected. The same rules hold for values that Cadastre stores.
 
 The library's server decodes the question before it calls any of our code, and offers no earlier hook. The inspection therefore reads the raw message straight after that, and before the library decodes any other record. A rejected message is answered without its question, so the ambiguous name is never looked up, logged or sent back. Joe accepted this order: inspecting the message earlier would mean writing our own UDP and TCP transports.
 

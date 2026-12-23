@@ -10,45 +10,10 @@ import (
 	"codeberg.org/miekg/dns/rdata"
 )
 
-// Type is a record type, or a type that only a question can have.
-type Type uint16
-
-const (
-	TypeA     = Type(dns.TypeA)
-	TypeNS    = Type(dns.TypeNS)
-	TypeCNAME = Type(dns.TypeCNAME)
-	TypeSOA   = Type(dns.TypeSOA)
-	TypeMX    = Type(dns.TypeMX)
-	TypeTXT   = Type(dns.TypeTXT)
-	TypeAAAA  = Type(dns.TypeAAAA)
-	TypeDS    = Type(dns.TypeDS)
-	TypeRRSIG = Type(dns.TypeRRSIG)
-	TypeNSEC  = Type(dns.TypeNSEC)
-	TypeNSEC3 = Type(dns.TypeNSEC3)
-	TypeDNAME = Type(dns.TypeDNAME)
-	TypeOPT   = Type(dns.TypeOPT)
-	TypeIXFR  = Type(dns.TypeIXFR)
-	TypeAXFR  = Type(dns.TypeAXFR)
-	TypeANY   = Type(dns.TypeANY)
-)
-
-var storedTypes = map[string]Type{
-	"A": TypeA, "AAAA": TypeAAAA, "CNAME": TypeCNAME, "MX": TypeMX, "NS": TypeNS, "TXT": TypeTXT,
-}
-
-// ParseType reads the name of a type that a record set can have.
-func ParseType(text string) (Type, error) {
-	t, ok := storedTypes[text]
-	if !ok {
-		return 0, fmt.Errorf("%q is not a supported record type", text)
-	}
-	return t, nil
-}
-
 type Data struct {
 	rr     dns.RR
 	target Name
-	// canonical is the canonicalForm of a value that was parsed. A received one
+	// canonical is the canonical form of a value that was parsed. A received one
 	// has none, because it would double the memory that the cache needs.
 	canonical string
 }
@@ -57,113 +22,6 @@ type Record struct {
 	Name Name
 	TTL  uint32
 	Data Data
-}
-
-// ParseData reads a value in zone-file syntax. Names in it must be full.
-func ParseData(t Type, text string) (Data, error) {
-	data, err := parseData(t, text)
-	if err != nil {
-		return Data{}, fmt.Errorf("%q is not a valid %s value: %w", text, dns.TypeToString[uint16(t)], err)
-	}
-	return data, nil
-}
-
-func parseData(t Type, text string) (Data, error) {
-	if err := checkOneValue(text); err != nil {
-		return Data{}, err
-	}
-	const noOrigin = ""
-	parsed, err := dns.NewData(uint16(t), text, noOrigin)
-	if err != nil {
-		return Data{}, describeSyntaxError(t)
-	}
-	switch value := parsed.(type) {
-	case rdata.A:
-		return newData(&dns.A{A: value})
-	case rdata.AAAA:
-		if value.Addr.Zone() != "" {
-			return Data{}, errors.New("an address in DNS has no zone")
-		}
-		return newData(&dns.AAAA{AAAA: value})
-	case rdata.TXT:
-		if len(value.Txt) == 0 {
-			return Data{}, describeSyntaxError(t)
-		}
-		return newData(&dns.TXT{TXT: value})
-	case rdata.CNAME:
-		return newDataWithTarget(value.Target, func(target string) dns.RR {
-			return &dns.CNAME{CNAME: rdata.CNAME{Target: target}}
-		})
-	case rdata.NS:
-		return newDataWithTarget(value.Ns, func(target string) dns.RR {
-			return &dns.NS{NS: rdata.NS{Ns: target}}
-		})
-	case rdata.MX:
-		return newDataWithTarget(value.Mx, func(target string) dns.RR {
-			return &dns.MX{MX: rdata.MX{Preference: value.Preference, Mx: target}}
-		})
-	}
-	return Data{}, errors.New("the type is not supported")
-}
-
-func newData(rr dns.RR) (Data, error) {
-	canonical, err := canonicalForm(rr)
-	return Data{rr: rr, target: targetOf(rr), canonical: canonical}, err
-}
-
-func newDataWithTarget(text string, build func(target string) dns.RR) (Data, error) {
-	target, err := ParseName(text)
-	if err != nil {
-		return Data{}, err
-	}
-	return newData(build(string(target)))
-}
-
-func targetOf(rr dns.RR) Name {
-	switch rr := rr.(type) {
-	case *dns.CNAME:
-		return Name(rr.Target)
-	case *dns.DNAME:
-		return Name(rr.Target)
-	case *dns.NS:
-		return Name(rr.Ns)
-	case *dns.MX:
-		return Name(rr.Mx)
-	}
-	return ""
-}
-
-// canonicalForm is the same for every spelling of a value. RFC 4034, section
-// 6.2, lists the types whose names have no case. Its rare ones are left out, so
-// two spellings of one of those differ.
-func canonicalForm(rr dns.RR) (string, error) {
-	rr = rr.Clone()
-	*rr.Header() = dns.Header{Name: "."}
-	key := func(name *string) { *name = string(Name(*name).Key()) }
-	switch rr := rr.(type) {
-	case *dns.CNAME:
-		key(&rr.Target)
-	case *dns.DNAME:
-		key(&rr.Target)
-	case *dns.NS:
-		key(&rr.Ns)
-	case *dns.PTR:
-		key(&rr.Ptr)
-	case *dns.MX:
-		key(&rr.Mx)
-	case *dns.SRV:
-		key(&rr.Target)
-	case *dns.SOA:
-		key(&rr.Ns)
-		key(&rr.Mbox)
-	case *dns.RRSIG:
-		key(&rr.SignerName)
-	}
-	m := dns.Msg{Answer: []dns.RR{rr}}
-	if err := m.Pack(); err != nil {
-		return "", errors.New("it does not fit in a DNS message")
-	}
-	return string(m.Data), nil
 }
 
 // checkOneValue refuses what the library's zone-file parser drops in silence:
@@ -189,22 +47,22 @@ func checkOneValue(text string) error {
 	return nil
 }
 
-func describeSyntaxError(t Type) error {
-	switch t {
-	case TypeA:
-		return errors.New("expected an IPv4 address")
-	case TypeAAAA:
-		return errors.New("expected an IPv6 address")
-	case TypeTXT:
-		return errors.New(`expected one or more strings, each in double quotes`)
-	case TypeMX:
-		return errors.New("expected a preference and a full name with its trailing dot, such as 10 mail.example.com.")
-	default:
-		return errors.New("expected a full name with its trailing dot, such as www.example.com.")
+func targetOf(rr dns.RR) Name {
+	switch rr := rr.(type) {
+	case *dns.CNAME:
+		return Name(rr.Target)
+	case *dns.DNAME:
+		return Name(rr.Target)
+	case *dns.NS:
+		return Name(rr.Ns)
+	case *dns.MX:
+		return Name(rr.Mx)
 	}
+	return ""
 }
 
-// Target is the name that a CNAME, DNAME, NS or MX value points to.
+// Target is the first name in a value, such as the one that a CNAME points to.
+// Received data has it only for a CNAME, DNAME, NS or MX.
 func (d Data) Target() Name { return d.target }
 
 // Equal reports whether two values of one type mean the same.
@@ -218,7 +76,7 @@ func (d Data) canonicalForm() (string, error) {
 	if d.canonical != "" {
 		return d.canonical, nil
 	}
-	return canonicalForm(d.rr)
+	return pack(canonicalForm(d.Type(), d.rr))
 }
 
 // Type is the type of the record that has this data.
@@ -274,8 +132,8 @@ func (d Data) record(owner Name, ttl uint32) dns.RR {
 	return rr
 }
 
-// Mailbox is the address of the person in charge of a zone, written as a name
-// whose first label is the part before the @.
+// Mailbox is an address for mail, such as that of the person in charge of a zone,
+// written as a name whose first label is the part before the @.
 type Mailbox struct{ escaped string }
 
 // ParseMailbox reads a mailbox. Unlike in any other name, a dot inside a label
@@ -283,7 +141,7 @@ type Mailbox struct{ escaped string }
 func ParseMailbox(text string) (Mailbox, error) {
 	labels, err := parseLabels(text)
 	if err == nil && slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, `\`) }) {
-		err = errors.New("it has a backslash")
+		err = errBackslashInMailbox
 	}
 	if err != nil {
 		return Mailbox{}, fmt.Errorf("%q is not a mailbox: %w", text, err)
@@ -317,10 +175,7 @@ func FitInMessage(records []Record) bool {
 	return size <= dns.MaxMsgSize
 }
 
-// IsForOneAnswer reports whether a question of this type asks for records that
-// fit in one answer. The others are transfers and types that only have a
-// meaning between two servers (RFC 6895, section 3.1).
-func (t Type) IsForOneAnswer() bool {
-	const firstMeta, lastMeta = 128, 255
-	return t != 0 && t != TypeOPT && (t < firstMeta || t > lastMeta || t == TypeANY)
+// Alias is the data of a CNAME that points to the target.
+func Alias(target Name) Data {
+	return Data{rr: &dns.CNAME{CNAME: rdata.CNAME{Target: string(target)}}, target: target}
 }
