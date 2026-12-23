@@ -54,23 +54,30 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}}).Id)
 
 	// A node counts and logs a query after it has sent the answer. So the test waits
-	// before each change of the setting, and expects no order.
+	// for each query, and expects no order.
 	askNode(t, node, clientQuery{name: "before.example."})
 	requireCounted(t, node, queries("NOERROR", "upstream"))
+	// It is counted before the query log looks at the setting, but a node that has
+	// stopped logs nothing.
+	node.Restart()
 	setQueryLog(t, node, true)
 	askFrom(t, node, "127.0.0.2", "udp", clientQuery{name: "Www.example."})
+	node.RequireLogged(`"client":"127.0.0.2"`)
 	askFrom(t, node, "127.0.0.3", "tcp", clientQuery{name: "www.example."})
+	node.RequireLogged(`"client":"127.0.0.3"`)
 	askNode(t, node, clientQuery{name: "ads.example.", recordType: dnsmessage.TypeAAAA})
 	node.RequireLogged(`"name":"ads.example."`)
 	node.Restart()
 	askNode(t, node, clientQuery{name: "after-a-restart.example."})
+	node.RequireLogged(`"name":"after-a-restart.example."`)
 	malformed := clientQuery{name: "www.example."}.pack(t)
 	malformed[11] = 1 // An additional record that is not there.
 	exchange(t, "udp", node.DNSAddresses[0], malformed)
-	node.RequireLogged(`"name":"after-a-restart.example."`)
 	node.RequireLogged(`"reason":"malformed"`)
 	setQueryLog(t, node, false)
 	askNode(t, node, clientQuery{name: "after.example."})
+	// The other one is after-a-restart.example.
+	requireMetrics(t, node, map[string]float64{queries("NOERROR", "upstream"): 2})
 
 	logged := loggedQueries(t, node.StopAndReadLog())
 	var got []string

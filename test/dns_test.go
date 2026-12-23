@@ -91,7 +91,7 @@ func exchangeFrom(t *testing.T, source, network, address string, packet []byte) 
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
 	if network == "tcp" {
-		packet = append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)
+		packet = framed(packet)
 	}
 	if _, err := connection.Write(packet); err != nil {
 		t.Fatal(err)
@@ -398,6 +398,32 @@ func TestMessagesThatAreNotAQueryWithOneQuestion(t *testing.T) {
 	}
 }
 
+// RFC 6891, sections 6.1.1 and 7: a client could take the reply for one from a server
+// that does not know EDNS.
+func TestErrorRepliesToAMessageWithEDNSHaveEDNSToo(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	www := rawQuestion("www.home.test", 1, 1)
+	opt := rawOPT(1232, 0, 0, "")
+	for name, packet := range map[string][]byte{
+		"NOTIFY":               newMessage(1, 4<<11, [4]uint16{1, 0, 0, 1}, www, opt),
+		"no question":          newMessage(1, 0, [4]uint16{0, 0, 0, 1}, opt),
+		"two questions":        newMessage(1, 0, [4]uint16{2, 0, 0, 1}, www, www, opt),
+		"two OPT records":      newMessage(1, 0, [4]uint16{1, 0, 0, 2}, www, opt, opt),
+		"an option cut off":    newMessage(1, 0, [4]uint16{1, 0, 0, 1}, www, rawOPT(1232, 0, 0, "\xfd\xe9\x00\x09hi")),
+		"a name with a dot":    newMessage(1, 0, [4]uint16{1, 0, 0, 1}, labels("a.b", "test")+"\x00\x01\x00\x01", opt),
+		"bytes after the OPT":  newMessage(1, 0, [4]uint16{1, 0, 0, 1}, www, opt, "xyz"),
+		"a record cut off too": newMessage(1, 0, [4]uint16{1, 0, 0, 2}, www, opt, "\x00\x00"),
+	} {
+		for _, network := range []string{"udp", "tcp"} {
+			got := readReply(t, exchange(t, network, node.DNSAddresses[0], packet))
+			if got.code == 0 || got.edns != "version 0, DO false, size 1232" {
+				t.Errorf("%s over %s: %s", name, network, got)
+			}
+		}
+	}
+}
+
 func TestResponseGetsNoReply(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
@@ -423,6 +449,14 @@ func TestResponseGetsNoReply(t *testing.T) {
 	if n, err := connection.Read(reply); err == nil {
 		t.Errorf("the response was answered:\n%s", hex.Dump(reply[:n]))
 	}
+}
+
+// largeValues are TXT values that almost fill the largest message.
+func largeValues() (values []string) {
+	for i := range 229 {
+		values = append(values, fmt.Sprintf(`"%0255d"`, i))
+	}
+	return values
 }
 
 func TestLargestRecordSetIsAcceptedAndResolves(t *testing.T) {

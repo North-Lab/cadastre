@@ -306,18 +306,22 @@ func FuzzStreamOverTCP(f *testing.F) {
 	f.Add(all)
 	f.Add(all[:len(all)-1])
 	f.Add([]byte{0, 0, 0, 1, 0, 0})
-	f.Add(make([]byte, 2*maxQueries+2))
+	f.Add(make([]byte, 2*maxQueries))
 	errs, node := fuzztest.NewErrors(), handlers(f)
 
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		fuzztest.EndIfHung(t)
 		var queries [][]byte
-		for rest := bytes.NewReader(stream); len(queries) < maxQueries; {
+		rest := bytes.NewReader(stream)
+		for len(queries) < maxQueries {
 			q, err := readFrame(rest)
 			if err != nil {
 				break
 			}
 			queries = append(queries, q)
+		}
+		if len(queries) == maxQueries {
+			stream = stream[:len(stream)-rest.Len()]
 		}
 		answers, silent := overTCP(t, node, errs.Log(), stream)
 		errs.Check(t)

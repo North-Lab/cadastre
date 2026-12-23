@@ -33,6 +33,8 @@ A field that a node does not know, in a change or in a snapshot, counts as one t
 
 The node that wrote a change checked it first. So a committed change of any kind (to a zone, a record set, an API token, an update key, a DNS update, the identity provider, a session or a setting, which is an upstream, a forwarding rule, client access, stale answers or audit retention) that fails those checks, such as one with an unknown record type or role, or an invalid value, is also one that this version cannot read. Making a check stricter would therefore stop every node that has an older change on disk which now fails it, so later versions must accept whatever an earlier one accepted.
 
+There is one exception, made before the first release, when no node ran anywhere and so none could have such a change. `DELEG` and `DELEGPARAM` could be stored at first, and are now refused everywhere, also in the log and in snapshots. The DNS library still has the private numbers of a draft for them, 65432 and 65433, and not those that IANA assigned, 61440 and 54. Records stored now would be served under the wrong type, which would be worse to undo later. They can be stored once the library has the assigned numbers.
+
 At a start, such a node never becomes ready, and `cadastre serve` stops with an error. A node that was already ready keeps answering DNS from its last known state, and refuses zone requests. A complete snapshot from its leader, or a version that knows the change, puts it right.
 
 A change that breaks a rule, such as a name that is taken, is different: every node refuses it alike and goes on.

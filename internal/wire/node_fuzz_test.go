@@ -1,16 +1,13 @@
 package wire_test
 
 import (
-	"bytes"
 	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -24,8 +21,9 @@ import (
 
 const (
 	keyName = wire.Name("tool.")
-	// maxQueries is how many the library takes over one connection.
-	maxQueries = 1024
+	// maxQueries is for one connection, or finding the query of each answer takes too long.
+	// It is more than the library would take by default.
+	maxQueries = 2048
 )
 
 var updateKey = wire.Key{Algorithm: wire.HMACSHA256, Secret: []byte("0123456789abcdef0123456789abcdef")}
@@ -131,14 +129,12 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 	synctest.Test(t, func(t *testing.T) {
 		fromClient, toServer := net.Pipe()
 		toClient, fromServer := net.Pipe()
-		listener := &oneConnection{accepted: make(chan net.Conn, 1), closed: make(chan struct{})}
-		listener.accepted <- serverSide{Conn: fromClient, out: fromServer}
+		listener := wire.NewOneConnection(serverSide{Conn: fromClient, out: fromServer})
 		unanswered, served := make(chan struct{}, maxQueries), make(chan error, 1)
 		go func() {
 			served <- wire.ServeTCPForTest(listener, handlers, log, func() { unanswered <- struct{}{} })
 		}()
 		go func() {
-			// The server may stop reading, after too many queries.
 			toServer.Write(stream)
 			toServer.Close()
 		}()
@@ -152,31 +148,13 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 			}
 			answers = append(answers, answer)
 		}
-		close(listener.closed)
+		listener.End()
 		if err := <-served; err != nil {
 			t.Error(err)
 		}
 		silent = len(unanswered)
 	})
 	return answers, silent
-}
-
-// The library closes a connection after the last query that it takes, whatever else is
-// still being answered.
-func TestLastQueryOfAConnectionDoesNotCutOffTheOthers(t *testing.T) {
-	t.Parallel()
-	query := frame(wire.PackQuery(wire.Query{Name: "www.example.", Type: wire.TypeA}))
-	var asked atomic.Int32
-	slow := wire.Handlers{Query: func(wire.Query) wire.Response {
-		if asked.Add(1) < maxQueries {
-			time.Sleep(time.Second)
-		}
-		return wire.Response{}
-	}}
-	answers, _ := overTCP(t, slow, slog.New(slog.DiscardHandler), bytes.Repeat(query, maxQueries))
-	if len(answers) != maxQueries {
-		t.Errorf("%d queries got %d answers", maxQueries, len(answers))
-	}
 }
 
 func readFrame(from io.Reader) ([]byte, error) {
@@ -208,21 +186,3 @@ func (c serverSide) Close() error { c.out.Close(); return c.Conn.Close() }
 func (c serverSide) RemoteAddr() net.Addr {
 	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort("192.168.1.1:1053"))
 }
-
-type oneConnection struct {
-	accepted chan net.Conn
-	closed   chan struct{}
-}
-
-func (l *oneConnection) Accept() (net.Conn, error) {
-	select {
-	case connection := <-l.accepted:
-		return connection, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *oneConnection) Close() error { return nil }
-
-func (l *oneConnection) Addr() net.Addr { return &net.TCPAddr{} }

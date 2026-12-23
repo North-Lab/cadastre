@@ -51,9 +51,14 @@ func dialTCP(t *testing.T, node *harness.Node) *net.TCPConn {
 
 func writeFrame(t *testing.T, to io.Writer, packet []byte) {
 	t.Helper()
-	if _, err := to.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+	if _, err := to.Write(framed(packet)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// framed puts the length in front of a message, as DNS over TCP does.
+func framed(packet []byte) []byte {
+	return append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)
 }
 
 func readFrame(from io.Reader) ([]byte, error) {

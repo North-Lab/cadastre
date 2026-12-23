@@ -3,4 +3,4 @@
 # Workers need bigger Sessions.
 version: 1
 environment:
-  packages: [bash, coreutils, git, make, claude, gh, jq, ripgrep, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2]
+  packages: [bash, coreutils, git, make, claude, gh, jq, ripgrep, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nsd]

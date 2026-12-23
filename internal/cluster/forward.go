@@ -140,13 +140,7 @@ func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
 	if err := n.checkLoaded(); err != nil {
 		return committed{}, err
 	}
-	// A change that only a newer version can read would stop this node.
-	var entry logEntry
-	err := decode(bytes.NewReader(change), &entry)
-	if err == nil {
-		err = entry.check()
-	}
-	if err != nil {
+	if err := checkChangeForAnother(change); err != nil {
 		return committed{}, errors.New("the leader's version of Cadastre cannot read the change: " + err.Error())
 	}
 	future, err := n.logAsLeader(change)
@@ -154,4 +148,14 @@ func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
 		return committed{}, err
 	}
 	return committed{future.Index()}, nil
+}
+
+// checkChangeForAnother refuses a change that only a newer version can read, because
+// it would stop this node.
+func checkChangeForAnother(change json.RawMessage) error {
+	var entry logEntry
+	if err := decode(bytes.NewReader(change), &entry); err != nil {
+		return err
+	}
+	return entry.check()
 }
