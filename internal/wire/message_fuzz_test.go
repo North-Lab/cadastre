@@ -93,6 +93,7 @@ type udpSockets struct {
 	errs     *fuzztest.Errors
 	answers  chan []byte
 	silent   chan struct{}
+	ended    chan error
 	stopped  chan struct{}
 }
 
@@ -111,14 +112,16 @@ func (n *udpNode) start() error {
 		listener.Close()
 		return err
 	}
-	s := &udpSockets{listener, client, fuzztest.NewErrors(), make(chan []byte), make(chan struct{}), make(chan struct{})}
+	s := &udpSockets{listener, client, fuzztest.NewErrors(), make(chan []byte), make(chan struct{}), make(chan error, 1), make(chan struct{})}
 	n.udpSockets = s
-	go wire.ServeUDPForTest(listener.UDP(), n.handlers, s.errs.Log(), func() {
-		select {
-		case s.silent <- struct{}{}:
-		case <-s.stopped:
-		}
-	})
+	go func() {
+		s.ended <- wire.ServeUDPForTest(listener.UDP(), n.handlers, s.errs.Log(), func() {
+			select {
+			case s.silent <- struct{}{}:
+			case <-s.stopped:
+			}
+		})
+	}()
 	go func() {
 		buffer := make([]byte, 1<<16)
 		for {
@@ -155,6 +158,8 @@ func (n *udpNode) ask(t testing.TB, message []byte) (answer []byte, silent bool)
 	case <-n.silent:
 		silent = true
 	case <-n.errs.Logged:
+	case err := <-n.ended:
+		t.Errorf("the server ended, with the error: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Error("there is no answer")
 	}
@@ -170,13 +175,15 @@ func (n *udpNode) ask(t testing.TB, message []byte) (answer []byte, silent bool)
 
 type failures struct {
 	testing.TB
-	count int
+	texts []string
 }
 
-func (*failures) Helper()                 {}
-func (f *failures) Error(...any)          { f.count++ }
-func (f *failures) Errorf(string, ...any) { f.count++ }
-func (f *failures) Failed() bool          { return f.count > 0 }
+func (*failures) Helper()             {}
+func (f *failures) Error(args ...any) { f.texts = append(f.texts, fmt.Sprint(args...)) }
+func (f *failures) Failed() bool      { return len(f.texts) > 0 }
+func (f *failures) Errorf(format string, args ...any) {
+	f.texts = append(f.texts, fmt.Sprintf(format, args...))
+}
 
 func TestFailureOfOneMessageDoesNotCountForTheNext(t *testing.T) {
 	t.Parallel()
@@ -194,16 +201,35 @@ func TestFailureOfOneMessageDoesNotCountForTheNext(t *testing.T) {
 	good := wire.PackQuery(wire.Query{Name: "good.", Type: wire.TypeA})
 	for range 50 {
 		var bad failures
-		if node.ask(&bad, wire.PackQuery(wire.Query{Name: "bad.", Type: wire.TypeA})); bad.count == 0 {
+		if node.ask(&bad, wire.PackQuery(wire.Query{Name: "bad.", Type: wire.TypeA})); !bad.Failed() {
 			t.Fatal("a response that cannot be packed is no failure")
 		}
 		for range 2 {
 			var next failures
 			answer, _ := node.ask(&next, good)
-			if err := isAnswerTo(good, answer); next.count > 0 || err != nil {
-				t.Fatalf("the next message has %d failures, and its answer: %v", next.count, err)
+			if err := isAnswerTo(good, answer); next.Failed() || err != nil {
+				t.Fatalf("the next message has the failures %q, and its answer: %v", next.texts, err)
 			}
 		}
+	}
+}
+
+func TestEndOfTheServerIsReported(t *testing.T) {
+	t.Parallel()
+	node, err := startUDPNode(wire.Handlers{Query: func(wire.Query) wire.Response { return wire.Response{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { node.stop() }()
+	node.listener.Close()
+	message := wire.PackQuery(wire.Query{Name: "good.", Type: wire.TypeA})
+	var ended, next failures
+	node.ask(&ended, message)
+	if !strings.Contains(strings.Join(ended.texts, "\n"), "the server ended") {
+		t.Errorf("the failures do not say that the server ended: %q", ended.texts)
+	}
+	if node.ask(&next, message); next.Failed() {
+		t.Errorf("the next message fails too: %q", next.texts)
 	}
 }
 
@@ -297,32 +323,82 @@ func FuzzStreamOverTCP(f *testing.F) {
 		if len(answers)+silent != len(queries) {
 			t.Errorf("%d queries got %d answers, and %d were left without one", len(queries), len(answers), silent)
 		}
-		// The pickiest answers choose first, and those that need an answer are chosen first.
-		slices.SortStableFunc(answers, func(a, b []byte) int { return cmp.Compare(fitsMore(a), fitsMore(b)) })
-		slices.SortStableFunc(queries, func(a, b []byte) int {
-			switch mayA, mayB := mayBeSilent(a), mayBeSilent(b); {
-			case mayA == mayB:
-				return 0
-			case mayB:
-				return -1
-			}
-			return 1
-		})
-		for _, answer := range answers {
-			i := slices.IndexFunc(queries, func(q []byte) bool { return isAnswerTo(q, answer) == nil })
-			if i < 0 {
-				t.Errorf("the answer %x belongs to no query", answer)
-				continue
-			}
-			checkAnswer(t, queries[i], answer)
-			queries = slices.Delete(queries, i, i+1)
+		pairs, strays, unanswered := pairAnswers(queries, answers)
+		for _, p := range pairs {
+			checkAnswer(t, p.query, p.answer)
 		}
-		for _, q := range queries {
+		for _, answer := range strays {
+			t.Errorf("the answer %x belongs to no query", answer)
+		}
+		for _, q := range unanswered {
 			if !mayBeSilent(q) {
 				t.Errorf("nothing explains why this has no answer: %x", q)
 			}
 		}
 	})
+}
+
+type pair struct{ query, answer []byte }
+
+// pairAnswers finds the query of each answer, which can come in any order. An answer
+// may fit several queries, so those that fit the fewest choose first, and a query that
+// must have an answer is chosen before one that may be silent.
+func pairAnswers(queries, answers [][]byte) (pairs []pair, strays, unanswered [][]byte) {
+	queries, answers = slices.Clone(queries), slices.Clone(answers)
+	slices.SortStableFunc(answers, func(a, b []byte) int { return cmp.Compare(fitsMore(a), fitsMore(b)) })
+	slices.SortStableFunc(queries, func(a, b []byte) int {
+		switch mayA, mayB := mayBeSilent(a), mayBeSilent(b); {
+		case mayA == mayB:
+			return 0
+		case mayB:
+			return -1
+		}
+		return 1
+	})
+	for _, answer := range answers {
+		i := slices.IndexFunc(queries, func(q []byte) bool { return isAnswerTo(q, answer) == nil })
+		if i < 0 {
+			strays = append(strays, answer)
+			continue
+		}
+		pairs = append(pairs, pair{queries[i], answer})
+		queries = slices.Delete(queries, i, i+1)
+	}
+	return pairs, strays, queries
+}
+
+func TestPairAnswers(t *testing.T) {
+	t.Parallel()
+	query := func(name wire.Name) []byte { return wire.PackQuery(wire.Query{Name: name, Type: wire.TypeA}) }
+	answerTo := func(q []byte) []byte {
+		answer := bytes.Clone(q)
+		answer[2] |= 0x80
+		return answer
+	}
+	a, b := query("a."), query("b.")
+	// Without a question, a format error fits every query with the same ID.
+	formatError := make([]byte, 12)
+	copy(formatError, a[:2])
+	formatError[2], formatError[3] = 0x80, byte(dnsmessage.RCodeFormatError)
+	halfAQuestion := a[:14]
+
+	for name, test := range map[string]struct {
+		queries, answers   [][]byte
+		pairs              []pair
+		strays, unanswered [][]byte
+	}{
+		"in another order":             {queries: [][]byte{a, b}, answers: [][]byte{answerTo(b), answerTo(a)}, pairs: []pair{{b, answerTo(b)}, {a, answerTo(a)}}},
+		"the same query twice":         {queries: [][]byte{a, a}, answers: [][]byte{answerTo(a)}, pairs: []pair{{a, answerTo(a)}}, unanswered: [][]byte{a}},
+		"an answer that nobody needs":  {queries: [][]byte{a}, answers: [][]byte{answerTo(b)}, strays: [][]byte{answerTo(b)}, unanswered: [][]byte{a}},
+		"the pickiest answer first":    {queries: [][]byte{a, b}, answers: [][]byte{formatError, answerTo(a)}, pairs: []pair{{a, answerTo(a)}, {b, formatError}}},
+		"the query that needs it most": {queries: [][]byte{halfAQuestion, a}, answers: [][]byte{formatError}, pairs: []pair{{a, formatError}}, unanswered: [][]byte{halfAQuestion}},
+	} {
+		pairs, strays, unanswered := pairAnswers(test.queries, test.answers)
+		samePair := func(x, y pair) bool { return bytes.Equal(x.query, y.query) && bytes.Equal(x.answer, y.answer) }
+		if !slices.EqualFunc(pairs, test.pairs, samePair) || !slices.EqualFunc(strays, test.strays, bytes.Equal) || !slices.EqualFunc(unanswered, test.unanswered, bytes.Equal) {
+			t.Errorf("%s: pairs %x, strays %x, unanswered %x", name, pairs, strays, unanswered)
+		}
+	}
 }
 
 // isAnswerTo compares what a client compares before it takes an answer.

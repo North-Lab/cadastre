@@ -80,8 +80,10 @@ const hangTime = 10 * time.Second
 
 // EndIfHung ends the process if the test does not end. Go's fuzzing has no limit of its
 // own for one input, but keeps the input that a process ended with.
-func EndIfHung(t testing.TB) {
-	timer := time.AfterFunc(hangTime, func() {
+func EndIfHung(t testing.TB) { endAfter(t, hangTime) }
+
+func endAfter(t testing.TB, limit time.Duration) {
+	timer := time.AfterFunc(limit, func() {
 		debug.SetTraceback("all")
 		panic("an input hangs")
 	})

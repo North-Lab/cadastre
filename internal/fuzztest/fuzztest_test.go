@@ -1,9 +1,12 @@
 package fuzztest_test
 
 import (
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
@@ -37,6 +40,35 @@ func TestOnlyErrorsAreReportedAndOnlyOnce(t *testing.T) {
 	case <-errors.Logged:
 		t.Error("an error that was reported is still announced")
 	default:
+	}
+}
+
+const inputVariable = "CADASTRE_TEST_INPUT"
+
+// TestInputInAnotherProcess does nothing by itself: TestOnlyAHangEndsTheProcess runs it.
+func TestInputInAnotherProcess(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	switch os.Getenv(inputVariable) {
+	case "hangs":
+		fuzztest.EndAfter(t, limit)
+		time.Sleep(time.Minute)
+	case "ends":
+		t.Run("input", func(t *testing.T) { fuzztest.EndAfter(t, limit) })
+		time.Sleep(3 * limit)
+	default:
+		t.Skip("it is for another test")
+	}
+}
+
+func TestOnlyAHangEndsTheProcess(t *testing.T) {
+	t.Parallel()
+	for input, hangs := range map[string]bool{"hangs": true, "ends": false} {
+		process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInputInAnotherProcess$")
+		process.Env = append(os.Environ(), inputVariable+"="+input)
+		output, err := process.CombinedOutput()
+		if (err != nil) != hangs || strings.Contains(string(output), "an input hangs") != hangs {
+			t.Errorf("an input that %s: %v\n%s", input, err, output)
+		}
 	}
 }
 

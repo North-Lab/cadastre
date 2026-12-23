@@ -3,6 +3,7 @@ package wire
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -133,6 +134,10 @@ func memoryIn(v reflect.Value) int {
 		}
 		return int(v.Elem().Type().Size()) + rounding + memoryIn(v.Elem())
 	case reflect.Struct:
+		if v.Type() == reflect.TypeFor[netip.Addr]() {
+			// It points to a zone, which the whole process shares.
+			return 0
+		}
 		size := 0
 		for i := range v.NumField() {
 			size += memoryIn(v.Field(i))
@@ -141,7 +146,7 @@ func memoryIn(v reflect.Value) int {
 	case reflect.Slice:
 		size := v.Cap()*int(v.Type().Elem().Size()) + rounding
 		switch v.Type().Elem().Kind() {
-		case reflect.String, reflect.Interface, reflect.Slice:
+		case reflect.String, reflect.Interface, reflect.Slice, reflect.Struct, reflect.Pointer:
 			for i := range v.Len() {
 				size += memoryIn(v.Index(i))
 			}

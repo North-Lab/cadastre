@@ -3,10 +3,15 @@ package wire
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
+	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"codeberg.org/miekg/dns"
+
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
 type repeatedRecord struct {
@@ -46,6 +51,26 @@ func (r repeatedRecord) message() []byte {
 		packet = append(packet, record(toQuestion, r.recordType, dns.ClassINET, 60, r.data...)...)
 	}
 	return packet
+}
+
+func TestMemoryInCountsWhatEveryKindOfElementHolds(t *testing.T) {
+	t.Parallel()
+	type part struct{ text string }
+	text := func(i int) string { return strings.Repeat("x", 1000+i) }
+	var structs []part
+	var pointers []*part
+	var addresses []netip.Addr
+	for i := range 20 {
+		structs = append(structs, part{text(i)})
+		pointers = append(pointers, &part{text(i)})
+		addresses = append(addresses, netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}))
+	}
+	for name, value := range map[string]any{"structs": structs, "pointers": pointers, "addresses": addresses} {
+		counted, held := memoryIn(reflect.ValueOf(value)), fuzztest.Held(value)
+		if counted < held*4/5 || counted > held*5/4 {
+			t.Errorf("%s: %d bytes counted, and %d held", name, counted, held)
+		}
+	}
 }
 
 // It is not parallel, because it measures the memory of the whole process.

@@ -77,15 +77,15 @@ func handlers(t testing.TB) wire.Handlers {
 			t.Fatal(err)
 		}
 	}
-	return wire.Handlers{Query: query.Handler(settings.NewStore(), local, filter, nil, resolver{}), Updates: updater{}}
+	return wire.Handlers{Query: query.Handler(settings.NewStore(), local, filter, nil, fakeUpstreams{}), Updates: updater{}}
 }
 
-// resolver stands in for the upstreams. What it says depends only on the name.
-type resolver struct{}
+// fakeUpstreams give an answer that depends only on the name.
+type fakeUpstreams struct{}
 
-func (resolver) Enabled() bool { return true }
+func (fakeUpstreams) Enabled() bool { return true }
 
-func (resolver) Answer(q wire.Query) wire.Response {
+func (fakeUpstreams) Answer(q wire.Query) wire.Response {
 	alias := func(target wire.Name) wire.Response {
 		return wire.Response{Answer: []wire.Record{{Name: q.Name, TTL: 60, Data: wire.Alias(target)}}}
 	}
