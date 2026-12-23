@@ -177,7 +177,8 @@ type server struct {
 	log       *slog.Logger
 	// sending has a place for each zone transfer that is under way.
 	sending chan struct{}
-	tooMany logs.Throttle
+	// A client with a key can cause these at will.
+	tooMany, brokeOff logs.Throttle
 }
 
 func newServer(handlers Handlers, log *slog.Logger) *server {

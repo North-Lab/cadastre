@@ -17,8 +17,10 @@ type Keys interface {
 	LogRefusal(client netip.Addr, key Name, code Code)
 }
 
-// signedRequest is a message with a good signature.
+// signedRequest is a message with a good signature, and where its replies go.
 type signedRequest struct {
+	w         dns.ResponseWriter
+	m         *dns.Msg
 	client    netip.Addr
 	keyName   Name
 	key       Key
@@ -31,7 +33,7 @@ type signedRequest struct {
 // authenticate checks who sent a message. It returns false once it has answered
 // one that is refused.
 func (s *server) authenticate(w dns.ResponseWriter, m *dns.Msg, keys Keys, limit int) (signedRequest, bool) {
-	r := signedRequest{client: clientAddress(w.RemoteAddr()), signature: signatureOf(m), limit: limit}
+	r := signedRequest{w: w, m: m, client: clientAddress(w.RemoteAddr()), signature: signatureOf(m), limit: limit}
 	if !keys.Allows(r.client) {
 		s.replyUnsigned(w, m, Refused, nil)
 		return r, false
@@ -55,19 +57,19 @@ func (s *server) authenticate(w dns.ResponseWriter, m *dns.Msg, keys Keys, limit
 	switch code := verify(m, r.signature, r.key); code {
 	case Success:
 		return r, true
-	case FormatError:
+	case FormatError, BadKey, BadSignature:
 		keys.LogRefusal(r.client, r.keyName, code)
 		s.replyUnsigned(w, m, code, r.signature)
 	default:
-		s.refuse(w, m, keys, r, code)
+		s.refuse(r, keys, code)
 	}
 	return r, false
 }
 
 // refuse answers a message whose sender is known.
-func (s *server) refuse(w dns.ResponseWriter, m *dns.Msg, keys Keys, r signedRequest, code Code) {
+func (s *server) refuse(r signedRequest, keys Keys, code Code) {
 	keys.LogRefusal(r.client, r.keyName, code)
-	s.replySigned(w, m, Response{Code: code}, r)
+	s.replySigned(r, Response{Code: code})
 }
 
 // replyUnsigned answers a message whose sender is not known. An answer about the
@@ -86,9 +88,9 @@ func (s *server) replyUnsigned(w dns.ResponseWriter, m *dns.Msg, code Code, sign
 }
 
 // replySigned signs the response, unless it says that the key or the signature is
-// bad. That can also turn out later, if the key changes in the meantime.
-func (s *server) replySigned(w dns.ResponseWriter, m *dns.Msg, response Response, r signedRequest) {
-	code := response.Code
+// bad. A good one stops being good if the key changes in the meantime.
+func (s *server) replySigned(r signedRequest, response Response) {
+	w, m, code := r.w, r.m, response.Code
 	if code == BadKey || code == BadSignature {
 		s.replyUnsigned(w, m, code, r.signature)
 		return

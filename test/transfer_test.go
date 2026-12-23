@@ -1,8 +1,11 @@
 package test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -97,6 +100,9 @@ func TestIncrementalTransferGetsTheWholeZoneUnlessTheClientHasIt(t *testing.T) {
 
 	got := key.transfer(t, node, transferRequest("home.example", typeIXFR, rawSOA("home.example", current-1)))
 	requireRecords(t, "an older version", got, whole)
+	// Serial numbers start again after the highest one (RFC 1982).
+	got = key.transfer(t, node, transferRequest("home.example", typeIXFR, rawSOA("home.example", math.MaxUint32)))
+	requireRecords(t, "a version from before the serial number wrapped", got, whole)
 
 	onlySOA := func(what, network string, held uint32) {
 		t.Helper()
@@ -221,14 +227,15 @@ func TestTransferIsOneVersionWhileChangesArrive(t *testing.T) {
 	key.update(t, node, "the first version", version(0), codeSuccess)
 	first := uint32(serial(t, node, zone.Id))
 	var stop atomic.Bool
-	changed := make(chan int)
+	changes, stopped := 0, make(chan struct{})
 	go func() {
-		n := 1
-		for ; !stop.Load(); n++ {
-			key.update(t, node, "a change", version(n), codeSuccess)
+		defer close(stopped) // A failed update ends only this goroutine.
+		for ; !stop.Load(); changes++ {
+			key.update(t, node, "a change", version(changes+1), codeSuccess)
 		}
-		changed <- n - 1
 	}()
+	finish := func() { stop.Store(true); <-stopped }
+	t.Cleanup(finish)
 	seen := map[uint32]bool{}
 	for range 40 {
 		got := key.transfer(t, node, transferRequest("home.example", dnsmessage.TypeAXFR))
@@ -240,22 +247,36 @@ func TestTransferIsOneVersionWhileChangesArrive(t *testing.T) {
 			}
 		}
 	}
-	stop.Store(true)
-	if changes := <-changed; changes < 2 || len(seen) < 2 {
+	finish()
+	if changes < 2 || len(seen) < 2 {
 		t.Errorf("only %d changes were made and %d versions seen, so this test checks nothing", changes, len(seen))
 	}
 }
 
-// A client may send more on the connection, or close its side, before it has the zone.
+// A client may ask for more, or close its side, before it has the zone.
 func TestConnectionIsUsableDuringAndAfterATransfer(t *testing.T) {
 	t.Parallel()
 	node, zone, key := startWithTransferKey(t)
 	want := createLargeZone(t, node, zone.Id)
 	connection := dialTCP(t, node)
+	type sent struct{ request, mac []byte }
+	var together []sent
 	for range 2 {
 		request, mac := key.sign(transferRequest("home.example", dnsmessage.TypeAXFR))
+		together = append(together, sent{request, mac})
 		writeFrame(t, connection, request)
-		requireRecords(t, "a transfer", key.readTransfer(t, connection, request, mac), want...)
+	}
+	// The node may take either first.
+	first, err := readFrame(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first[:2], together[0].request[:2]) {
+		slices.Reverse(together)
+	}
+	from := io.MultiReader(bytes.NewReader(append(binary.BigEndian.AppendUint16(nil, uint16(len(first))), first...)), connection)
+	for _, s := range together {
+		requireRecords(t, "one of two transfers", key.readTransfer(t, from, s.request, s.mac), want...)
 	}
 	query := question{name: "home.example.", recordType: dnsmessage.TypeSOA}.pack(t)
 	writeFrame(t, connection, query)

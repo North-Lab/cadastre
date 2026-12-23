@@ -377,7 +377,7 @@ If you delete a zone and create it again, its serial number starts at 1. Delete 
 | `FORMERR` | An IXFR does not have the SOA record of the version that the client has. |
 | `SERVFAIL` | The node is sending 32 zones on this address already, has not loaded its state, or has a record so large that it does not fit in a message with its signature. The log says which. |
 
-The node logs `a zone transfer was refused` with the reason, at most once a minute.
+The node logs `a zone transfer was refused` with the reason, at most once a minute. A client that stops reading for 4 seconds loses its connection, and the log then says `a zone transfer broke off`, also at most once a minute.
 
 ## See who changed what
 

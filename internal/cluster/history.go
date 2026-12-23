@@ -513,7 +513,7 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		key, err = s.updateKeys.Key(object.ID)
 		object.Name, secret = key.Name, key.SealedSecret
 		key.SealedSecret = ""
-		value = updateKeyValue{key, key.ZoneTransfers}
+		value = key
 	case audit.IdentityProvider:
 		var provider identity.Provider
 		provider, err = s.identity.Provider()
@@ -560,13 +560,6 @@ type zoneValue struct {
 type recordSetValue struct {
 	zones.RecordSet
 	ReverseRecords bool `json:"reverse_records"`
-}
-
-// updateKeyValue always has the permission for zone transfers, which the state
-// leaves out for a key without it.
-type updateKeyValue struct {
-	updatekeys.Key
-	ZoneTransfers bool `json:"zone_transfers"`
 }
 
 // upstreamValue always has what the state leaves out for a plain upstream.

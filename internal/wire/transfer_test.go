@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -45,29 +46,55 @@ func zoneOf(t *testing.T, count int, value string) []Record {
 	return append(records, soa)
 }
 
-// startTransfer serves a zone and asks for it. The caller reads the answer.
-func startTransfer(t *testing.T, records []Record, keyName string) (connection net.Conn, stop func() error) {
+var transferKey = Key{Algorithm: HMACSHA512, Secret: []byte("secret")}
+
+// serveZone answers every ordinary query with REFUSED.
+func serveZone(t *testing.T, records []Record, log *slog.Logger) (address string, stop func() error) {
 	t.Helper()
 	listener, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := Key{Algorithm: HMACSHA512, Secret: []byte("secret")}
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
-	go func() {
-		served <- listener.Serve(ctx, Handlers{Transfers: oneZone{key, records}}, slog.New(slog.DiscardHandler))
-	}()
-	connection, err = net.Dial("tcp", listener.Addr())
+	handlers := Handlers{
+		Query:     func(Query) Response { return Response{Code: Refused} },
+		Transfers: oneZone{transferKey, records},
+	}
+	go func() { served <- listener.Serve(ctx, handlers, log) }()
+	return listener.Addr(), func() error { cancel(); return <-served }
+}
+
+func connect(t *testing.T, address string) *net.TCPConn {
+	t.Helper()
+	connection, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { connection.Close() })
-	request := SignForTest(message(1, 0, raw("home", "example"), []byte{0, 252, 0, 1}), keyName, key)
-	if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(request))), request...)); err != nil {
+	return connection.(*net.TCPConn)
+}
+
+func send(t *testing.T, to io.Writer, packet []byte) {
+	t.Helper()
+	if _, err := to.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
 		t.Fatal(err)
 	}
-	return connection, func() error { cancel(); return <-served }
+}
+
+func transferRequest(id uint16, keyName string) []byte {
+	packet := message(1, 0, raw("home", "example"), []byte{0, 252, 0, 1})
+	binary.BigEndian.PutUint16(packet, id)
+	return SignForTest(packet, keyName, transferKey)
+}
+
+// startTransfer serves a zone and asks for it. The caller reads the answer.
+func startTransfer(t *testing.T, records []Record, keyName string) (connection net.Conn, stop func() error) {
+	t.Helper()
+	address, stop := serveZone(t, records, slog.New(slog.DiscardHandler))
+	connection = connect(t, address)
+	send(t, connection, transferRequest(1, keyName))
+	return connection, stop
 }
 
 func readReply(from io.Reader) (*dns.Msg, error) {
@@ -98,6 +125,101 @@ func TestTransferWaitsForASlowClient(t *testing.T) {
 			t.Fatalf("after %d records: %v", got, err)
 		}
 		got += len(m.Answer)
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+// Without the limit on each write, these clients would keep their places for good.
+func TestClientsThatStopReadingGiveTheirPlacesBack(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	value := `"` + strings.Repeat("x", 250) + `"`
+	address, stop := serveZone(t, zoneOf(t, manyRecords, value), slog.New(slog.NewTextHandler(&log, nil)))
+	var stuck []*net.TCPConn
+	for i := range maxTransfers {
+		connection := connect(t, address)
+		if i > 0 { // Reading the rest from the first one would take too long.
+			connection.SetReadBuffer(4 << 10)
+		}
+		send(t, connection, transferRequest(1, "k."))
+		stuck = append(stuck, connection)
+	}
+	for _, connection := range stuck {
+		if m, err := readReply(connection); err != nil || Code(m.Rcode) != Success {
+			t.Fatalf("a transfer started with %+v, %v", m, err)
+		}
+	}
+	ask := func() Code {
+		t.Helper()
+		connection := connect(t, address)
+		defer connection.Close()
+		connection.SetDeadline(time.Now().Add(10 * time.Second))
+		send(t, connection, transferRequest(1, "k."))
+		m, err := readReply(connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Code(m.Rcode)
+	}
+	if code := ask(); code != ServerFailure {
+		t.Errorf("with every place taken, a transfer answered %s", code)
+	}
+	for deadline := time.Now().Add(3 * replyWriteTimeout); ask() != Success; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("clients that stopped reading keep their places")
+		}
+	}
+	stuck[0].SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.Copy(io.Discard, stuck[0]); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the connection of a client that stopped reading is still open")
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+	if n := strings.Count(log.String(), "a zone transfer broke off"); n != 1 {
+		t.Errorf("the log says %d times that a transfer broke off: %s", n, log.String())
+	}
+}
+
+func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
+	t.Parallel()
+	const count, queryID = manyRecords / 4, 3
+	address, stop := serveZone(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler))
+	connection := connect(t, address)
+	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
+	send(t, connection, requests[1])
+	send(t, connection, requests[2])
+
+	replies, records := map[uint16][][]byte{}, map[uint16]int{}
+	var order []uint16
+	for len(order) < 3 || records[1] < count+2 || records[2] < count+2 {
+		m, err := readReply(connection)
+		if err != nil {
+			t.Fatalf("after %v, with %v records: %v", order, records, err)
+		}
+		if len(order) == 0 {
+			query := message(1, 0, raw("home", "example"), []byte{0, 1, 0, 1})
+			binary.BigEndian.PutUint16(query, queryID)
+			send(t, connection, query)
+		}
+		if len(replies[m.ID]) == 0 {
+			order = append(order, m.ID)
+		} else if other := 3 - m.ID; records[other] > 0 && records[other] < count+2 {
+			t.Fatalf("transfer %d goes on after %d records of transfer %d", m.ID, records[other], other)
+		}
+		replies[m.ID] = append(replies[m.ID], m.Data[dns.MsgPrefixSize:])
+		records[m.ID] += len(m.Answer)
+	}
+	if order[1] != queryID {
+		t.Errorf("the replies started in the order %v, so the query waited for a whole transfer", order)
+	}
+	for id, request := range requests {
+		if reply, err := ReadReplies(request, replies[id], transferKey); err != nil || reply.Code != Success || !reply.IsSigned || len(reply.Answer) != count+2 {
+			t.Errorf("transfer %d has %d records, signed %v, %s, %v", id, len(reply.Answer), reply.IsSigned, reply.Code, err)
+		}
 	}
 	if err := stop(); err != nil {
 		t.Error(err)
@@ -231,7 +353,7 @@ func TestSignedReplyThatDoesNotFitIsTruncated(t *testing.T) {
 		}
 		s := newServer(Handlers{}, slog.New(slog.DiscardHandler))
 		w, sent := newRecordingWriter()
-		s.replySigned(w, m, Response{Answer: records}, signedRequest{key: key, signature: signatureOf(m), limit: limit})
+		s.replySigned(signedRequest{w: w, m: m, key: key, signature: signatureOf(m), limit: limit}, Response{Answer: records})
 		reply := sent.replies()[0]
 		if got := reply[2]&2 != 0; got != isCut {
 			t.Errorf("with a limit of %d, truncated is %v", limit, got)

@@ -76,12 +76,12 @@ func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg, limit int) {
 	}
 	update, code := readUpdate(m, r.layout.dataSizes)
 	if code != Success {
-		s.refuse(w, m, s.updates, r, code)
+		s.refuse(r, s.updates, code)
 		return
 	}
 	update.Client, update.KeyName, update.Key, update.Signature = r.client, r.keyName, r.key, r.signature.MAC
 	update.ValidUntil = time.Unix(int64(r.signature.TimeSigned)+int64(r.signature.Fudge), 0)
-	s.replySigned(w, m, Response{Code: s.updates.Update(update)}, r)
+	s.replySigned(r, Response{Code: s.updates.Update(update)})
 }
 
 // readUpdate checks the form of an update as RFC 2136, sections 3.1, 3.2 and

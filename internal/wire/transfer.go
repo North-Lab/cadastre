@@ -54,13 +54,13 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 	held, hasSOA := heldSOA(m)
 	switch {
 	case question.Header().Class != dns.ClassINET:
-		s.refuse(w, m, s.transfers, r, NotAuthoritative)
+		s.refuse(r, s.transfers, NotAuthoritative)
 		return
 	case isIncremental && !hasSOA:
-		s.refuse(w, m, s.transfers, r, FormatError)
+		s.refuse(r, s.transfers, FormatError)
 		return
 	case !isIncremental && !isStream:
-		s.refuse(w, m, s.transfers, r, Refused)
+		s.refuse(r, s.transfers, Refused)
 		return
 	}
 	if isStream {
@@ -74,21 +74,21 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 		if s.tooMany.Allows(time.Now()) {
 			s.log.Warn("too many zone transfers are under way", "client", r.client.Unmap().String(), "key", string(r.keyName))
 		}
-		s.replySigned(w, m, Response{Code: ServerFailure}, r)
+		s.replySigned(r, Response{Code: ServerFailure})
 		return
 	}
 	records, code := s.transfers.Transfer(Transfer{Client: r.client, KeyName: r.keyName, Key: r.key, Zone: Name(question.Header().Name)})
 	if code != Success {
-		s.replySigned(w, m, Response{Code: code}, r)
+		s.replySigned(r, Response{Code: code})
 		return
 	}
 	// The SOA record alone says that the client has this version already or, over
 	// UDP, that it has to ask over TCP (RFC 1995, sections 2 and 4).
 	if isIncremental && (!isStream || isCurrent(held, records[0])) {
-		s.replySigned(w, m, Response{Authoritative: true, Answer: records[:1]}, r)
+		s.replySigned(r, Response{Authoritative: true, Answer: records[:1]})
 		return
 	}
-	s.sendTransfer(ctx, stream, w, m, r, records)
+	s.sendTransfer(ctx, stream, r, records)
 }
 
 // heldSOA returns the SOA record of the version that the client of an IXFR has.
@@ -108,11 +108,12 @@ func isCurrent(held *dns.SOA, latest Record) bool {
 // sendTransfer signs every message, each with the MAC of the one before it (RFC
 // 8945, section 5.3.1). Once it has started, it can report an error only by
 // closing the connection.
-func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.ResponseWriter, m *dns.Msg, r signedRequest, records []Record) {
+func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r signedRequest, records []Record) {
+	m := r.m
 	zone := m.Question[0].Header().Name
 	if room := r.roomInMessage(); slices.ContainsFunc(records, func(record Record) bool { return record.size() > room }) {
 		s.log.Error("a zone transfer failed", "zone", zone, "key", string(r.keyName), "error", errRecordTooLarge)
-		s.replySigned(w, m, Response{Code: ServerFailure}, r)
+		s.replySigned(r, Response{Code: ServerFailure})
 		return
 	}
 	// A client that stops reading must not keep the node from stopping.
@@ -132,7 +133,10 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, w dns.
 		if len(records) > 0 {
 			stream.expectAnotherReply()
 		}
-		if _, err := m.WriteTo(w); err != nil {
+		if _, err := m.WriteTo(r.w); err != nil {
+			if ctx.Err() == nil && s.brokeOff.Allows(time.Now()) {
+				s.log.Warn("a zone transfer broke off", "client", r.client.Unmap().String(), "zone", zone, "key", string(r.keyName), "error", err)
+			}
 			return
 		}
 		options.TimersOnly = true

@@ -1,6 +1,6 @@
 ---
 type: adr
-id: cadastre/adr/0019-a-zone-transfer-is-a-copy-for-a-key-with-permission
+id: cadastre/adr/0020-a-zone-transfer-is-a-copy-for-a-key-with-permission
 project: cadastre
 date: 2026-12-23
 status: accepted
@@ -35,5 +35,7 @@ Tools such as ExternalDNS read a whole zone with AXFR (RFC 5936) before they dec
 - A record of nearly 64 KiB might not fit in a message beside a signature with a very long key name. The transfer then fails with SERVFAIL before it starts.
 - The library closes a connection when no query has come for a while, and gives each write half a second. Our connections keep both from ending a transfer that is under way.
 - One address sends at most 32 zones at once, and one connection one. The next request gets SERVFAIL, or waits for its connection. Otherwise a client that reads slowly could fill the memory with copies.
+- A client that takes no message for 4 seconds loses its connection, and the node logs that the transfer broke off.
+- The audit history leaves `zone_transfers` out while it is off, and the API adds it when an entry is read. Otherwise nodes from before this permission would keep different entries for every update key (ADR 0016).
 - A zone that is deleted and created again starts at serial number 1. A server that copied the old one with IXFR then thinks that it has a newer version, until its copy is deleted.
 - Nothing tells another DNS server about a change, so one that copies zones from Cadastre has to ask by itself.

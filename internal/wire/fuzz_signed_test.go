@@ -134,6 +134,14 @@ func (z *fuzzedZones) requireTransfer(t *testing.T, zone string) {
 	}
 }
 
+// holds reports whether the records are one whole zone, or its SOA record alone.
+func (z *fuzzedZones) holds(records []wire.Record) bool {
+	return slices.ContainsFunc(z.store.Zones(), func(zone zones.Zone) bool {
+		whole, ok := z.store.Transfer(wire.Name(zone.Name + "."))
+		return ok && (slices.EqualFunc(records, whole, sameRecord) || slices.EqualFunc(records, whole[:1], sameRecord))
+	})
+}
+
 func fuzzName(name string) []byte {
 	var b []byte
 	for label := range strings.SplitSeq(strings.TrimSuffix(name, "."), ".") {
@@ -234,8 +242,8 @@ func FuzzSignedMessage(f *testing.F) {
 			if after := z.store.Snapshot(); !reflect.DeepEqual(after, before) || !reflect.DeepEqual(z.store.Zones(), serial) {
 				t.Fatalf("a message that was answered with %s changed the zones to %+v", reply.Code, after)
 			}
-			if n := len(reply.Answer); n > 1 && !sameRecord(reply.Answer[0], reply.Answer[n-1]) {
-				t.Fatalf("a transfer has different ends: %+v", reply.Answer)
+			if reply.Code == wire.Success && (!reply.IsSigned || !z.holds(reply.Answer)) {
+				t.Fatalf("a transfer is signed %v, with what no zone holds: %+v", reply.IsSigned, reply.Answer)
 			}
 			return
 		}
