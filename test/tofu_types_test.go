@@ -68,6 +68,47 @@ func TestTofuTypedFieldsAreAnotherViewOfTheValues(t *testing.T) {
 	requirePlan(t, tofu, map[string]string{})
 }
 
+func TestTofuTypedFieldsKeepTheEscapesOfNames(t *testing.T) {
+	t.Parallel()
+	names := []string{`HP\032Printer.home.example.`, `a\092046b.home.example.`, `a\092b.home.example.`, `caf\195\169.home.example.`}
+	typed, generic := homeZone, homeZone
+	var cnames, mx, srv, mxValues, srvValues []string
+	for i, name := range names {
+		alias := fmt.Sprintf("cname%d", i)
+		typed += block(alias, "cname = "+describe(name))
+		generic += block(alias, "type = \"CNAME\"\n  values = "+describe([]string{name}))
+		cnames = append(cnames, "cadastre_record_set."+alias+".cname")
+		mx = append(mx, fmt.Sprintf("{ preference = 10, exchange = %s }", describe(name)))
+		srv = append(srv, fmt.Sprintf("{ priority = 0, weight = 5, port = 5060, target = %s }", describe(name)))
+		mxValues = append(mxValues, "10 "+name)
+		srvValues = append(srvValues, "0 5 5060 "+name)
+	}
+	typed += block("mx", "mx = ["+strings.Join(mx, ", ")+"]") + block("srv", "srv = ["+strings.Join(srv, ", ")+"]")
+	generic += block("mx", "type = \"MX\"\n  values = "+describe(mxValues)) + block("srv", "type = \"SRV\"\n  values = "+describe(srvValues))
+	output := `
+output "names" {
+  value = {
+    cname = [` + strings.Join(cnames, ", ") + `]
+    mx    = cadastre_record_set.mx.mx[*].exchange
+    srv   = cadastre_record_set.srv.srv[*].target
+  }
+}
+`
+	_, tofu := startWithTofu(t, generic+output)
+	tofu.Apply()
+	var shown map[string][]string
+	if err := json.Unmarshal([]byte(tofu.MustRun("output", "-json", "names")), &shown); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"cname", "mx", "srv"} {
+		if got := slices.Sorted(slices.Values(shown[field])); !slices.Equal(got, names) {
+			t.Errorf("%s shows %q, want %q", field, got, names)
+		}
+	}
+	tofu.Write(typed + output)
+	tofu.RequireEmptyPlan()
+}
+
 func TestTofuImportsRecordSetsIntoTypedFields(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))

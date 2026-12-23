@@ -216,7 +216,7 @@ func (s *Store) generate(name wire.Name) (*recordSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the PTR record set for %q cannot be generated: %w", name, err)
 	}
-	return &recordSet{RecordSet: set, parsed: parsed, generated: true}, nil
+	return &recordSet{RecordSet: set, parsed: parsed, generated: true, sources: sources}, nil
 }
 
 // generatedID stays the same for as long as the zone exists, on every node.
@@ -292,14 +292,12 @@ func (s *Store) checkReverse(name wire.Name, set *recordSet) error {
 	if err != nil {
 		return err
 	}
-	target := set.parsed.name.ZoneFileText()
-	isTarget := func(value string) bool { return strings.EqualFold(value, target) }
 	generated := s.reverse.generated[name]
 	if generated == nil {
 		_, err := s.generate(name)
 		return err
 	}
-	if !slices.ContainsFunc(generated.Values, isTarget) {
+	if !slices.Contains(generated.sources, set) {
 		return fmt.Errorf("%q already has %d names, which is the most that are generated", name, maxReverseNames)
 	}
 	return nil

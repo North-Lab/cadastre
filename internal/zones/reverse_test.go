@@ -27,6 +27,16 @@ func recordSets(t *testing.T, store *zones.Store, zoneID string) []zones.ShownRe
 	return sets
 }
 
+// requireConflicts wants one conflict of the address for each part of a reason.
+func requireConflicts(t *testing.T, set zones.ShownRecordSet, address string, reasons ...string) {
+	t.Helper()
+	if !slices.EqualFunc(set.ReverseConflicts, reasons, func(c zones.ReverseConflict, reason string) bool {
+		return c.Address == address && strings.Contains(c.Reason, reason)
+	}) {
+		t.Errorf("%s has the conflicts %+v, want %q for %s", set.Name, set.ReverseConflicts, reasons, address)
+	}
+}
+
 func TestGeneratedRecordsDoNotDependOnTheOrderOfTheChanges(t *testing.T) {
 	t.Parallel()
 	zoneChanges := []zones.Change{
@@ -204,9 +214,11 @@ func TestAnAddressWithVeryManyNamesGetsTheFirstOnes(t *testing.T) {
 		t.Errorf("generated %+v", generated)
 	}
 	for _, set := range recordSets(t, store, "z1") {
-		if want := set.ID == "100"; (len(set.ReverseConflicts) == 1) != want {
-			t.Errorf("%s has the conflicts %+v", set.Name, set.ReverseConflicts)
+		var reasons []string
+		if set.ID == "100" {
+			reasons = []string{"already has 100 names, which is the most that are generated"}
 		}
+		requireConflicts(t, set, "192.0.2.1", reasons...)
 	}
 }
 
@@ -239,20 +251,18 @@ func TestNameThatAMoreSpecificZoneHidesHasNoReverseRecord(t *testing.T) {
 	store := zones.NewStore()
 	hidden := withReverse(set("z1", "s1", "x.lab.home.example", "A", "192.0.2.1"))
 	apply(t, store, zone("z1", "home.example"), zone("z2", "2.0.192.in-addr.arpa"), hidden)
-	require := func(when string, generated, conflicts int) {
+	require := func(when string, generated int, reasons ...string) {
 		t.Helper()
 		if got := recordSets(t, store, "z2"); len(got) != generated {
 			t.Errorf("%s: generated %+v, want %d", when, got, generated)
 		}
-		if got := recordSets(t, store, "z1")[0].ReverseConflicts; len(got) != conflicts {
-			t.Errorf("%s: conflicts %+v, want %d", when, got, conflicts)
-		}
+		requireConflicts(t, recordSets(t, store, "z1")[0], "192.0.2.1", reasons...)
 	}
-	require("alone", 1, 0)
+	require("alone", 1)
 	apply(t, store, zone("z3", "lab.home.example"))
-	require("below another zone", 0, 1)
+	require("below another zone", 0, `the zone "lab.home.example" answers for this name instead`)
 	apply(t, store, zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z3"}})
-	require("alone again", 1, 0)
+	require("alone again", 1)
 }
 
 func TestGeneratedRecordTakesNamesOutOfAWildcardAsAnyOtherDoes(t *testing.T) {

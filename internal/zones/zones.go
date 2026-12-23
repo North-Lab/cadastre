@@ -102,6 +102,8 @@ type recordSet struct {
 	RecordSet
 	parsed    parsedSet
 	generated bool
+	// sources are the record sets whose names a generated one has.
+	sources []*recordSet
 }
 
 func (s *Store) Zones() []Zone {
