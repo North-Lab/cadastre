@@ -69,9 +69,14 @@ checks:
     shell: bash
     script: |
       set -euo pipefail
-      go run ./internal/release
+      built=$(go run ./internal/release)
+      echo "$built"
       for program in cadastre terraform-provider-cadastre; do
-        "dist/${program}_linux_$(go env GOARCH)" version
+        binary=dist/${program}_linux_$(go env GOARCH)
+        printed=$("$binary" version)
+        echo "$binary prints: $printed"
+        # The release command prints each binary and the version that it was built with.
+        grep -Fqx "$binary ${printed#"$program "}" <<<"$built"
       done
   nixos:
     description: The flake's packages build, and its NixOS module runs three nodes that share a virtual IP.
@@ -88,6 +93,11 @@ checks:
       ci/nix-install.sh
       # As a path, because Nix cannot read a Git clone that lacks some of the history.
       nix flake check path:. --print-build-logs
+      # That checks only x86-64. Evaluating the packages for arm64 needs no such machine.
+      for program in cadastre terraform-provider-cadastre; do
+        nix eval --raw "path:.#packages.aarch64-linux.$program.drvPath"
+        echo
+      done
   fuzz:
     description: Every fuzzer for a short time. A new one is found by itself.
     timeout: 20m

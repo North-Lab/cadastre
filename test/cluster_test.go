@@ -304,6 +304,9 @@ func TestNodeCannotJoinWithAUsedDataDirectory(t *testing.T) {
 	}
 }
 
+// removedFromCluster is the exit code that keeps a service manager from starting the node again.
+const removedFromCluster = 4
+
 func TestRemovedNodeStopsAndNeedsANewToken(t *testing.T) {
 	t.Parallel()
 	nodes := harness.StartCluster(t, 3)
@@ -319,7 +322,7 @@ func TestRemovedNodeStopsAndNeedsANewToken(t *testing.T) {
 	nodes[2].Stop()
 	remove("removing a node that is off, through a follower", nodes[1], "node-3", http.StatusNoContent, "")
 	result := harness.Run(t, "", "serve", "-bootstrap", nodes[2].Config.Write(t))
-	if result.Code != 1 || !strings.Contains(result.Stderr, "removed from the cluster") {
+	if result.Code != removedFromCluster || !strings.Contains(result.Stderr, "removed from the cluster") {
 		t.Errorf("the removed node exited with %d: %s", result.Code, result.Stderr)
 	}
 
@@ -333,7 +336,7 @@ func TestRemovedNodeStopsAndNeedsANewToken(t *testing.T) {
 	leader := *status(t, third).LeaderId
 	running := map[string]*harness.Node{"node-1": nodes[0], "node-2": nodes[1], "node-3": third}
 	remove("removing the leader", running[leader], leader, http.StatusNoContent, "")
-	if code := running[leader].RequireExit(); code != 1 {
+	if code := running[leader].RequireExit(); code != removedFromCluster {
 		t.Errorf("the removed leader exited with %d", code)
 	}
 	delete(running, leader)
@@ -353,7 +356,7 @@ func TestRunningFollowerStopsWhenAnotherNodeRemovesIt(t *testing.T) {
 	rest := slices.DeleteFunc(slices.Clone(nodes), func(n *harness.Node) bool { return n == removed })
 	response, err := rest[0].AdminClient().RemoveNodeWithResponse(t.Context(), id)
 	requireStatus(t, "removing a running follower", http.StatusNoContent, "")(response, err)
-	if code := removed.RequireExit(); code != 1 {
+	if code := removed.RequireExit(); code != removedFromCluster {
 		t.Errorf("the removed follower exited with %d", code)
 	}
 	removed.RequireLogged("this node was removed from the cluster")
@@ -574,5 +577,22 @@ func TestNodeThatMustNotMakeAClusterWaitsUntilItJoined(t *testing.T) {
 	second.Restart()
 	if nodes := listNodes(t, first); len(nodes) != 2 {
 		t.Errorf("the cluster has the nodes %+v", nodes)
+	}
+}
+
+func TestNodeThatMustNotMakeAClusterStartsFromARestoredSnapshot(t *testing.T) {
+	t.Parallel()
+	lost := harness.Start(t, withSnapshots(harness.NewClusterConfig(t, "node-1")))
+	createZone(t, lost, client.ZoneSettings{Name: "home.example"})
+	file := takeSnapshot(t, lost)
+	lost.Stop()
+
+	config := harness.NewClusterConfig(t, "node-1")
+	config.ServeFlags = []string{"-no-new-cluster"}
+	mustRestore(t, config, file)
+	restored := harness.Start(t, config)
+	restored.Restart()
+	if got := listZones(t, restored); len(got) != 1 {
+		t.Errorf("the restored node has the zones %+v", got)
 	}
 }

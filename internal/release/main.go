@@ -17,10 +17,14 @@ import (
 	"strings"
 )
 
+type architecture struct {
+	name    string
+	machine elf.Machine
+}
+
 var (
 	programs      = []string{"cadastre", "terraform-provider-cadastre"}
-	architectures = []string{"amd64", "arm64"}
-	machines      = map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
+	architectures = []architecture{{"amd64", elf.EM_X86_64}, {"arm64", elf.EM_AARCH64}}
 )
 
 func main() {
@@ -41,11 +45,11 @@ func main() {
 func run(ctx context.Context, to string, out io.Writer) error {
 	for _, architecture := range architectures {
 		for _, program := range programs {
-			path := filepath.Join(to, program+"_linux_"+architecture)
-			if err := build(ctx, path, program, architecture); err != nil {
+			path := filepath.Join(to, program+"_linux_"+architecture.name)
+			if err := build(ctx, path, program, architecture.name); err != nil {
 				return err
 			}
-			version, err := inspect(path, machines[architecture])
+			version, err := inspect(path, architecture.machine)
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}

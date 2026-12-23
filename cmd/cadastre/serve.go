@@ -49,8 +49,9 @@ const (
 	// snapshotTimeout is how long a stopping node waits for a snapshot to be written.
 	snapshotTimeout = 5 * time.Second
 
-	// notInACluster is an exit code of its own, so that a service manager does not try again.
-	notInACluster = 3
+	// These exit codes tell a service manager not to start the node again by itself.
+	notInACluster      = 3
+	removedFromCluster = 4
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -73,14 +74,19 @@ func serveCommand(args []string, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(lines, nil))
 	// Libraries that log by themselves use this one.
 	slog.SetDefault(log)
-	if err := serve(ctx, *bootstrapFile, *noNewCluster, stderr, lines, log); errors.Is(err, cluster.ErrNoCluster) {
+	err := serve(ctx, *bootstrapFile, *noNewCluster, stderr, lines, log)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, cluster.ErrNoCluster):
 		log.Warn("the node does not run yet, because it is in no cluster; use cadastre join or cadastre restore, then start it again")
 		return notInACluster
-	} else if err != nil {
-		log.Error("the node cannot run", "error", err)
-		return 1
 	}
-	return 0
+	log.Error("the node cannot run", "error", err)
+	if errors.Is(err, cluster.ErrRemoved) {
+		return removedFromCluster
+	}
+	return 1
 }
 
 func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr io.Writer, lines *logs.Writer, log *slog.Logger) (err error) {

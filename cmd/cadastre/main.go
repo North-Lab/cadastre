@@ -12,7 +12,8 @@ const usage = `usage: cadastre COMMAND
 
   serve [-bootstrap FILE] [-no-new-cluster]
                            run a node; an empty data_dir becomes a new cluster,
-                           or ends it with exit code 3 with -no-new-cluster
+                           or ends it with exit code 3 with -no-new-cluster;
+                           exit code 4 means that the node was removed
   join [-bootstrap FILE] ADDRESS
                            make this machine a new node of the cluster that the
                            node at ADDRESS belongs to; reads the join token

@@ -181,9 +181,13 @@ in
         Group = "cadastre";
         Restart = "always";
         RestartSec = 2;
-        # The exit code of a node that waits to join.
+        # 3 is the exit code of a node that waits to join. 4 is that of one that was removed
+        # from its cluster, which would answer from old zones after each start.
         SuccessExitStatus = 3;
-        RestartPreventExitStatus = 3;
+        RestartPreventExitStatus = [
+          3
+          4
+        ];
 
         AmbientCapabilities = capabilities;
         # Without a line for it, the unit would keep every capability in reach.

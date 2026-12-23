@@ -3,13 +3,12 @@
   buildGoModule,
   go_1_27,
   version,
+  # The version that OpenTofu sees of the provider.
+  pluginVersion,
   program ? "cadastre",
 }:
 let
   sourceAddress = "registry.opentofu.org/north-lab/cadastre";
-  # OpenTofu passes over a version of a commit, because it takes it for a pre-release. The
-  # time of the commit makes one that it accepts, and that grows.
-  pluginVersion = "0.0.${lib.elemAt (lib.splitString "-" version) 1}";
   isProvider = program == "terraform-provider-cadastre";
 in
 (buildGoModule.override { go = go_1_27; }) {

@@ -19,9 +19,9 @@ let
     emergency_admin.password_hash_file = "/run/secrets/admin-hash";
   };
 
-  machine =
+  system =
     settings: others:
-    (nixpkgs.lib.nixosSystem {
+    nixpkgs.lib.nixosSystem {
       modules = [
         module
         {
@@ -31,12 +31,19 @@ let
           services.cadastre = {
             enable = true;
             settings = lib.recursiveUpdate required settings;
-          }
-          // (others.services.cadastre or { });
+          };
         }
-        (removeAttrs others [ "services" ])
+        others
       ];
-    }).config;
+    };
+  machine = settings: others: (system settings others).config;
+
+  settingNames =
+    let
+      inherit ((system { } { }).options.services.cadastre) settings;
+      options = removeAttrs (settings.type.getSubOptions [ ]) [ "_module" ];
+    in
+    map (option: lib.concatStringsSep "." option.loc) (lib.collect lib.isOption options);
 
   serviceOf = config: config.systemd.services.cadastre.serviceConfig;
   bootstrapOf = config: lib.importTOML config.environment.etc."cadastre/bootstrap.toml".source;
@@ -66,6 +73,24 @@ let
   };
 
   expectations = {
+    # A Go test compares the same list with what the node reads.
+    "the settings are those of the bootstrap file, in nix/tests/settings.json" =
+      lib.naturalSort settingNames == lib.naturalSort (lib.importJSON ./settings.json);
+    "a node that was removed or waits to join is not started again" =
+      lib.all
+        (
+          config:
+          (serviceOf config).RestartPreventExitStatus == [
+            3
+            4
+          ]
+        )
+        [
+          plain
+          (machine { } { services.cadastre.createCluster = false; })
+        ];
+    "a removal shows as a failure" = (serviceOf plain).SuccessExitStatus == 3;
+
     "only the settings that are set are in the bootstrap file" =
       bootstrapOf plain == required
       // {

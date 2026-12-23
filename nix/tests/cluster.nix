@@ -61,7 +61,6 @@ let
           snapshots.directory = "/var/backups/cadastre";
         };
       };
-      environment.systemPackages = [ pkgs.jq ];
     };
 in
 pkgs.testers.runNixOSTest {
@@ -107,31 +106,37 @@ pkgs.testers.runNixOSTest {
       }
       bind_service, net_admin, net_raw = 1 << 10, 1 << 12, 1 << 13
 
-      def api(node, path, body=None):
+      def api(node, path, body=None, method=None):
           send = f"--json '{json.dumps(body)}'" if body is not None else ""
-          return json.loads(node.succeed(
+          if method:
+              send += f" --request {method}"
+          answer = node.succeed(
               "curl --silent --show-error --fail-with-body --cacert ${secrets}/tls.crt"
               f" --user 'admin:${password}' {send} https://127.0.0.1:8443/v1/{path}"
-          ))
+          )
+          return json.loads(answer) if answer else None
 
       def resolves(server):
           client.wait_until_succeeds(
               f"dig +tries=1 +time=1 +short @{server} www.home.example | grep -Fx 192.0.2.10", timeout=60
           )
 
-      def holder(among):
-          for node in among:
-              if any(ip["state"] == "holding" for ip in api(node, "virtual-ip-status")["virtual_ips"]):
-                  return node
-          return None
-
-      def wait_for_holder(among):
-          found = []
-          def holds(_last):
-              found[:] = [node for node in [holder(among)] if node]
-              return bool(found)
-          retry(holds, timeout_seconds=60)
-          return found[0]
+      def wait_for_only_holder(among):
+          holder = None
+          def one_holds(_last):
+              nonlocal holder
+              states = {
+                  node: [ip["state"] for ip in api(node, "virtual-ip-status")["virtual_ips"]]
+                  for node in among
+              }
+              holders = [node for node in among if states[node] == ["holding"]]
+              others_ready = all(states[node] == ["ready"] for node in among if node not in holders)
+              if len(holders) != 1 or not others_ready:
+                  return False
+              holder = holders[0]
+              return True
+          retry(one_holds, timeout_seconds=60)
+          return holder
 
       def require_privileges(node, expected):
           pid = node.succeed("systemctl show --property MainPID --value cadastre").strip()
@@ -162,10 +167,9 @@ pkgs.testers.runNixOSTest {
               node.succeed(f"echo {token} | sudo -u cadastre cadastre join {addresses['dns1']}:8444")
               node.succeed("systemctl start cadastre")
               node.wait_for_open_port(8443, "127.0.0.1")
-          dns1.wait_until_succeeds(
-              "curl --silent --cacert ${secrets}/tls.crt --user 'admin:${password}'"
-              " https://127.0.0.1:8443/v1/nodes | jq -e '[.nodes[] | select(.state == \"active\")] | length == 3'"
-          )
+          def all_active(_last):
+              return [node["state"] for node in api(dns1, "nodes")["nodes"]] == ["active"] * 3
+          retry(all_active, timeout_seconds=60)
 
       with subtest("every node resolves a name"):
           zone = api(dns1, "zones", {"name": "home.example"})["id"]
@@ -183,15 +187,22 @@ pkgs.testers.runNixOSTest {
 
       with subtest("the virtual IP moves when its holder is lost"):
           api(dns1, "virtual-ips", {"name": "lan", "address": "${virtualIP}", "virtual_router_id": 53})
-          first = wait_for_holder(nodes)
+          first = wait_for_only_holder(nodes)
           resolves("${virtualIP}")
           first.crash()
           rest = [node for node in nodes if node is not first]
-          second = wait_for_holder(rest)
-          assert second.name != first.name
+          second = wait_for_only_holder(rest)
           resolves("${virtualIP}")
 
       with subtest("nodes take snapshots"):
           second.succeed("ls /var/backups/cadastre/*-scheduled.snapshot")
+
+      with subtest("a node that was removed is not started again"):
+          third = next(node for node in rest if node is not second)
+          for node in [first, third]:
+              api(second, f"nodes/{node.name}", method="DELETE")
+          # A unit that waits for its restart has another substate.
+          third.wait_until_succeeds("systemctl show --property SubState --value cadastre | grep -Fx failed", timeout=60)
+          assert third.succeed("systemctl show --property ExecMainStatus --value cadastre").strip() == "4"
     '';
 }

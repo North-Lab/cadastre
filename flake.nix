@@ -15,12 +15,15 @@
       version = "v0.0.0-${self.lastModifiedDate}-${
         if self ? rev then lib.substring 0 12 self.rev else "000000000000+dirty"
       }";
+      # OpenTofu passes over a version of a commit, because it takes it for a pre-release.
+      # The time of the commit makes one that it accepts, and that grows.
+      pluginVersion = "0.0.${self.lastModifiedDate}";
     in
     {
       packages = forEachSystem (pkgs: rec {
-        cadastre = pkgs.callPackage ./nix/package.nix { inherit version; };
+        cadastre = pkgs.callPackage ./nix/package.nix { inherit version pluginVersion; };
         terraform-provider-cadastre = pkgs.callPackage ./nix/package.nix {
-          inherit version;
+          inherit version pluginVersion;
           program = "terraform-provider-cadastre";
         };
         default = cadastre;
