@@ -295,3 +295,6 @@ func WithToken(token string) client.ClientOption {
 		return nil
 	})
 }
+
+// PID is the ID of the node's process, which a restart changes.
+func (n *Node) PID() int { return n.cmd.Process.Pid }

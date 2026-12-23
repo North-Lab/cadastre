@@ -187,3 +187,7 @@ _Avoid_: profile, ruleset
 **Blocklist**:
 A list of domains fetched from a URL that Cadastre is subscribed to.
 _Avoid_: adlist, feed
+
+**Last good copy**:
+What a **Node** last downloaded and accepted of a **Blocklist**. The Node uses it until a better one arrives, and also after a restart. It is not **Replicated state**, so Nodes can have different ones for a while.
+_Avoid_: copy in use, stored copy, cached list

@@ -30,6 +30,6 @@ A session is replicated state, stored with only the hash of its value, so every 
 ## Consequences
 
 - Both the node and the person's computer must reach the provider.
-- The node finds the provider with its machine's resolver for now. That departs from the Spec, where Cadastre's own lookups use its own resolver, and #18 switches the node to it. The command line shares the code that asks the provider, and keeps using the system's resolver.
+- The node finds the provider with its own resolver (ADR 0007), so a provider in a local zone works, and one with a public name needs an upstream. The command line shares the code that asks the provider, but uses the system's resolver.
 - Until its ID token expires, someone who steals one can start a session with it. The command line never stores it.
 - Starting a session needs no credentials, so strangers can send anything. A node asks the provider about one login at a time, and only when nothing but the signature is left to check. An address that sends forged signatures has to wait, as after wrong passwords, and a person has at most 10 sessions.

@@ -434,3 +434,22 @@ func TestNodeCanGetAnAddressForOthersLater(t *testing.T) {
 		t.Errorf("without its address the node exited with %d: %s", result.Code, result.Stderr)
 	}
 }
+
+func TestEveryNodeDownloadsAndUsesABlocklist(t *testing.T) {
+	t.Parallel()
+	host := startListHost(t, map[string]string{"/ads": "ads.example\n"})
+	upstream := startUpstream(t, answerForLists)
+	nodes := harness.StartCluster(t, 2)
+	createUpstream(t, nodes[0], "fake", upstream.address)
+	node := follower(t, nodes)
+	list := createBlocklist(t, node, "ads", host.url("/ads"))
+	policy := createPolicy(t, node, client.FilteringPolicySettings{Name: "strict", BlocklistIds: &[]string{list.Id}})
+	setDefaultPolicy(t, node, policy.Id)
+	waitForSame(t, nodes, func(n *harness.Node) any { return readFiltering(t, n) })
+	for _, node := range nodes {
+		if got := download(t, node, list.Id); lastError(got) != "" || got.Domains != 1 {
+			t.Errorf("the status is %s", describe(got))
+		}
+		requireBlocked(t, node, stranger, map[string]bool{"ads.example.": true, "news.example.": false})
+	}
+}

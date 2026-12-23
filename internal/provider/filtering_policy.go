@@ -37,6 +37,7 @@ type filteringPolicyModel struct {
 	Block         types.Set    `tfsdk:"block"`
 	Allow         types.Set    `tfsdk:"allow"`
 	BlockedAnswer types.String `tfsdk:"blocked_answer"`
+	BlocklistIDs  types.Set    `tfsdk:"blocklist_ids"`
 	Takeover      types.Bool   `tfsdk:"takeover"`
 }
 
@@ -58,17 +59,20 @@ func (r *filteringPolicyResource) Schema(_ context.Context, _ resource.SchemaReq
 				Default:     stringdefault.StaticString(string(filtering.ZeroAddress)),
 				Description: "What a blocked name answers: zero-address is 0.0.0.0 or ::, and no data for other types. With nxdomain the name does not exist. The default is zero-address.",
 			},
-			"takeover": takeoverAttribute(),
+			"blocklist_ids": textsAttribute("The IDs of the blocklists whose domains to block. An allow entry wins over them."),
+			"takeover":      takeoverAttribute(),
 		},
 	}
 }
 
+// ValidateConfig checks the entries even while the IDs of the blocklists are not
+// known, which they never are when OpenTofu validates.
 func (r *filteringPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	if !req.Config.Raw.IsFullyKnown() {
-		return
-	}
 	var config filteringPolicyModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.Name.IsUnknown() || config.BlockedAnswer.IsUnknown() || !isKnown(ctx, config.Block) || !isKnown(ctx, config.Allow) {
+		return
+	}
 	wanted := filtering.Policy{
 		Name: config.Name.ValueString(), Block: textsOf(ctx, config.Block, &resp.Diagnostics), Allow: textsOf(ctx, config.Allow, &resp.Diagnostics),
 		BlockedAnswer: filtering.ZeroAddress,
@@ -79,20 +83,23 @@ func (r *filteringPolicyResource) ValidateConfig(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if isKnown(ctx, config.BlocklistIDs) {
+		wanted.BlocklistIDs = textsOf(ctx, config.BlocklistIDs, &resp.Diagnostics)
+	}
 	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
 
 func (m filteringPolicyModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
 func (m filteringPolicyModel) settings(ctx context.Context, diags *diag.Diagnostics) client.FilteringPolicySettings {
-	block, allow := textsOf(ctx, m.Block, diags), textsOf(ctx, m.Allow, diags)
+	block, allow, lists := textsOf(ctx, m.Block, diags), textsOf(ctx, m.Allow, diags), textsOf(ctx, m.BlocklistIDs, diags)
 	answer := client.FilteringPolicySettingsBlockedAnswer(m.BlockedAnswer.ValueString())
-	return client.FilteringPolicySettings{Name: m.Name.ValueString(), Block: &block, Allow: &allow, BlockedAnswer: &answer}
+	return client.FilteringPolicySettings{Name: m.Name.ValueString(), Block: &block, Allow: &allow, BlockedAnswer: &answer, BlocklistIds: &lists}
 }
 
 func (m filteringPolicyModel) showing(ctx context.Context, p client.FilteringPolicy, diags *diag.Diagnostics) filteringPolicyModel {
 	return filteringPolicyModel{
 		types.StringValue(p.Id), types.StringValue(p.Name), newTexts(ctx, p.Block, diags), newTexts(ctx, p.Allow, diags),
-		types.StringPointerValue((*string)(p.BlockedAnswer)), m.Takeover,
+		types.StringPointerValue((*string)(p.BlockedAnswer)), newTexts(ctx, p.BlocklistIds, diags), m.Takeover,
 	}
 }

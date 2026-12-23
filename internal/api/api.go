@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/North-Lab/cadastre/internal/blocklists"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
@@ -21,6 +22,9 @@ type Options struct {
 	Log                *slog.Logger
 	Version            string
 	EmergencyAdminHash string
+	Blocklists         *blocklists.Keeper
+	// Transport carries the requests to the identity provider.
+	Transport http.RoundTripper
 }
 
 // New returns the API's handler. Every request needs credentials except those
@@ -90,11 +94,12 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerClientGroups(api, options.Node)
 	registerFilteringPolicies(api, options.Node)
 	registerDefaultFilteringPolicy(api, options.Node)
+	registerBlocklists(api, options.Node, options.Blocklists)
 	registerTokens(api, options.Node)
+	registerIdentity(api, exempt, options)
 	registerUpdateKeys(api, options.Node)
 	registerNodes(api, options.Node)
 	registerAudit(api, options.Node)
-	registerIdentity(api, exempt, options.Node, options.Log)
 
 	return api, exempt
 }

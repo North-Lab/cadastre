@@ -57,7 +57,8 @@ type CreatedSession struct {
 	Value string `json:"value" doc:"The secret to send as a bearer token. No other request shows it, and Cadastre keeps only its hash."`
 }
 
-func registerIdentity(api huma.API, exempt *exceptions, node *cluster.Node, log *slog.Logger) {
+func registerIdentity(api huma.API, exempt *exceptions, options Options) {
+	node := options.Node
 	const (
 		providerURL         = "/v1/identity-provider"
 		providerTakeoverURL = providerURL + "/takeover"
@@ -113,7 +114,7 @@ func registerIdentity(api huma.API, exempt *exceptions, node *cluster.Node, log 
 			return &body[Login]{Login{provider.Issuer, provider.ClientID}}, nil
 		})
 
-	logins := &logins{node: node, log: log, guard: newLoginGuard()}
+	logins := &logins{node: node, log: options.Log, transport: options.Transport, guard: newLoginGuard()}
 	login := operation("create-session", http.MethodPost, sessionURL, "Log in",
 		"Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.",
 		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable)
@@ -198,6 +199,8 @@ func sessionOf(ctx context.Context) (caller, error) {
 type logins struct {
 	node *cluster.Node
 	log  *slog.Logger
+	// transport carries the requests to the identity provider.
+	transport http.RoundTripper
 	// guard also keeps strangers from using the node to flood the identity
 	// provider. It counts forged ID tokens, and the emergency admin has another.
 	guard *loginGuard
@@ -255,7 +258,7 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 	// not count.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), verifyTimeout)
 	defer cancel()
-	person, err := oidc.Verify(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken)
+	person, err := oidc.Verify(ctx, l.transport, provider.Issuer, provider.ClientID, in.Body.IDToken)
 	if errors.Is(err, oidc.ErrUnavailable) {
 		l.log.Warn("a login could not be checked", "issuer", provider.Issuer, "error", err)
 		return oidc.Person{}, huma.Error503ServiceUnavailable("the node cannot check logins with the identity provider now; its log says why")

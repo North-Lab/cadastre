@@ -118,6 +118,9 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	defaultPolicy := func(operation filtering.Operation, id string) logEntry {
 		return logEntry{Filtering: &filtering.Change{Operation: operation, DefaultPolicy: &filtering.DefaultPolicy{PolicyID: id}}}
 	}
+	list := func(operation filtering.Operation, url string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, Blocklist: &filtering.Blocklist{ID: "l", Name: "l", URL: url}}}
+	}
 	apiToken := func(operation tokens.Operation, role access.Role) logEntry {
 		return logEntry{Tokens: &tokens.Change{Operation: operation, Token: &tokens.Token{
 			ID: "t", Name: "t", Role: role, ExpiresAt: "2999-01-01T00:00:00Z", Hash: "1",
@@ -199,6 +202,10 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{other, defaultPolicy(filtering.ResetDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
 		{other, policy(filtering.TakeOverPolicy, "p", "b.example"), audit.FilteringPolicy},
 		{other, policy(filtering.DeletePolicy, "p", "b.example"), audit.FilteringPolicy},
+		{origin, list(filtering.CreateBlocklist, "https://lists.example/a"), audit.Blocklist},
+		{origin, list(filtering.ReplaceBlocklist, "https://lists.example/b"), audit.Blocklist},
+		{other, list(filtering.TakeOverBlocklist, ""), audit.Blocklist},
+		{other, list(filtering.DeleteBlocklist, ""), audit.Blocklist},
 		{origin, apiToken(tokens.CreateToken, access.Admin), audit.APIToken},
 		{origin, apiToken(tokens.ReplaceToken, access.ReadOnly), audit.APIToken},
 		{other, apiToken(tokens.TakeOverToken, access.ReadOnly), audit.APIToken},
@@ -348,6 +355,7 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"network":                    `"networks":{"operation":"delete-network"}`,
 		"client group":               `"networks":{"operation":"create-client-group"}`,
 		"filtering policy":           `"filtering":{"operation":"delete-filtering-policy"}`,
+		"blocklist":                  `"filtering":{"operation":"delete-blocklist"}`,
 		"kind of change":             `"route":"api"`,
 		"zone":                       `"zones":{"operation":"create-zone"}`,
 		"record set":                 `"zones":{"operation":"create-record-set"}`,

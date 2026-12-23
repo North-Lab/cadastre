@@ -59,6 +59,7 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown login operation":   `{"identity":{"operation":"suspend-provider"}}`,
 		"missing provider":          `{"identity":{"operation":"create-provider"}}`,
 		"unknown issuer":            `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"unknown address of a list": `{"filtering":{"operation":"create-blocklist","blocklist":{"id":"l","name":"l","url":"ftp://lists.example/ads"}}}`,
 		"no groups":                 `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
 		"session without a hash":    `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
 		"unknown node operation":    `{"nodes":{"operation":"rename-node","node":{"id":"n"}}}`,
