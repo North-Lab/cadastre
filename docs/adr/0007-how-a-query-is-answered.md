@@ -54,7 +54,7 @@ A client has one filtering policy: that of the client group with the most specif
 
 A policy has the IDs of its blocklists, which several policies can share. Each node downloads every list for itself (ADR 0003), and a new version replaces the old one between two queries.
 
-- **The last good copy stays in use until a better one is there.** A version is refused if it is empty, has no domain that Cadastre understands, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half the domains of the last copy. Blocking too little for a while is safer than a list that suddenly blocks nothing or ends the process.
-- **Another URL makes it another list.** Its size is not compared with the old one, whose copy stays in use until the first download works. That is also how someone accepts a list that really became small, on every node at once: the part of a URL after `#` is never sent, so any change there is enough.
-- **The node loads its copies before it answers its first query**, so a restart lets nothing through.
+- **The last good copy stays in use until a better one is there.** A version is refused if it is empty, has no domain that Cadastre understands, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half the domains of the last good copy. Blocking too little for a while is safer than a list that suddenly blocks nothing or ends the process.
+- **Another URL makes it another list.** Its size is not compared with the old one, whose last good copy stays in use until the first download works. That is also how someone accepts a list that really became small, on every node at once: the part of a URL after `#` is never sent, so any change there is enough.
+- **The node loads its last good copies before it answers its first query**, so a restart lets nothing through.
 - **The node resolves its own lookups through the local zones and the upstreams, without filtering.** Otherwise a list that blocks its own host could never be corrected. The same resolver finds the identity provider (ADR 0014).

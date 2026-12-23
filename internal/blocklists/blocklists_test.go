@@ -22,18 +22,22 @@ import (
 type host struct {
 	mu       sync.Mutex
 	body     string
+	etag     string
 	down     bool
 	requests []time.Time
+	// known is the ETag that the last request had.
+	known string
 }
 
 func (h *host) RoundTrip(r *http.Request) (*http.Response, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, time.Now())
+	h.known = r.Header.Get("If-None-Match")
 	if h.down {
 		return nil, errors.New("the host is down")
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(h.body)), Request: r}, nil
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Etag": {h.etag}}, Body: io.NopCloser(strings.NewReader(h.body)), Request: r}, nil
 }
 
 func (h *host) set(body string, down bool) {
@@ -175,6 +179,37 @@ func (s *stalled) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, r.Context().Err()
 }
 
+func TestSameListWithAnotherETagIsAskedForByThatOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		h := &host{body: "ads.example\n", etag: `"1"`}
+		k := start(t, dir, h, ads)
+		synctest.Wait()
+		before := k.Status(ads)
+		update := func(k *Keeper) {
+			t.Helper()
+			if err := k.Update(t.Context(), ads.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.etag = `"2"`
+		update(k)
+		update(k)
+		if h.known != h.etag {
+			t.Errorf("the next request had the ETag %s, want %s", h.known, h.etag)
+		}
+		if after := k.Status(ads); after.SHA256 != before.SHA256 || !after.DownloadedAt.Equal(before.DownloadedAt) || after.LastError != "" {
+			t.Errorf("the status is %+v, before it was %+v", after, before)
+		}
+		h.known = ""
+		start(t, dir, h, ads)
+		synctest.Wait()
+		if h.known != h.etag {
+			t.Errorf("after a restart, the request had the ETag %s, want %s", h.known, h.etag)
+		}
+	})
+}
+
 func TestWaitingForAnUpdateEndsWithTheRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := start(t, t.TempDir(), &stalled{}, ads)
@@ -188,7 +223,7 @@ func TestWaitingForAnUpdateEndsWithTheRequest(t *testing.T) {
 	})
 }
 
-// changing is a subscription whose URL changes once.
+// changing is a subscription that changes once.
 type changing struct {
 	mu      sync.Mutex
 	list    filtering.Blocklist
@@ -201,10 +236,10 @@ func (c *changing) Subscriptions() ([]filtering.Blocklist, <-chan struct{}) {
 	return []filtering.Blocklist{c.list}, c.changed
 }
 
-func (c *changing) moveTo(url string) {
+func (c *changing) changeTo(name, url string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.list.URL = url
+	c.list.Name, c.list.URL = name, url
 	close(c.changed)
 	c.changed = nil
 }
@@ -219,12 +254,38 @@ func TestUpdateGoesOnWithTheNewURLWhenItChanges(t *testing.T) {
 		updated := make(chan error)
 		go func() { updated <- k.Update(t.Context(), ads.ID) }()
 		synctest.Wait()
-		source.moveTo("https://lists.example/other")
+		source.changeTo(ads.Name, "https://lists.example/other")
 		if err := <-updated; err != nil {
 			t.Error(err)
 		}
-		if got := k.Status(ads); got.Domains != 1 || got.LastError != "" || got.CheckedAt.IsZero() {
+		if got := k.Status(ads); got.DomainCount != 1 || got.LastError != "" || got.CheckedAt.IsZero() {
 			t.Errorf("the status is %+v", got)
+		}
+	})
+}
+
+func TestLogsHaveTheNewNameOfAList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		h := &host{body: "ads.example\n"}
+		k := New(t.TempDir(), h, slog.New(slog.NewTextHandler(&log, nil)))
+		source := &changing{list: ads, changed: make(chan struct{})}
+		if err := k.Start(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		log.Reset()
+		source.changeTo("adverts", ads.URL)
+		h.set("other.example\n", false)
+		if err := k.Update(t.Context(), ads.ID); err != nil {
+			t.Fatal(err)
+		}
+		h.set("", true)
+		if err := k.Update(t.Context(), ads.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := log.String(); strings.Count(got, "blocklist=adverts") != 2 || strings.Contains(got, "blocklist=ads") {
+			t.Errorf("the log is\n%s", got)
 		}
 	})
 }

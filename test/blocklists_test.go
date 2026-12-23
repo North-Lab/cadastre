@@ -191,6 +191,29 @@ func TestPoliciesShareBlocklistsOfEveryForm(t *testing.T) {
 	requireStatus(t, "downloading an absent list", http.StatusNotFound, "absent")(node.AdminClient().DownloadBlocklistWithResponse(t.Context(), "absent"))
 }
 
+func TestFilteringDoesNotStopTheNodesOwnDownloads(t *testing.T) {
+	t.Parallel()
+	host := startListHost(t, map[string]string{"/ads": "lists.example\ncdn.example\n"})
+	node, _ := startForwarding(t, answerForLists)
+	list := createBlocklist(t, node, "ads", host.url("/ads"))
+	// The answer 0.0.0.0 would not do, because a connection to it reaches this machine.
+	nxdomain := client.FilteringPolicySettingsBlockedAnswer("nxdomain")
+	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "p", BlocklistIds: &[]string{list.Id}, BlockedAnswer: &nxdomain}).Id)
+	download(t, node, list.Id)
+	for _, name := range []string{"lists.example.", "cdn.example."} {
+		if got := outcome(askFrom(t, node, stranger, "udp", clientQuery{name: name})); got != "NameError" {
+			t.Fatalf("a client asks for %s and gets %q", name, got)
+		}
+	}
+
+	// Without a connection left to use again, the node has to look the host up.
+	host.server.CloseClientConnections()
+	host.serve("/ads", "lists.example\ncdn.example\nnews.example\n")
+	if got := download(t, node, list.Id); lastError(got) != "" || got.Domains != 3 {
+		t.Errorf("after an update, the status is %s", describe(got))
+	}
+}
+
 func TestBadUpdateLeavesTheLastGoodCopyInUse(t *testing.T) {
 	t.Parallel()
 	host := startListHost(t, map[string]string{"/ads": "ads.example\nb.example\nc.example\nd.example\ne.example\n"})

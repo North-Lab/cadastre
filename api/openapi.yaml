@@ -241,7 +241,7 @@ components:
           $ref: "#/components/schemas/Owner"
           description: Who created the blocklist or took it over. Nobody else can change or delete it.
         url:
-          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the old copy stays in use until the new one is there, however small that is."
+          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is."
           examples:
             - https://lists.example.com/ads.txt
           type: string
@@ -273,7 +273,7 @@ components:
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
         url:
-          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the old copy stays in use until the new one is there, however small that is."
+          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is."
           examples:
             - https://lists.example.com/ads.txt
           type: string
@@ -291,24 +291,24 @@ components:
           format: date-time
           type: string
         domains:
-          description: How many different domains the copy in use has.
+          description: How many different domains the last good copy has.
           format: int64
           type: integer
         downloaded_at:
-          description: When the node downloaded the copy in use.
+          description: When the node downloaded the last good copy.
           format: date-time
           type: string
         last_error:
-          description: Why the last check failed. Absent if it did not. The copy in use stays in use.
+          description: Why the last check failed. Absent if it did not. The last good copy stays in use.
           type: string
         name:
           type: string
         skipped_lines:
-          description: How many lines of the copy in use are not supported.
+          description: How many lines of the last good copy are not supported.
           format: int64
           type: integer
         version:
-          description: The SHA-256 of the file in use, so nodes with the same version have the same list. Absent while the node has no copy, and then the list blocks nothing.
+          description: The SHA-256 of the file that the last good copy is from, so nodes with the same version have the same list. Absent while the node has none, and then the list blocks nothing.
           type: string
       required:
         - blocklist_id

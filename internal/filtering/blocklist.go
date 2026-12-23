@@ -1,7 +1,7 @@
 package filtering
 
 import (
-	"net/url"
+	"regexp"
 	"slices"
 
 	"github.com/North-Lab/cadastre/internal/objects"
@@ -27,16 +27,27 @@ func (b Blocklist) WithOwner(owner owners.Owner) Blocklist {
 	return b
 }
 
+// The forms of a URL are fixed patterns for the same reason as the form of an
+// identity provider's issuer: what url.Parse accepts changes between Go releases.
+var (
+	urlForm     = regexp.MustCompile(`^https?://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/` + inPath + `*)?(\?` + inQuery + `*)?(#` + inQuery + `*)?$`)
+	urlWithUser = regexp.MustCompile(`^https?://[^/?#]*@`)
+)
+
+const (
+	inPath  = `([A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})`
+	inQuery = `([A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})`
+)
+
 func (b Blocklist) Check() error {
 	if err := objects.CheckName("a blocklist", b.Name); err != nil {
 		return err
 	}
-	address, err := url.Parse(b.URL)
 	switch {
-	case err != nil, address.Scheme != "https" && address.Scheme != "http", address.Hostname() == "":
-		return invalid("url", "it is not a full address, such as https://lists.example.com/ads.txt")
-	case address.User != nil:
+	case urlWithUser.MatchString(b.URL):
 		return invalid("url", "it has a user name or a password, which everyone who may read the settings would see")
+	case !urlForm.MatchString(b.URL):
+		return invalid("url", "it is not a full address, such as https://lists.example.com/ads.txt, with any other characters than those of a URL written as %20, for example")
 	}
 	return nil
 }

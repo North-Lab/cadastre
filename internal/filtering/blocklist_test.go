@@ -101,6 +101,11 @@ func TestInvalidChangesOfBlocklistsAreRefused(t *testing.T) {
 		"a file":                        {newList("file:///etc/hosts"), problem.Invalid, "url", "https://"},
 		"a URL without a scheme":        {newList("lists.example/ads"), problem.Invalid, "url", "https://"},
 		"a URL that cannot be read":     {newList("https://lists.example/%zz"), problem.Invalid, "url", "https://"},
+		"a URL with a space":            {newList("https://lists.example/my ads"), problem.Invalid, "url", "%20"},
+		"a URL with a line break":       {newList("https://lists.example/ads\n"), problem.Invalid, "url", "https://"},
+		"a URL with a foreign host":     {newList("https://bücher.example/ads"), problem.Invalid, "url", "https://"},
+		"a URL with a port's name":      {newList("https://lists.example:https/ads"), problem.Invalid, "url", "https://"},
+		"a URL with a user name":        {newList("https://joe@lists.example"), problem.Invalid, "url", "user name"},
 		"a URL with a name or password": {newList("https://joe:secret@lists.example/ads"), problem.Invalid, "url", "password"},
 	} {
 		s := withLists(t)
@@ -112,6 +117,18 @@ func TestInvalidChangesOfBlocklistsAreRefused(t *testing.T) {
 		requireRefusal(t, name, err, test.kind, test.field, test.reason)
 		if after := s.Snapshot(); !reflect.DeepEqual(after, before) {
 			t.Errorf("%s: the refused change left %+v", name, after)
+		}
+	}
+}
+
+func TestURLsOfEveryFormAreAccepted(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{
+		"http://lists.example", "https://Lists_2.example.:8443/", "https://192.0.2.1/ads", "http://[2001:db8::1]:8080/ads.txt#2",
+		"https://lists.example?hostformat=hosts", "https://lists.example/a/(b)/%C3%BC.txt?format=hosts&x=1/2?#a/b?c", "https://lists.example/@joe:x",
+	} {
+		if err := blocklist(filtering.CreateBlocklist, "new", address).Check(); err != nil {
+			t.Errorf("%s: %v", address, err)
 		}
 	}
 }

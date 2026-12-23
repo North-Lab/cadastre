@@ -510,7 +510,7 @@ type Blocklist struct {
 	// Owner Who created the blocklist or took it over. Nobody else can change or delete it.
 	Owner *Owner `json:"owner,omitempty"`
 
-	// Url Where each node downloads the list, over https or http. Another URL makes it another list: the old copy stays in use until the new one is there, however small that is.
+	// Url Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is.
 	//
 	// Examples: https://lists.example.com/ads.txt
 	Url string `json:"url"`
@@ -528,7 +528,7 @@ type BlocklistSettings struct {
 	// Examples: ads
 	Name string `json:"name"`
 
-	// Url Where each node downloads the list, over https or http. Another URL makes it another list: the old copy stays in use until the new one is there, however small that is.
+	// Url Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is.
 	//
 	// Examples: https://lists.example.com/ads.txt
 	Url string `json:"url"`
@@ -541,20 +541,20 @@ type BlocklistStatus struct {
 	// CheckedAt When the node last asked for a new version. Absent until the first time since it started.
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 
-	// Domains How many different domains the copy in use has.
+	// Domains How many different domains the last good copy has.
 	Domains int64 `json:"domains"`
 
-	// DownloadedAt When the node downloaded the copy in use.
+	// DownloadedAt When the node downloaded the last good copy.
 	DownloadedAt *time.Time `json:"downloaded_at,omitempty"`
 
-	// LastError Why the last check failed. Absent if it did not. The copy in use stays in use.
+	// LastError Why the last check failed. Absent if it did not. The last good copy stays in use.
 	LastError *string `json:"last_error,omitempty"`
 	Name      string  `json:"name"`
 
-	// SkippedLines How many lines of the copy in use are not supported.
+	// SkippedLines How many lines of the last good copy are not supported.
 	SkippedLines int64 `json:"skipped_lines"`
 
-	// Version The SHA-256 of the file in use, so nodes with the same version have the same list. Absent while the node has no copy, and then the list blocks nothing.
+	// Version The SHA-256 of the file that the last good copy is from, so nodes with the same version have the same list. Absent while the node has none, and then the list blocks nothing.
 	Version *string `json:"version,omitempty"`
 }
 

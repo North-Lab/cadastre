@@ -40,9 +40,9 @@ type Source interface {
 
 // Status is what this node has of a list, and how its last check went.
 type Status struct {
-	// SHA256 is that of the file in use, and is empty while there is none.
+	// SHA256 is that of the file that the last good copy is from, and is empty while there is none.
 	SHA256       string
-	Domains      int
+	DomainCount  int
 	SkippedLines int
 	DownloadedAt time.Time
 	// CheckedAt is zero until the first check since the node started.
@@ -78,15 +78,17 @@ type Keeper struct {
 }
 
 // list is one subscription with one URL. Another URL makes it another list, which
-// starts with the copy of the old one.
+// starts with the last good copy of the old one.
 type list struct {
-	filtering.Blocklist
+	id, url string
+
 	ctx  context.Context
 	stop context.CancelFunc
 	// turn holds a value while an update runs, so that one runs at a time.
 	turn chan struct{}
 
 	// Keeper.mu guards these.
+	name      string
 	copy      *listCopy
 	checkedAt time.Time
 	lastError string
@@ -103,10 +105,10 @@ func New(dir string, transport http.RoundTripper, log *slog.Logger) *Keeper {
 	return k
 }
 
-// Domains returns nothing until there is a copy of the list.
+// Domains returns nothing until there is a last good copy of the list.
 func (k *Keeper) Domains(id string) filtering.Domains { return (*k.domains.Load())[id] }
 
-// Start loads the copies on disk, and then keeps them up to date in the background
+// Start loads the last good copies from disk, and then keeps them up to date in the background
 // until the context ends.
 func (k *Keeper) Start(ctx context.Context, source Source) error {
 	if err := os.MkdirAll(k.dir, 0o700); err != nil {
@@ -158,11 +160,12 @@ func (k *Keeper) sync() (changed <-chan struct{}) {
 	next := make(map[string]*list, len(subscribed))
 	for _, b := range subscribed {
 		current, known := k.lists[b.ID]
-		if known && current.URL == b.URL {
+		if known && current.url == b.URL {
+			current.name = b.Name
 			next[b.ID] = current
 			continue
 		}
-		l := &list{Blocklist: b, turn: make(chan struct{}, 1)}
+		l := &list{id: b.ID, url: b.URL, name: b.Name, turn: make(chan struct{}, 1)}
 		if known {
 			l.copy = current.copy
 		} else {
@@ -188,13 +191,13 @@ func (k *Keeper) sync() (changed <-chan struct{}) {
 func (k *Keeper) loadOrWarn(b filtering.Blocklist) *listCopy {
 	c, err := k.load(b.ID)
 	if err != nil {
-		k.log.Warn("the stored copy of a blocklist cannot be used, so it is downloaded again", "blocklist", b.Name, "error", err)
+		k.log.Warn("the last good copy of a blocklist cannot be read, so it is downloaded again", "blocklist", b.Name, "error", err)
 		return nil
 	}
 	return c
 }
 
-// publish puts the copies into use. It needs both locks.
+// publish puts the last good copies into use. It needs both locks.
 func (k *Keeper) publish() {
 	domains := make(map[string]filtering.Domains, len(k.lists))
 	for id, l := range k.lists {
@@ -242,7 +245,7 @@ func (k *Keeper) update(ctx context.Context, l *list) error {
 	l.checkedAt, l.lastError = time.Now(), ""
 	if err != nil {
 		l.lastError = err.Error()
-		k.log.Warn("a blocklist could not be updated", "blocklist", l.Name, "error", err)
+		k.log.Warn("a blocklist could not be updated", "blocklist", l.name, "error", err)
 	}
 	return err
 }
@@ -258,7 +261,7 @@ func (k *Keeper) Status(b filtering.Blocklist) Status {
 	}
 	status := Status{CheckedAt: l.checkedAt, LastError: l.lastError}
 	if c := l.copy; c != nil {
-		status.SHA256, status.Domains, status.SkippedLines, status.DownloadedAt = c.SHA256, c.Domains, c.SkippedLines, c.DownloadedAt
+		status.SHA256, status.DomainCount, status.SkippedLines, status.DownloadedAt = c.SHA256, c.DomainCount, c.SkippedLines, c.DownloadedAt
 	}
 	return status
 }

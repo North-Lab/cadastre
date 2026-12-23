@@ -509,7 +509,7 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		var policy filtering.Policy
 		policy, err = s.filtering.Policy(object.ID)
 		object.Name = policy.Name
-		value = policyValue{policy, append([]string{}, policy.Block...), append([]string{}, policy.Allow...), append([]string{}, policy.BlocklistIDs...)}
+		value = policyValue{policy, append([]string{}, policy.Block...), append([]string{}, policy.Allow...)}
 	case audit.Blocklist:
 		var list filtering.Blocklist
 		list, err = s.filtering.Blocklist(object.ID)
@@ -603,12 +603,13 @@ type clientGroupValue struct {
 	AddressRanges []string `json:"address_ranges"`
 }
 
-// policyValue always has every list.
+// policyValue always has both lists of domains. It leaves out the blocklists while
+// there are none, so that only a change which an older node stops at can write
+// them, and no node keeps another history (ADR 0016).
 type policyValue struct {
 	filtering.Policy
-	Block        []string `json:"block"`
-	Allow        []string `json:"allow"`
-	BlocklistIDs []string `json:"blocklist_ids"`
+	Block []string `json:"block"`
+	Allow []string `json:"allow"`
 }
 
 type defaultPolicyValue struct {

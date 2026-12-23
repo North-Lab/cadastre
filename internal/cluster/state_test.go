@@ -194,6 +194,25 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	}
 }
 
+func TestSnapshotKeepsBlocklistsThatNoPolicyHas(t *testing.T) {
+	t.Parallel()
+	state, restored := newState(), newState()
+	change := `{"filtering":{"operation":"create-blocklist","blocklist":{"id":"l","name":"ads","url":"https://lists.example/ads"}}}`
+	if applied := state.Apply(&raft.Log{Index: 1, Data: []byte(change)}).(result); applied.err != nil {
+		t.Fatal(applied.err)
+	}
+	written, err := json.Marshal(state.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Restore(io.NopCloser(bytes.NewReader(written))); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.filtering.Blocklists(); len(got) != 1 || got[0].URL != "https://lists.example/ads" {
+		t.Errorf("%s restores the blocklists %+v", written, got)
+	}
+}
+
 // The files in testdata are in the formats that nodes have written. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.

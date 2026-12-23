@@ -27,12 +27,12 @@ type version struct {
 	ETag         string    `json:"etag,omitempty"`
 	LastModified string    `json:"last_modified,omitempty"`
 	SHA256       string    `json:"sha256"`
-	Domains      int       `json:"domains"`
+	DomainCount  int       `json:"domains"`
 	SkippedLines int       `json:"skipped_lines"`
 	DownloadedAt time.Time `json:"downloaded_at"`
 }
 
-// listCopy is the last good copy of a list.
+// listCopy is the last good copy of a list. It is never changed, only replaced.
 type listCopy struct {
 	version
 	domains filtering.Domains
@@ -63,7 +63,7 @@ func (k *Keeper) save(id string, c *listCopy) (err error) {
 	return os.Rename(file.Name(), k.fileOf(id))
 }
 
-// load returns nil if there is no copy.
+// load returns nil if there is no last good copy.
 func (k *Keeper) load(id string) (*listCopy, error) {
 	content, err := os.ReadFile(k.fileOf(id))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -85,8 +85,8 @@ func (k *Keeper) load(id string) (*listCopy, error) {
 		}
 		c.domains[wire.Name(name)] = true
 	}
-	if len(c.domains) == 0 || len(c.domains) != c.Domains {
-		return nil, fmt.Errorf("it has %d domains, not %d", len(c.domains), c.Domains)
+	if len(c.domains) == 0 || len(c.domains) != c.DomainCount {
+		return nil, fmt.Errorf("it has %d domains, not %d", len(c.domains), c.DomainCount)
 	}
 	return &c, nil
 }

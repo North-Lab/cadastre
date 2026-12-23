@@ -12,17 +12,12 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-const (
-	maxDomains = 2_000_000
-	maxLine    = 1 << 20
-)
-
 // parse reads a list of plain domains, a hosts file or simple adblock rules, or a
 // mix of them. It counts the lines that it does not support.
-func parse(from io.Reader) (domains filtering.Domains, skipped int, err error) {
+func parse(from io.Reader, most limits) (domains filtering.Domains, skipped int, err error) {
 	domains = filtering.Domains{}
 	lines := bufio.NewScanner(from)
-	lines.Buffer(nil, maxLine)
+	lines.Buffer(nil, most.line)
 	started := false
 	for lines.Scan() {
 		line := strings.TrimSpace(strings.TrimPrefix(lines.Text(), "\ufeff"))
@@ -42,9 +37,9 @@ func parse(from io.Reader) (domains filtering.Domains, skipped int, err error) {
 		}
 		for _, name := range names {
 			domains[name] = true
-		}
-		if len(domains) > maxDomains {
-			return nil, 0, fmt.Errorf("it has more than %d domains", maxDomains)
+			if len(domains) > most.domains {
+				return nil, 0, fmt.Errorf("it has more than %d domains", most.domains)
+			}
 		}
 	}
 	if err := lines.Err(); err != nil {

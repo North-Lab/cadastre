@@ -17,7 +17,7 @@ const blocklistTag = "Blocklists"
 
 type BlocklistSettings struct {
 	Name string `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"ads" doc:"What people call the blocklist. No other blocklist has it."`
-	URL  string `json:"url" example:"https://lists.example.com/ads.txt" doc:"Where each node downloads the list, over https or http. Another URL makes it another list: the old copy stays in use until the new one is there, however small that is."`
+	URL  string `json:"url" example:"https://lists.example.com/ads.txt" doc:"Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is."`
 }
 
 type Blocklist struct {
@@ -34,16 +34,16 @@ type BlocklistPath struct {
 	BlocklistID string `path:"blocklist_id"`
 }
 
-// BlocklistStatus has pointers for what is absent until there is a copy or a check.
+// BlocklistStatus has pointers for what is absent until there is a last good copy or a check.
 type BlocklistStatus struct {
 	BlocklistID  string     `json:"blocklist_id"`
 	Name         string     `json:"name"`
-	Version      string     `json:"version,omitempty" doc:"The SHA-256 of the file in use, so nodes with the same version have the same list. Absent while the node has no copy, and then the list blocks nothing."`
-	Domains      int        `json:"domains" doc:"How many different domains the copy in use has."`
-	SkippedLines int        `json:"skipped_lines" doc:"How many lines of the copy in use are not supported."`
-	DownloadedAt *time.Time `json:"downloaded_at,omitempty" doc:"When the node downloaded the copy in use."`
+	Version      string     `json:"version,omitempty" doc:"The SHA-256 of the file that the last good copy is from, so nodes with the same version have the same list. Absent while the node has none, and then the list blocks nothing."`
+	Domains      int        `json:"domains" doc:"How many different domains the last good copy has."`
+	SkippedLines int        `json:"skipped_lines" doc:"How many lines of the last good copy are not supported."`
+	DownloadedAt *time.Time `json:"downloaded_at,omitempty" doc:"When the node downloaded the last good copy."`
 	CheckedAt    *time.Time `json:"checked_at,omitempty" doc:"When the node last asked for a new version. Absent until the first time since it started."`
-	LastError    string     `json:"last_error,omitempty" doc:"Why the last check failed. Absent if it did not. The copy in use stays in use."`
+	LastError    string     `json:"last_error,omitempty" doc:"Why the last check failed. Absent if it did not. The last good copy stays in use."`
 }
 
 type BlocklistStatusList struct {
@@ -144,7 +144,7 @@ func fromBlocklist(b filtering.Blocklist) Blocklist {
 func statusFrom(keeper *blocklists.Keeper) func(filtering.Blocklist) BlocklistStatus {
 	return func(b filtering.Blocklist) BlocklistStatus {
 		s := keeper.Status(b)
-		return BlocklistStatus{b.ID, b.Name, s.SHA256, s.Domains, s.SkippedLines, unlessZero(s.DownloadedAt), unlessZero(s.CheckedAt), s.LastError}
+		return BlocklistStatus{b.ID, b.Name, s.SHA256, s.DomainCount, s.SkippedLines, unlessZero(s.DownloadedAt), unlessZero(s.CheckedAt), s.LastError}
 	}
 }
 

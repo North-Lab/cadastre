@@ -521,9 +521,9 @@ Like every `PUT`, the second one replaces all the settings. Several policies can
 curl --user admin -X POST $api/blocklists/BLOCKLIST_ID/download
 ```
 
-**A bad update is rejected**, and the last good copy stays in use. That is one that does not arrive whole, has no domains, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half as many domains as the copy in use. If a list really became that small, change its `url`, which makes it another list. A `#` and any text at the end is enough, such as `https://lists.example.com/ads.txt#2`. The old copy stays in use until the first download from the new address.
+**A bad update is rejected**, and the last good copy stays in use. That is one that does not arrive whole, has no domains, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half as many domains as the last good copy. If a list really became that small, change its `url`, which makes it another list. A `#` and any text at the end is enough, such as `https://lists.example.com/ads.txt#2`. The last good copy stays in use until the first download from the new address.
 
-**Restarts.** The copies are in `blocklists` in `data_dir`. A node loads them before it answers its first query, and needs no internet for that. Until a list was downloaded once, it blocks nothing.
+**Restarts.** The last good copies are in `blocklists` in `data_dir`. A node loads them before it answers its first query, and needs no internet for that. Until a list was downloaded once, it blocks nothing.
 
 **Status.** Each node reports what it has of every list: the version, which is the SHA-256 of the file, the number of domains and of skipped lines, and why the last check failed, if it did:
 

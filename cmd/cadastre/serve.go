@@ -27,10 +27,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/lookup"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/sealed"
-	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/update"
 	"github.com/North-Lab/cadastre/internal/wire"
-	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 const (
@@ -109,9 +107,8 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer func() { err = errors.Join(err, node.Close()) }()
 
 	dnsContext, stopDNS := context.WithCancel(ctx)
-	var loaded atomic.Pointer[loadedState]
-	elsewhere := forward.New(dnsContext, forwardSettings{&loaded}, log)
-	transport := lookup.Transport(ownResolver(&loaded, elsewhere))
+	var own ownResolver
+	transport := lookup.Transport(own.answer)
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
 	server := &http.Server{
@@ -135,7 +132,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, &loaded, elsewhere, lists, log); err != nil {
+		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, &own, lists, log); err != nil {
 			stopped <- err
 		}
 	})
@@ -157,7 +154,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 // serveDNS answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, loaded *atomic.Pointer[loadedState], elsewhere *forward.Answerer, lists *blocklists.Keeper, log *slog.Logger) error {
+func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if errors.Is(err, cluster.ErrWrongKey) {
@@ -178,10 +175,11 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		return err
 	}
 
-	loaded.Store(&loadedState{zones, settings})
 	defer lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	elsewhere := forward.New(ctx, settings, log)
+	own.start(query.Unfiltered(zones, elsewhere))
 	// Queries wait for this too, or blocked names would be answered at first.
 	if err := lists.Start(ctx, filter); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
@@ -203,43 +201,16 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	return err
 }
 
-// loadedState is what the node's own part of answering needs. It keeps working from
-// the last known state when a node stops at a change that it cannot read (ADR 0002).
-type loadedState struct {
-	zones    zones.Reader
-	settings settings.Reader
-}
+// ownResolver answers the node's own questions. It keeps working from the last known
+// state when a node stops at a change that it cannot read (ADR 0002).
+type ownResolver struct{ handler atomic.Pointer[wire.Handler] }
 
-// forwardSettings has no upstreams until the node has loaded its state.
-type forwardSettings struct{ loaded *atomic.Pointer[loadedState] }
+func (r *ownResolver) start(handler wire.Handler) { r.handler.Store(&handler) }
 
-func (s forwardSettings) Route(name wire.Name) (domain wire.Name, servers []wire.Server) {
-	if state := s.loaded.Load(); state != nil {
-		return state.settings.Route(name)
+// answer fails until the node has loaded its state.
+func (r *ownResolver) answer(q wire.Query) wire.Response {
+	if handler := r.handler.Load(); handler != nil {
+		return (*handler)(q)
 	}
-	return "", nil
-}
-
-func (s forwardSettings) Servers() []wire.Server {
-	if state := s.loaded.Load(); state != nil {
-		return state.settings.Servers()
-	}
-	return nil
-}
-
-func (s forwardSettings) MaxStaleAge() time.Duration {
-	if state := s.loaded.Load(); state != nil {
-		return state.settings.MaxStaleAge()
-	}
-	return 0
-}
-
-// ownResolver answers the node's own questions, once it has loaded its state.
-func ownResolver(loaded *atomic.Pointer[loadedState], elsewhere *forward.Answerer) wire.Handler {
-	return func(q wire.Query) wire.Response {
-		if state := loaded.Load(); state != nil {
-			return query.Unfiltered(state.zones, elsewhere)(q)
-		}
-		return wire.Response{Code: wire.ServerFailure}
-	}
+	return wire.Response{Code: wire.ServerFailure}
 }
