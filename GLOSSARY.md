@@ -1,0 +1,109 @@
+# Cadastre
+
+DNS, DHCP and IPAM as one system: the register of which names and addresses on a network belong to what.
+
+## Language
+
+### Running it
+
+**Node**:
+One running Cadastre server with its own data directory.
+_Avoid_: instance, member, peer
+
+**Cluster**:
+The **Nodes** that share one **Replicated state**. A single Node is a Cluster of one.
+_Avoid_: group, pool
+
+**Replicated state**:
+Everything every **Node** must agree on: zones, record sets, settings, credentials and audit history.
+_Avoid_: database, config
+
+**Quorum**:
+More than half of a **Cluster's** **Nodes** in contact with each other. Changes need it; answering queries does not.
+_Avoid_: majority
+
+**Bootstrap file**:
+The small local file holding only what a **Node** needs before it can serve its API.
+_Avoid_: config file, settings file
+
+**Join token**:
+A short-lived, single-use secret that lets one new **Node** into a **Cluster**.
+_Avoid_: invite, cluster key
+
+**Snapshot**:
+A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
+_Avoid_: backup, dump, export
+
+**Virtual IP**:
+An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.
+_Avoid_: VIP, floating IP, failover address
+
+### Names
+
+**Zone**:
+A domain whose records Cadastre holds itself.
+_Avoid_: domain
+
+**Authoritative zone**:
+A **Zone** that answers "does not exist" for a name it does not hold.
+_Avoid_: normal zone, primary zone
+
+**Overlay zone**:
+A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's.
+_Avoid_: split zone, fallthrough zone, split-horizon
+
+**Record set**:
+All the values of one name and record type in one **Zone**, with one TTL. The smallest thing that is created, owned or changed.
+_Avoid_: record, RRset, entry
+
+**View**:
+A version of a **Zone** that only one **Client group** sees.
+_Avoid_: split-horizon
+
+### Changing things
+
+**Owner**:
+The writer that created an object and the only one that may change it, such as OpenTofu, one **Update key**, a person, or an **Integration**.
+_Avoid_: source, manager, creator
+
+**Takeover**:
+An explicit, audited act that makes a different writer an object's **Owner**.
+_Avoid_: override, force
+
+**Update key**:
+A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
+_Avoid_: DDNS key, TSIG secret
+
+**Emergency admin**:
+The one local administrator, defined in the **Bootstrap file**, who can log in when the identity provider cannot be reached.
+_Avoid_: root, break-glass, superuser
+
+**Integration**:
+A part of Cadastre that keeps objects in step with an outside system and is their **Owner**.
+_Avoid_: plugin, connector, sync
+
+### Answering queries
+
+**Upstream**:
+A DNS server that Cadastre asks for names it does not hold.
+_Avoid_: forwarder, resolver
+
+**Forwarding rule**:
+The choice of **Upstreams** for one domain and everything below it.
+_Avoid_: conditional forwarder
+
+**Network**:
+A named address range, such as one VLAN's subnet.
+_Avoid_: subnet, scope
+
+**Client group**:
+A named set of clients, identified today by the **Networks** or address ranges they ask from.
+_Avoid_: tenant, device group
+
+**Filtering policy**:
+What a **Client group** is refused: its **Blocklists**, its own block and allow entries, and the answer given for a blocked name.
+_Avoid_: profile, ruleset
+
+**Blocklist**:
+A list of domains fetched from a URL that Cadastre is subscribed to.
+_Avoid_: adlist, feed

@@ -1,0 +1,20 @@
+# Cadastre
+
+> **Status: design.** Nothing here serves DNS yet.
+
+Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
+
+It is built for one homelab, by one person who makes every decision. It may be published later, but it is not a community project.
+
+## Milestones
+
+1. **DNS.** Local zones, forwarding, filtering, a three-node cluster with a virtual IP, and an API with an OpenTofu provider: enough to replace Technitium.
+2. **Later.** Web UI, DHCP, IPAM, per-client views, recursion with DNSSEC validation, webhooks, and integrations such as UniFi Network.
+
+Public authoritative DNS is not a goal.
+
+## Where things are
+
+- `GLOSSARY.md`: the words this project uses.
+- `docs/adr/`: the decisions, and why.
+- GitHub Issues: the Spec for the current milestone, and its Tickets.
