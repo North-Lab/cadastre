@@ -1,8 +1,6 @@
 package harness
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -21,16 +19,18 @@ const (
 	providerPackage = "github.com/North-Lab/cadastre/cmd/terraform-provider-cadastre"
 )
 
-// pluginDir is where docs/operating.md tells people to install the provider,
-// relative to their home directory.
-var pluginDir = filepath.Join(".terraform.d", "plugins", "registry.opentofu.org", "north-lab", "cadastre", "0.1.0", runtime.GOOS+"_"+runtime.GOARCH)
+// pluginDir is where OpenTofu looks for a local provider, relative to the home
+// directory. docs/operating.md tells people to install ours there.
+func pluginDir(namespace, name, version string) string {
+	return filepath.Join(".terraform.d", "plugins", "registry.opentofu.org", namespace, name, version, runtime.GOOS+"_"+runtime.GOARCH)
+}
 
-// providerHome is a home directory with only the provider installed in it.
-var providerHome = sync.OnceValues(func() (string, error) {
+// cadastreHome is a home directory with only Cadastre's provider installed in it.
+var cadastreHome = sync.OnceValues(func() (string, error) {
 	home := filepath.Join(filepath.Dir(binaryPath), "home")
-	target := filepath.Join(home, pluginDir, "terraform-provider-cadastre")
+	target := filepath.Join(home, pluginDir("north-lab", "cadastre", "0.1.0"), "terraform-provider-cadastre")
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", target, providerPackage).CombinedOutput(); err != nil {
-		return "", errors.New("building the provider: " + err.Error() + "\n" + string(out))
+		return "", errors.New("building Cadastre's provider: " + err.Error() + "\n" + string(out))
 	}
 	return home, nil
 })
@@ -43,7 +43,7 @@ type Tofu struct {
 	env []string
 }
 
-const requiredProviders = `terraform {
+const cadastreSettings = `terraform {
   required_providers {
     cadastre = {
       source = "north-lab/cadastre"
@@ -52,27 +52,73 @@ const requiredProviders = `terraform {
 }
 `
 
+const hashicorpDNSSettings = `terraform {
+  required_providers {
+    dns = {
+      source  = "hashicorp/dns"
+      version = "` + hashicorpDNSVersion + `"
+    }
+  }
+}
+
+provider "dns" {
+  update {}
+}
+`
+
 // NewTofu prepares a directory whose configuration reaches the node as the
-// emergency admin. Any request to a provider registry fails.
+// emergency admin.
 func NewTofu(t testing.TB, node *Node) *Tofu {
 	t.Helper()
-	home, err := providerHome()
+	home, err := cadastreHome()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newTofu(t, home, cadastreSettings,
+		"CADASTRE_URL="+node.URL(),
+		"CADASTRE_PASSWORD="+AdminPassword,
+		"CADASTRE_CA_CERTIFICATE_FILE="+node.Config.Path("tls.crt"),
+	)
+}
+
+// NewHashicorpDNSTofu prepares a directory for the released hashicorp/dns
+// provider, which sends the node updates signed with the key.
+func NewHashicorpDNSTofu(t testing.TB, node *Node, keyName, secret string) *Tofu {
+	t.Helper()
+	home, err := hashicorpDNSHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newTofu(t, home, hashicorpDNSSettings,
+		"DNS_UPDATE_KEYNAME="+keyName+".",
+		"DNS_UPDATE_KEYALGORITHM=hmac-sha256",
+		"DNS_UPDATE_KEYSECRET="+secret,
+	)
+	w.SendUpdatesTo(node)
+	return w
+}
+
+// SendUpdatesTo changes the server of the hashicorp/dns provider.
+func (w *Tofu) SendUpdatesTo(node *Node) {
+	host, port := node.dnsHostAndPort()
+	w.Setenv("DNS_UPDATE_SERVER", host)
+	w.Setenv("DNS_UPDATE_PORT", port)
+}
+
+// newTofu prepares a directory for the providers in the home directory. Any
+// request to a provider registry fails.
+func newTofu(t testing.TB, home, settings string, env ...string) *Tofu {
+	t.Helper()
 	const nothingListens = "http://127.0.0.1:1"
-	w := &Tofu{Dir: t.TempDir(), t: t, env: []string{
+	w := &Tofu{Dir: t.TempDir(), t: t, env: append([]string{
 		"HOME=" + home,
 		"PATH=" + os.Getenv("PATH"),
 		"TMPDIR=" + os.TempDir(),
 		"HTTPS_PROXY=" + nothingListens,
 		"HTTP_PROXY=" + nothingListens,
 		"TF_IN_AUTOMATION=1",
-		"CADASTRE_URL=" + node.URL(),
-		"CADASTRE_PASSWORD=" + AdminPassword,
-		"CADASTRE_CA_CERTIFICATE_FILE=" + node.Config.Path("tls.crt"),
-	}}
-	w.WriteFile("versions.tf", requiredProviders)
+	}, env...)}
+	w.WriteFile("providers.tf", settings)
 	w.MustRun("init")
 	return w
 }
@@ -100,21 +146,7 @@ func (w *Tofu) Write(config string) {
 
 func (w *Tofu) Run(args ...string) Result {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), tofuDeadline)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "tofu", args...)
-	cmd.Dir, cmd.Env = w.Dir, w.env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		w.t.Fatalf("tofu %s was still running after %s\n%s%s", strings.Join(args, " "), tofuDeadline, stdout.String(), stderr.String())
-	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		w.t.Fatalf("these tests need OpenTofu's tofu command: %v", err)
-	}
-	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+	return run(w.t, tofuDeadline, func(cmd *exec.Cmd) { cmd.Dir, cmd.Env = w.Dir, w.env }, "tofu", args...)
 }
 
 func (w *Tofu) MustRun(args ...string) string {

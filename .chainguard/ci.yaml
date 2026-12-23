@@ -21,10 +21,25 @@ checks:
       policy: deny
     cmd: [go, vet, ./...]
   go-test:
-    description: All Go tests, including those that start the real binary and use it over the network and with OpenTofu.
+    description: All Go tests, including those that start the real binary and use it over the network and with OpenTofu, but not those of dns-tools.
     timeout: 20m
     network: *goproxy
-    cmd: [go, test, ./...]
+    cmd: [go, test, -skip, "^Test(ExternalDNS|HashicorpDNS)", ./...]
+  dns-tools:
+    description: The released external-dns and hashicorp/dns provider, at the versions in internal/harness/released/go.mod, work with the real binary.
+    timeout: 20m
+    # The names of these tests start with the tool's name, which go-test skips.
+    # Building external-dns takes several minutes of CPU time, which would slow
+    # down the other tests.
+    resources: medium
+    network: *goproxy
+    shell: bash
+    # GOPROXY=off shows that the tests need nothing that was not fetched before.
+    script: |
+      set -euo pipefail
+      go mod download
+      go -C internal/harness/released mod download
+      GOPROXY=off go test -run '^Test(ExternalDNS|HashicorpDNS)' ./...
   generated:
     description: The committed OpenAPI document and Go client are what the API's code generates.
     timeout: 10m
