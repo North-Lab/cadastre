@@ -1,0 +1,26 @@
+# Chainguard Checks, written at onboarding. Check names are permanent:
+# Checks refuses a PR that removes one of its own checks.
+# Validate offline with: chainctl checks validate
+version: 1
+environment:
+  packages: [bash, git, go-1.27]
+  vars:
+    TMPDIR: /var/tmp
+    # Use the packaged Go; never download a toolchain go.mod might ask for.
+    GOTOOLCHAIN: local
+    GOPATH: /var/tmp/go
+    GOCACHE: /var/tmp/go-build
+checks:
+  go-vet:
+    description: go vet over every package.
+    timeout: 10m
+    # The module proxy redirects some downloads to storage.googleapis.com.
+    network: &goproxy
+      egress: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
+      policy: deny
+    cmd: [go, vet, ./...]
+  go-test:
+    description: All Go tests.
+    timeout: 20m
+    network: *goproxy
+    cmd: [go, test, ./...]
