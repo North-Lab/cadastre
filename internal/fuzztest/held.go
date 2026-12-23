@@ -3,6 +3,8 @@ package fuzztest
 import (
 	"net/netip"
 	"reflect"
+	"slices"
+	"time"
 	"unsafe"
 )
 
@@ -30,7 +32,8 @@ func (h *holder) allocation(at unsafe.Pointer, size int) (isNew bool) {
 	return true
 }
 
-var addressType = reflect.TypeFor[netip.Addr]()
+// shared are types that point to a zone, which the whole process shares.
+var shared = []reflect.Type{reflect.TypeFor[netip.Addr](), reflect.TypeFor[time.Time]()}
 
 func (h *holder) visit(v reflect.Value) {
 	switch v.Kind() {
@@ -52,8 +55,7 @@ func (h *holder) visit(v reflect.Value) {
 			}
 		}
 	case reflect.Struct:
-		// An address points to its zone, which all addresses share.
-		if v.Type() == addressType {
+		if slices.Contains(shared, v.Type()) {
 			return
 		}
 		for i := range v.NumField() {

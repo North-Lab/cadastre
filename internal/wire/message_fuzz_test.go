@@ -91,7 +91,7 @@ func FuzzMessageOverUDP(f *testing.F) {
 			}
 		case <-silent:
 		case <-errs.Logged:
-		case <-time.After(10 * time.Second):
+		case <-time.After(5 * time.Second):
 			t.Error("there is no answer")
 		}
 		errs.Check(t)
@@ -163,10 +163,10 @@ func isAnswerTo(query, answer []byte) error {
 	if err != nil {
 		return err
 	}
-	if len(questions) == 0 && header.RCode == dnsmessage.RCodeFormatError {
+	_, asked, _ := walk(query)
+	if len(questions) == 0 && (header.RCode == dnsmessage.RCodeFormatError || len(asked) != 1) {
 		return nil
 	}
-	_, asked, _ := walk(query)
 	if !slices.Equal(asked, questions) {
 		return fmt.Errorf("it is about %v, and the query about %v", questions, asked)
 	}

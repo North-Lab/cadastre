@@ -202,11 +202,14 @@ func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 		m.Question = nil
 		return dns.MsgReject
 	}
+	// The library makes room for one question only, and sends nothing if there are more.
+	if len(m.Question) > 1 {
+		m.Question = nil
+	}
 	if m.Opcode != dns.OpcodeQuery && (m.Opcode != dns.OpcodeUpdate || s.updates == nil) {
 		return dns.MsgRejectNotImplemented
 	}
 	if len(m.Question) != 1 {
-		m.Question = nil
 		return dns.MsgReject
 	}
 	return dns.MsgAccept

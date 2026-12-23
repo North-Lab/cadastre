@@ -70,8 +70,9 @@ func (h errorHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 func (h errorHandler) WithGroup(string) slog.Handler { return h }
 
-// hangTime is far longer than any input takes, also on a busy machine.
-const hangTime = 30 * time.Second
+// hangTime is far longer than any input takes, also on a busy machine, and much shorter
+// than a run of a fuzzer, which ends without a failure even if an input still hangs.
+const hangTime = 10 * time.Second
 
 // EndIfHung ends the process if the test does not end. Go's fuzzing has no limit of its
 // own for one input, but keeps the input that a process ended with.
