@@ -30,6 +30,9 @@ const (
 	failover = 3 * time.Second
 	// settled is long enough for an election, and to notice that nothing moves.
 	settled = 3 * time.Second
+	// undisputed is how often a holder says that it is one. Nodes that come equally early
+	// can all take the address, until they hear each other.
+	undisputed = 500 * time.Millisecond
 )
 
 // site is three nodes on one segment, and a client that asks them all the time.
@@ -79,6 +82,42 @@ func (s *site) create(address string, change func(*client.VirtualIPSettings)) cl
 		s.t.Fatalf("creating a virtual IP answered %s: %s", response.Status(), response.Body)
 	}
 	return *response.JSON201
+}
+
+// createHeldBy makes the node the first holder. A preference alone gives it a head start of
+// only a tenth of a second. The others cannot take the address while their machines have it
+// on another interface, and they lose that only once the node holds it.
+func (s *site) createHeldBy(node int, address string, change func(*client.VirtualIPSettings)) client.VirtualIP {
+	s.t.Helper()
+	others := slices.Delete(slices.Clone(s.configs), node, node+1)
+	only := netip.MustParseAddr(address)
+	prefix := netip.PrefixFrom(only, only.BitLen()).String()
+	for _, other := range others {
+		s.lan.RunAt(other, "ip", "address", "add", prefix, "dev", "lo")
+	}
+	created := s.create(address, change)
+	s.waitForStatus(node, created.Id, "holding the address", func(v client.VirtualIPStatus) bool { return v.State == client.Holding })
+	for _, other := range others {
+		s.lan.RunAt(other, "ip", "address", "delete", prefix, "dev", "lo")
+	}
+	for i := range s.configs {
+		s.waitForStatus(i, created.Id, "no longer held back", func(v client.VirtualIPStatus) bool {
+			return !strings.Contains(deref(v.Problem), "is already an address of this machine")
+		})
+	}
+	return created
+}
+
+func (s *site) waitForStatus(node int, id, want string, is func(client.VirtualIPStatus) bool) {
+	s.t.Helper()
+	var last []client.VirtualIPStatus
+	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		last = s.statuses(node)
+		if i := slices.IndexFunc(last, func(v client.VirtualIPStatus) bool { return v.Id == id }); i >= 0 && is(last[i]) {
+			return
+		}
+	}
+	s.t.Fatalf("node %d says %s, want it %s", node, describe(last), want)
 }
 
 // answers asks once from the client, and reports whether the right answer came.
@@ -145,11 +184,17 @@ func (s *site) holders(address string) (holders []int) {
 	return holders
 }
 
-// holder waits until exactly one node has the address.
+// holder waits until exactly one node has the address, and no other disputes it.
 func (s *site) holder(address string) int {
 	s.t.Helper()
+	var last []int
+	var since time.Time
 	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if holders := s.holders(address); len(holders) == 1 {
+		holders := s.holders(address)
+		if !slices.Equal(holders, last) {
+			last, since = holders, time.Now()
+		}
+		if len(holders) == 1 && time.Since(since) >= undisputed {
 			return holders[0]
 		}
 	}
@@ -202,7 +247,7 @@ func (s *site) repairDNS(node int) {
 	s.lan.RunAt(s.configs[node], "nft", "delete table inet broken")
 }
 
-// prefer makes a node the first holder, which is not to take the address back during the test.
+// prefer is for a node that is not to take the address back during the test.
 func prefer(ids ...string) func(*client.VirtualIPSettings) {
 	return func(v *client.VirtualIPSettings) { v.PreferredNodes, v.TakeBackAfter = &ids, new(int64(3600)) }
 }
@@ -226,7 +271,7 @@ func TestVirtualIPsMoveWhenTheirHolderFails(t *testing.T) {
 			t.Parallel()
 			s := newSite(t, 3, nil)
 			for _, address := range []string{virtual4, virtual6} {
-				s.create(address, prefer("node-1"))
+				s.createHeldBy(0, address, prefer("node-1"))
 			}
 			for _, address := range []string{virtual4, virtual6} {
 				if holder := s.holder(address); holder != 0 {
@@ -261,7 +306,7 @@ func TestNodeWhoseDNSRecoversIsReadyAndWaits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newSite(t, 2, nil)
-			s.create(virtual4, func(v *client.VirtualIPSettings) {
+			s.createHeldBy(0, virtual4, func(v *client.VirtualIPSettings) {
 				v.PreferredNodes, v.TakeBackAfter = &[]string{"node-1"}, new(int64(takeBackAfter/time.Second))
 			})
 			s.requireStatus(0, client.Holding, "")
@@ -294,7 +339,7 @@ func TestNodeWhoseStateStoppedHoldsTheAddressOnlyIfNoOtherCan(t *testing.T) {
 			c.UseOlderVersion(t)
 		}
 	})
-	s.create(virtual4, prefer("node-2"))
+	s.createHeldBy(1, virtual4, prefer("node-2"))
 	s.requireStatus(1, client.Holding, "")
 	requireStatus(t, "a change that the older node cannot read", http.StatusCreated, "")(
 		s.nodes[0].AdminClient().CreateAuditRetentionWithResponse(t.Context(), client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
@@ -373,8 +418,8 @@ func TestHolderIgnoresPacketsThatAreNotFromAnotherNode(t *testing.T) {
 func TestFrozenHolderGivesWayWhenItRunsAgain(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, 2, nil)
-	s.create(virtual4, prefer("node-1"))
-	s.requireStays(virtual4, s.holder(virtual4), "at first")
+	s.createHeldBy(0, virtual4, prefer("node-1"))
+	s.requireStays(virtual4, 0, "at first")
 	s.nodes[0].Freeze()
 	s.requireAnswers(virtual4, "frozen", 2*failover)
 	for end := time.Now().Add(settled); time.Now().Before(end) && s.has(0, virtual4); {
@@ -496,7 +541,7 @@ func TestMetricsShowWhichNodeHoldsAVirtualIPAndWhichCould(t *testing.T) {
 		}
 	})
 	setQueryLog(t, s.nodes[0], true)
-	created := s.create(virtual4, prefer("node-1"))
+	created := s.createHeldBy(0, virtual4, prefer("node-1"))
 	for node, want := range []map[string]float64{{held4: 1, able4: 1}, {held4: 0, able4: 1}, {held4: 0, able4: 0}} {
 		requireMetrics(t, s.nodes[node], want)
 	}
