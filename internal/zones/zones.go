@@ -59,6 +59,7 @@ type Reader interface {
 	RecordSets(zoneID string) ([]RecordSet, error)
 	RecordSet(zoneID, id string) (RecordSet, error)
 	Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name)
+	HasNamesIn(domain wire.Name) bool
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.

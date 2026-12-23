@@ -187,3 +187,27 @@ func TestLocalCNAMEIsFollowedUpstream(t *testing.T) {
 		}
 	}
 }
+
+// A resolver may take a name error to mean that nothing exists below the name (RFC 8020).
+func TestPublicNameErrorDoesNotDenyLocalNamesBelowIt(t *testing.T) {
+	t.Parallel()
+	node, _ := startForwarding(t, answerPublicly)
+	overlay := createZone(t, node, overlayZone("over.example"))
+	createRecordSet(t, node, overlay.Id, recordSet("nas.gone.over.example", "A", 60, "192.0.2.1"))
+	createRecordSet(t, node, overlay.Id, recordSet("alias.over.example", "CNAME", 60, "gone.over.example."))
+	createZone(t, node, overlayZone("gone.apex.example"))
+	createZone(t, node, client.ZoneSettings{Name: "tv.gone.above.example"})
+	for name, want := range map[string]dnsmessage.RCode{
+		"gone.over.example.":      dnsmessage.RCodeSuccess,
+		"alias.over.example.":     dnsmessage.RCodeSuccess,
+		"gone.apex.example.":      dnsmessage.RCodeSuccess,
+		"gone.above.example.":     dnsmessage.RCodeSuccess,
+		"gone.nothing.example.":   dnsmessage.RCodeNameError,
+		"gone.x.over.example.":    dnsmessage.RCodeNameError,
+		"gone.gone.over.example.": dnsmessage.RCodeNameError,
+	} {
+		if got := askNode(t, node, clientQuery{name: name}); got.RCode != want || !slices.Equal(show(got.Authorities), []string{publicSOA}) {
+			t.Errorf("%s answers %s, authority %q, want %s", name, got.RCode, show(got.Authorities), want)
+		}
+	}
+}

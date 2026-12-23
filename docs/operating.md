@@ -165,7 +165,7 @@ An overlay holds a name that has a record set of any type:
 - **The zone's own name** is asked upstream until you give it a record set, so the public website and mail servers of `example.com` keep working. The first record set there, even an `NS` one, hides all its public types. Copy those you need, such as `MX` and `TXT`. The SOA record is always the zone's own.
 - **A more specific zone wins.** With an authoritative zone `lab.example.com` as well, nothing below that name is asked upstream.
 
-A public "does not exist" comes with the public zone's SOA, and one from your zone with your SOA, which tells you who answered. CNAMEs inside an upstream's answer lead to public records, even when your zone holds the target.
+A public "does not exist" comes with the public zone's SOA, and one from your zone with your SOA, which tells you who answered. When a public name does not exist but your zones have names below it, the answer is "no data", because "does not exist" would deny those too. CNAMEs inside an upstream's answer lead to public records, even when your zone holds the target.
 
 **DNSSEC.** Local zones are not signed. If the public domain is, a client that validates DNSSEC itself rejects your overrides of it as forged, whichever server gives them. Most devices leave validation to their DNS server and are not affected. Some do it themselves, such as a Linux machine with `DNSSEC=yes` in systemd-resolved, or a resolver of its own that forwards to Cadastre. For those, turn validation off for the domain, or hold the names in a domain that is not signed. A record set at the zone's own name also hides the public `DNSKEY`, and then such clients reject every name in the domain.
 

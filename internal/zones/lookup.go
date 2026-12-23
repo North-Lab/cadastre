@@ -74,15 +74,20 @@ func (s *Store) Lookup(q wire.Query) (response wire.Response, elsewhere wire.Nam
 		if z == nil {
 			return response, q.Name
 		}
+		parent := s.parentSide(q, z)
 		found := z.locate(q)
-		if z.Overlay && !z.holds(found, q.Type) {
+		unanswered := z.Overlay && !z.holds(found, q.Type)
+		if parent != nil {
+			unanswered = parent.Overlay
+		}
+		if unanswered {
 			return response, q.Name
 		}
 		if len(asked) == 0 {
 			response.Authoritative = true
 		}
 		asked[q.Name.Key()] = true
-		if parent := s.parentSide(q, z); parent != nil {
+		if parent != nil {
 			response.Authority = parent.negativeSOA()
 			break
 		}
@@ -93,13 +98,32 @@ func (s *Store) Lookup(q wire.Query) (response wire.Response, elsewhere wire.Nam
 
 // parentSide returns the zone above z when it has to answer instead of z. That
 // is so for DS at the top of z (RFC 4035, section 3.1.4.1), which no zone holds
-// because local zones are unsigned.
+// because local zones are unsigned. Above an overlay, the public answer can
+// prove to a client that z may be unsigned.
 func (s *Store) parentSide(q wire.Query, z *zone) *zone {
 	above, ok := z.parsed.key.Parent()
 	if q.Type != wire.TypeDS || q.Name.Key() != z.parsed.key || !ok {
 		return nil
 	}
 	return s.closest(above)
+}
+
+// HasNamesIn reports whether a zone has the domain's own name or one below it.
+func (s *Store) HasNamesIn(domain wire.Name) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	domain = domain.Key()
+	for name := range s.byName {
+		if _, in := name.LabelsBelow(domain); in {
+			return true
+		}
+	}
+	z := s.closest(domain)
+	if z == nil {
+		return false
+	}
+	labels, _ := domain.LabelsBelow(z.parsed.key)
+	return z.apex.find(labels) != nil
 }
 
 // closest returns the most specific zone that holds the name, or nil.

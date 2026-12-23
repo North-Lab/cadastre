@@ -46,6 +46,11 @@ func resolve(q wire.Query, local zones.Reader, elsewhere Answerer, forwards bool
 	if forwards {
 		q.Name = rest
 		response = elsewhere.Answer(q)
+		// A name error would also deny the local names below this one (RFC 8020).
+		// With CNAMEs in the answer, it is about the name that they lead to.
+		if response.Code == wire.NameError && len(response.Answer) == 0 && local.HasNamesIn(rest) {
+			response.Code, response.AuthenticatedData = wire.Success, false
+		}
 	}
 	switch {
 	case len(aliases.Answer) == 0:

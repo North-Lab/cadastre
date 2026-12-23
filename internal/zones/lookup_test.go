@@ -178,8 +178,11 @@ func TestOverlayAnswersOnlyForNamesWithRecordSets(t *testing.T) {
 		{"loop.example.", wire.TypeA, false},
 
 		{"child.example.", wire.TypeA, false},
-		{"child.example.", wire.TypeDS, false},
+		{"child.example.", wire.TypeDS, true},
+		{"x.child.example.", wire.TypeDS, false},
 		{"x.child.example.", wire.TypeA, false},
+		{"below.child.example.", wire.TypeA, true},
+		{"below.child.example.", wire.TypeDS, false},
 		{"x.below.child.example.", wire.TypeA, true},
 	} {
 		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
