@@ -7,7 +7,11 @@ import (
 	"slices"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/deleg"
 )
+
+// A name has at most 127 labels, and each needs no more than one pointer.
+const maxPointers = 127
 
 var errMalformed = errors.New("malformed message")
 
@@ -81,8 +85,7 @@ func (r *rawReader) checkedName(dotsAllowed bool) {
 	if r.err != nil {
 		return
 	}
-	position, segment, length := r.offset, r.offset, 1
-	jumped := false
+	position, segment, length, pointers := r.offset, r.offset, 1, 0
 	for {
 		if position >= len(r.message) {
 			r.fail(errMalformed)
@@ -91,7 +94,7 @@ func (r *rawReader) checkedName(dotsAllowed bool) {
 		c := int(r.message[position])
 		switch {
 		case c == 0:
-			if !jumped {
+			if pointers == 0 {
 				r.offset = position + 1
 			}
 			return
@@ -108,14 +111,13 @@ func (r *rawReader) checkedName(dotsAllowed bool) {
 			}
 			position = end
 		case c >= 0xC0 && position+1 < len(r.message):
-			if !jumped {
+			if pointers == 0 {
 				r.offset = position + 2
 			}
-			jumped = true
 			target := (c&0x3F)<<8 | int(r.message[position+1])
-			// Each pointer goes further back than the last, so this ends. A
-			// pointer to a pointer counts as a byte, so that it ends soon.
-			if length++; target >= segment || length > maxNameLength {
+			// Each pointer goes further back than the last, so this ends. The
+			// limit on their number makes it end soon.
+			if pointers++; target >= segment || pointers > maxPointers {
 				r.fail(errMalformed)
 				return
 			}
@@ -202,15 +204,26 @@ func (r *rawReader) namesInData(recordType uint16) {
 			r.name()
 		}
 	case dns.TypeOPT:
-		for r.err == nil && r.offset < len(r.message) {
-			option, size := r.number(2), r.number(2)
-			start := r.offset
-			r.skip(size)
-			if option == reportChannelOption && r.err == nil {
-				agent := rawReader{message: slices.Clone(r.message[start:r.offset])}
-				agent.name()
-				r.err = agent.err
-			}
+		r.namesInOptions(reportChannelOption)
+	case dns.TypeDELEG, dns.TypeDELEGPARAM:
+		r.namesInOptions(deleg.KeyServerName, deleg.KeyIncludeDelegParam)
+	}
+}
+
+// namesInOptions checks a list of options, of which those with the given codes
+// hold names. Such a name cannot point out of its option.
+func (r *rawReader) namesInOptions(codes ...uint16) {
+	for r.err == nil && r.offset < len(r.message) {
+		code, size := r.number(2), r.number(2)
+		start := r.offset
+		r.skip(size)
+		if r.err != nil || !slices.Contains(codes, uint16(code)) {
+			continue
 		}
+		option := rawReader{message: r.message[start:r.offset]}
+		for option.err == nil && option.offset < len(option.message) {
+			option.name()
+		}
+		r.err = option.err
 	}
 }

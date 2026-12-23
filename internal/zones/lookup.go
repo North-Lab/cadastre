@@ -12,16 +12,16 @@ const wildcard = "*"
 
 func isWildcard(name wire.Name) bool { return strings.HasPrefix(string(name), wildcard+".") }
 
-// node is one name in a zone. It exists while it or a name below it has a
-// record set, so a node without any is an empty non-terminal.
-type node struct {
+// heldName is one name in a zone. It exists while it or a name below it has a
+// record set, so one without any is an empty non-terminal.
+type heldName struct {
 	sets     map[wire.Type]*recordSet
-	children map[string]*node
+	children map[string]*heldName
 }
 
-// find returns the node for labels, which are in the order they are written,
+// find returns the name for labels, which are in the order they are written,
 // or nil.
-func (n *node) find(labels []string) *node {
+func (n *heldName) find(labels []string) *heldName {
 	for _, label := range slices.Backward(labels) {
 		if n = n.children[label]; n == nil {
 			return nil
@@ -30,13 +30,13 @@ func (n *node) find(labels []string) *node {
 	return n
 }
 
-func (n *node) add(labels []string, set *recordSet) {
+func (n *heldName) add(labels []string, set *recordSet) {
 	for _, label := range slices.Backward(labels) {
 		child := n.children[label]
 		if child == nil {
-			child = &node{}
+			child = &heldName{}
 			if n.children == nil {
-				n.children = map[string]*node{}
+				n.children = map[string]*heldName{}
 			}
 			n.children[label] = child
 		}
@@ -48,7 +48,7 @@ func (n *node) add(labels []string, set *recordSet) {
 	n.sets[set.parsed.recordType] = set
 }
 
-func (n *node) remove(labels []string, recordType wire.Type) {
+func (n *heldName) remove(labels []string, recordType wire.Type) {
 	if len(labels) == 0 {
 		delete(n.sets, recordType)
 		return
@@ -74,6 +74,10 @@ func (s *Store) Lookup(q wire.Query) (wire.Response, bool) {
 	asked := map[wire.Name]bool{}
 	for z != nil && !asked[q.Name.Key()] {
 		asked[q.Name.Key()] = true
+		if parent := s.parentSide(q, z); parent != nil {
+			response.Authority = parent.negativeSOA()
+			break
+		}
 		target := z.answer(q, &response)
 		if target == "" {
 			break
@@ -82,6 +86,17 @@ func (s *Store) Lookup(q wire.Query) (wire.Response, bool) {
 		z = s.closest(target)
 	}
 	return response, true
+}
+
+// parentSide returns the zone above z when it has to answer instead of z. That
+// is so for DS at the top of z (RFC 4035, section 3.1.4.1), which no zone holds
+// because local zones are unsigned.
+func (s *Store) parentSide(q wire.Query, z *zone) *zone {
+	above, ok := z.parsed.key.Parent()
+	if q.Type != wire.TypeDS || q.Name.Key() != z.parsed.key || !ok {
+		return nil
+	}
+	return s.closest(above)
 }
 
 // closest returns the most specific zone that holds the name, or nil.
@@ -131,7 +146,7 @@ func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) 
 	return target
 }
 
-func (z *zone) matching(place *node, q wire.Query) []wire.Record {
+func (z *zone) matching(place *heldName, q wire.Query) []wire.Record {
 	var records []wire.Record
 	if place == z.apex && (q.Type == wire.TypeSOA || q.Type == wire.TypeANY) {
 		records = append(records, z.soa(q.Name, z.SOA.TTL))

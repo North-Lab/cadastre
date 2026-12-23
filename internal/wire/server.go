@@ -19,14 +19,15 @@ import (
 const (
 	// The largest UDP query we take, which we also tell clients. It avoids
 	// fragments on any network (RFC 9715).
-	udpQuerySize      = 1232
+	udpQuerySize = 1232
+	// What fits in one IPv4 packet with its headers.
+	maxUDPPayload     = 65507
 	maxTCPConnections = 512
 	tcpReadTimeout    = 5 * time.Second
 	tcpIdleTimeout    = 10 * time.Second
 	portAttempts      = 20
 )
 
-// Code is a response code.
 type Code uint16
 
 const (
@@ -169,7 +170,7 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	}
 	limit := dns.MaxMsgSize
 	if _, ok := w.Conn().(*net.UDPConn); ok {
-		limit = max(dns.MinMsgSize, int(m.UDPSize))
+		limit = min(max(dns.MinMsgSize, int(m.UDPSize)), maxUDPPayload)
 	}
 	if m.UDPSize > 0 {
 		m.UDPSize = udpQuerySize

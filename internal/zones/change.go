@@ -123,7 +123,7 @@ func (s *Store) createZone(wanted Zone) (Zone, error) {
 		return Zone{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
 	}
 	wanted.Serial = 1
-	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &node{}}
+	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &heldName{}}
 	s.byID[z.ID] = z
 	s.byName[parsed.key] = z
 	return z.Zone, nil
@@ -197,7 +197,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 }
 
 // checkCNAME keeps a CNAME the only record set of its name (RFC 2181, section 10.1).
-func checkCNAME(place *node, atApex bool, wanted wire.Type) error {
+func checkCNAME(place *heldName, atApex bool, wanted wire.Type) error {
 	switch {
 	case wanted == wire.TypeCNAME && atApex:
 		return &Problem{Conflict, "type", "a zone's own name cannot have a CNAME, because it has an SOA"}

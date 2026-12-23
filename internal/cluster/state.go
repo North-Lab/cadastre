@@ -11,7 +11,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
-// replicatedState applies the entries of the Raft log in order.
 type replicatedState struct{ zones *zones.Store }
 
 // logEntry is one change to the replicated state. Exactly one field is set.

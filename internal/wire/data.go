@@ -33,9 +33,6 @@ var storedTypes = map[string]Type{
 
 // ParseType reads the name of a type that a record set can have.
 func ParseType(text string) (Type, error) {
-	if text == "SOA" {
-		return 0, errors.New("the SOA record comes from the zone's own settings")
-	}
 	t, ok := storedTypes[text]
 	if !ok {
 		return 0, fmt.Errorf("%q is not a supported record type", text)
@@ -43,7 +40,6 @@ func ParseType(text string) (Type, error) {
 	return t, nil
 }
 
-// Data is the value of one record.
 type Data struct {
 	rr     dns.RR
 	target Name
@@ -51,7 +47,6 @@ type Data struct {
 	canonical string
 }
 
-// Record is one record to put in a message.
 type Record struct {
 	Name Name
 	TTL  uint32
@@ -137,7 +132,11 @@ func checkOneValue(text string) error {
 		case c < ' ' || c == 0x7f:
 			return errors.New(`it has a control character; write it as \DDD in quotes`)
 		case c == '\\':
-			i++
+			_, width, err := parseEscape(text[i+1:])
+			if err != nil {
+				return err
+			}
+			i += width
 		case c == '"':
 			quoted = !quoted
 		case c == ';' && !quoted:

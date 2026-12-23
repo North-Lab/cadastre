@@ -88,6 +88,8 @@ func TestLookup(t *testing.T) {
 		{"x.deep.wild.example.", wire.TypeA, wire.NameError, none, "example."},
 
 		{"nothing.child.example.", wire.TypeTXT, wire.NameError, none, "child.example."},
+		{"child.example.", wire.TypeDS, wire.Success, none, "example."},
+		{"example.", wire.TypeDS, wire.Success, none, "example."},
 	} {
 		got, local := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
 		if !local || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {

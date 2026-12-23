@@ -61,7 +61,7 @@ type zone struct {
 	Zone
 	parsed parsedZone
 	sets   map[string]*recordSet
-	apex   *node
+	apex   *heldName
 }
 
 type recordSet struct {
@@ -143,7 +143,6 @@ func (z *zone) set(id string) (*recordSet, error) {
 	return set, nil
 }
 
-// Snapshot is a copy of every zone at one moment.
 type Snapshot []ZoneSnapshot
 
 type ZoneSnapshot struct {

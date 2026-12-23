@@ -31,6 +31,8 @@ func TestParseDataRefusesMistakes(t *testing.T) {
 		{TypeTXT, "two words", "double quotes"},
 		{TypeTXT, `"open`, "double quotes"},
 		{TypeTXT, "a;b", "comment"},
+		{TypeTXT, `"\256"`, "above 255"},
+		{TypeTXT, `"\12"`, "incomplete"},
 	} {
 		if _, err := ParseData(test.recordType, test.text); err == nil || !strings.Contains(err.Error(), test.reason) {
 			t.Errorf("ParseData(%d, %q): %v, want an error about %q", test.recordType, test.text, err, test.reason)
