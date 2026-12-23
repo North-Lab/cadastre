@@ -30,6 +30,9 @@ func (n *heldName) find(labels []string) *heldName {
 	return n
 }
 
+// hasSets reports whether the name, which can be nil, has a record set itself.
+func (n *heldName) hasSets() bool { return n != nil && len(n.sets) > 0 }
+
 // types lists the types of the name's record sets.
 func (n *heldName) types() string {
 	var names []string
@@ -179,7 +182,7 @@ func (z *zone) holds(found location, asked wire.Type) bool {
 	if found.name == nil {
 		return found != location{}
 	}
-	return len(found.name.sets) > 0 || found.name == z.apex && asked == wire.TypeSOA
+	return found.name.hasSets() || found.name == z.apex && asked == wire.TypeSOA
 }
 
 // answer adds what the zone says about the question to the response. When that
@@ -241,7 +244,7 @@ func (z *zone) answerDS(q wire.Query, response *wire.Response) bool {
 	}
 	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
 	place := z.apex.find(labels)
-	held := place != nil && len(place.sets) > 0
+	held := place.hasSets()
 	switch {
 	case held && place.sets[wire.TypeDS] != nil:
 		response.Answer = append(response.Answer, place.sets[wire.TypeDS].records(q.Name)...)

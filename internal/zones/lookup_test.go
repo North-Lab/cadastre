@@ -27,9 +27,30 @@ func rfc4592(t *testing.T) *zones.Store {
 	return store
 }
 
+const none = ""
+
+type lookupTest struct {
+	name       wire.Name
+	recordType wire.Type
+	code       wire.Code
+	answer     string
+	authority  string
+	elsewhere  wire.Name
+}
+
+func checkLookups(t *testing.T, store *zones.Store, tests []lookupTest) {
+	t.Helper()
+	for _, test := range tests {
+		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
+		if elsewhere != test.elsewhere || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {
+			t.Errorf("%s type %d: elsewhere %q, code %d, answer %q, authority %q; want %+v",
+				test.name, test.recordType, elsewhere, got.Code, owners(got.Answer), owners(got.Authority), test)
+		}
+	}
+}
+
 func TestLookup(t *testing.T) {
 	t.Parallel()
-	const none = ""
 	store := rfc4592(t)
 	apply(t, store,
 		zone("child", "child.example"),
@@ -46,14 +67,7 @@ func TestLookup(t *testing.T) {
 		set("z", "19", "deep.wild.example", "TXT", `"x"`),
 		set("z", "20", "*.wild.example", "CNAME", "a.wild.example."),
 	)
-	for _, test := range []struct {
-		name       wire.Name
-		recordType wire.Type
-		code       wire.Code
-		answer     string
-		authority  string
-		elsewhere  wire.Name
-	}{
+	checkLookups(t, store, []lookupTest{
 		{"host1.example.", wire.TypeA, wire.Success, "host1.example.", none, none},
 		{"HOST1.Example.", wire.TypeA, wire.Success, "HOST1.Example.", none, none},
 		{"host3.example.", wire.TypeMX, wire.Success, "host3.example.", none, none},
@@ -91,13 +105,7 @@ func TestLookup(t *testing.T) {
 		{"nothing.child.example.", wire.TypeTXT, wire.NameError, none, "child.example.", none},
 		{"child.example.", wire.TypeDS, wire.Success, none, "example.", none},
 		{"example.", wire.TypeDS, wire.Success, none, "example.", none},
-	} {
-		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
-		if elsewhere != test.elsewhere || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {
-			t.Errorf("%s type %d: elsewhere %q, code %d, answer %q, authority %q; want %+v",
-				test.name, test.recordType, elsewhere, got.Code, owners(got.Answer), owners(got.Authority), test)
-		}
-	}
+	})
 }
 
 func owners(records []wire.Record) string {
@@ -152,55 +160,45 @@ func TestOverlayAnswersOnlyForNamesWithRecordSets(t *testing.T) {
 		overlay("full", "full.test"),
 		set("full", "f1", "full.test", "MX", "10 mail.full.test."),
 	)
-	for _, test := range []struct {
-		name       wire.Name
-		recordType wire.Type
-		elsewhere  bool
-	}{
-		{"www.example.", wire.TypeA, false},
-		{"www.example.", wire.TypeAAAA, false},
-		{"below.www.example.", wire.TypeA, true},
-		{"other.example.", wire.TypeA, true},
+	checkLookups(t, store, []lookupTest{
+		{"www.example.", wire.TypeA, wire.Success, "www.example.", none, none},
+		{"www.example.", wire.TypeAAAA, wire.Success, none, "example.", none},
+		{"below.www.example.", wire.TypeA, wire.Success, none, none, "below.www.example."},
+		{"other.example.", wire.TypeA, wire.Success, none, none, "other.example."},
 
-		{"example.", wire.TypeSOA, false},
-		{"example.", wire.TypeA, true},
-		{"example.", wire.TypeNS, true},
-		{"example.", wire.TypeDS, true},
-		{"example.", wire.TypeANY, true},
-		{"full.test.", wire.TypeA, false},
-		{"full.test.", wire.TypeSOA, false},
+		{"example.", wire.TypeSOA, wire.Success, "example.", none, none},
+		{"example.", wire.TypeA, wire.Success, none, none, "example."},
+		{"example.", wire.TypeNS, wire.Success, none, none, "example."},
+		{"example.", wire.TypeDS, wire.Success, none, none, "example."},
+		{"example.", wire.TypeANY, wire.Success, none, none, "example."},
+		{"full.test.", wire.TypeA, wire.Success, none, "full.test.", none},
+		{"full.test.", wire.TypeSOA, wire.Success, "full.test.", none, none},
 
-		{"empty.example.", wire.TypeA, true},
-		{"a.empty.example.", wire.TypeA, false},
-		{"wild.example.", wire.TypeA, true},
-		{"x.wild.example.", wire.TypeAAAA, false},
-		{"x.y.wild.example.", wire.TypeA, false},
-		{"b.wild.example.", wire.TypeA, true},
-		{"c.b.wild.example.", wire.TypeA, true},
+		{"empty.example.", wire.TypeA, wire.Success, none, none, "empty.example."},
+		{"a.empty.example.", wire.TypeA, wire.Success, "a.empty.example.", none, none},
+		{"wild.example.", wire.TypeA, wire.Success, none, none, "wild.example."},
+		{"x.wild.example.", wire.TypeAAAA, wire.Success, none, "example.", none},
+		{"x.y.wild.example.", wire.TypeA, wire.Success, "x.y.wild.example.", none, none},
+		{"b.wild.example.", wire.TypeA, wire.Success, none, none, "b.wild.example."},
+		{"c.b.wild.example.", wire.TypeA, wire.Success, none, none, "c.b.wild.example."},
 
-		{"x.cut.example.", wire.TypeA, false},
-		{"cut.example.", wire.TypeDS, false},
-		{"loop.example.", wire.TypeA, false},
-		{"moved.example.", wire.TypeA, false},
-		{"signed.example.", wire.TypeDS, false},
-		{"shadowed.example.", wire.TypeDS, false},
+		{"x.cut.example.", wire.TypeA, wire.Success, none, "cut.example.", none},
+		{"cut.example.", wire.TypeDS, wire.Success, none, "example.", none},
+		{"alias.example.", wire.TypeA, wire.Success, "alias.example.", none, "Other.example."},
+		{"loop.example.", wire.TypeA, wire.Success, "loop.example.", none, none},
+		{"moved.example.", wire.TypeA, wire.Success, none, "example.", none},
+		{"x.moved.example.", wire.TypeA, wire.Success, "moved.example. x.moved.example.", none, "x.www.example."},
+		{"signed.example.", wire.TypeDS, wire.Success, "signed.example.", none, none},
+		{"shadowed.example.", wire.TypeDS, wire.Success, none, "example.", none},
 
-		{"child.example.", wire.TypeA, false},
-		{"child.example.", wire.TypeDS, true},
-		{"x.child.example.", wire.TypeDS, false},
-		{"x.child.example.", wire.TypeA, false},
-		{"below.child.example.", wire.TypeA, true},
-		{"below.child.example.", wire.TypeDS, false},
-		{"x.below.child.example.", wire.TypeA, true},
-	} {
-		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
-		if (elsewhere == test.name) != test.elsewhere || elsewhere != "" && !test.elsewhere || test.elsewhere && len(got.Answer)+len(got.Authority) > 0 {
-			t.Errorf("%s type %d: elsewhere %q, %+v; want elsewhere %v", test.name, test.recordType, elsewhere, got, test.elsewhere)
-		}
-	}
-	if got, elsewhere := store.Lookup(wire.Query{Name: "alias.example.", Type: wire.TypeA}); elsewhere != "Other.example." || owners(got.Answer) != "alias.example." {
-		t.Errorf("a CNAME to a name that the zone does not hold: elsewhere %q, %+v", elsewhere, got)
-	}
+		{"child.example.", wire.TypeA, wire.Success, none, "child.example.", none},
+		{"child.example.", wire.TypeDS, wire.Success, none, none, "child.example."},
+		{"x.child.example.", wire.TypeDS, wire.NameError, none, "child.example.", none},
+		{"x.child.example.", wire.TypeA, wire.NameError, none, "child.example.", none},
+		{"below.child.example.", wire.TypeA, wire.Success, none, none, "below.child.example."},
+		{"below.child.example.", wire.TypeDS, wire.Success, none, "child.example.", none},
+		{"x.below.child.example.", wire.TypeA, wire.Success, none, none, "x.below.child.example."},
+	})
 }
 
 func TestDeletingTheLastRecordSetBelowANameRemovesTheName(t *testing.T) {

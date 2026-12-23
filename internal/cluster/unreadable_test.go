@@ -26,6 +26,18 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+
+		"not only JSON":                   zone + `{}`,
+		"unknown field beside a kind":     `{"future":true,` + zone[1:],
+		"unknown field in a zone change":  `{"zones":{"future":true,"operation":"create-zone","zone":{"id":"f","name":"f.example","soa":{"primary_server":"f.example","mailbox":"nobody.invalid"}}}}`,
+		"unknown field in a zone":         `{"zones":{"operation":"create-zone","zone":{"future":true,"id":"f","name":"f.example","soa":{"primary_server":"f.example","mailbox":"nobody.invalid"}}}}`,
+		"unknown field in an SOA":         `{"zones":{"operation":"create-zone","zone":{"id":"f","name":"f.example","soa":{"future":true,"primary_server":"f.example","mailbox":"nobody.invalid"}}}}`,
+		"unknown field in a record set":   `{"zones":{"operation":"create-record-set","record_set":{"future":true,"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}`,
+		"unknown field in a setting":      `{"settings":{"future":true,"operation":"reset-client-access"}}`,
+		"unknown field in an upstream":    `{"settings":{"operation":"create-upstream","upstream":{"future":true,"id":"u","name":"u","address":"192.0.2.1"}}}`,
+		"unknown field in client access":  `{"settings":{"operation":"replace-client-access","client_access":{"future":true,"allowed_ranges":["192.0.2.0/24"]}}}`,
+		"unknown field in a token change": `{"api_tokens":{"future":true,"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
+		"unknown field in a token":        `{"api_tokens":{"operation":"create-token","token":{"future":true,"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -55,6 +67,40 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 				t.Errorf("after a complete snapshot, a change gave %v", applied.err)
 			}
 		})
+	}
+}
+
+func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
+	t.Parallel()
+	const known = `{"zones":[{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}},` +
+		`"record_sets":[{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"]}]}],` +
+		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1"}],"client_access":{"allowed_ranges":["192.0.2.0/24"]}},` +
+		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}`
+	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
+		t.Fatal(err)
+	}
+	for what, object := range map[string]string{
+		"the snapshot":  `{"zones":`,
+		"a held zone":   `{"zone":`,
+		"a zone":        `{"id":"z"`,
+		"an SOA":        `{"primary_server":`,
+		"a record set":  `{"id":"r"`,
+		"the settings":  `{"upstreams":`,
+		"an upstream":   `{"id":"u"`,
+		"client access": `{"allowed_ranges":`,
+		"an API token":  `{"id":"t"`,
+	} {
+		if strings.Count(known, object) != 1 {
+			t.Fatalf("%s is not in the snapshot once", what)
+		}
+		state := newState()
+		unknown := strings.Replace(known, object, `{"future":true,`+object[1:], 1)
+		if err := state.Restore(io.NopCloser(strings.NewReader(unknown))); err == nil || !strings.Contains(err.Error(), "future") {
+			t.Errorf("an unknown field in %s gave %v", what, err)
+		}
+		if got := state.zones.Zones(); len(got) != 0 {
+			t.Errorf("with an unknown field in %s, the zones were replaced: %+v", what, got)
+		}
 	}
 }
 

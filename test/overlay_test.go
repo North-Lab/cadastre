@@ -14,11 +14,18 @@ import (
 
 const publicSOA = "example. 60 SOA ns.example. joe.example. 1 0 0 0 60"
 
-// answerPublicly has an address for every name but those that start with gone or empty.
+// answerPublicly has an address for every name but those that start with one of these words.
 func answerPublicly(q harness.UpstreamQuery) *dnsmessage.Message {
 	switch name := q.Name(); {
 	case strings.HasPrefix(name, "gone."):
-		return q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 60, 60))
+		m := q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 60, 60))
+		m.AuthenticData = true
+		return m
+	case strings.HasPrefix(name, "dangling."):
+		m := q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 60, 60))
+		m.Answers = []dnsmessage.Resource{cname(name, 60, "gone.elsewhere.example.")}
+		m.AuthenticData = true
+		return m
 	case strings.HasPrefix(name, "empty."):
 		return q.Negative(dnsmessage.RCodeSuccess, soaRecord("example.", 60, 60))
 	case strings.HasPrefix(name, "broken."):
@@ -202,6 +209,7 @@ func TestPublicNameErrorDoesNotDenyLocalNamesBelowIt(t *testing.T) {
 	overlay := createZone(t, node, overlayZone("over.example"))
 	createRecordSet(t, node, overlay.Id, recordSet("nas.gone.over.example", "A", 60, "192.0.2.1"))
 	createRecordSet(t, node, overlay.Id, recordSet("alias.over.example", "CNAME", 60, "gone.over.example."))
+	createRecordSet(t, node, overlay.Id, recordSet("nas.dangling.over.example", "A", 60, "192.0.2.1"))
 	createZone(t, node, overlayZone("gone.apex.example"))
 	createZone(t, node, client.ZoneSettings{Name: "tv.gone.above.example"})
 	for name, want := range map[string]dnsmessage.RCode{
@@ -212,9 +220,15 @@ func TestPublicNameErrorDoesNotDenyLocalNamesBelowIt(t *testing.T) {
 		"gone.nothing.example.":   dnsmessage.RCodeNameError,
 		"gone.x.over.example.":    dnsmessage.RCodeNameError,
 		"gone.gone.over.example.": dnsmessage.RCodeNameError,
+		// The error is about the name that the public CNAME leads to.
+		"dangling.over.example.": dnsmessage.RCodeNameError,
 	} {
-		if got := askNode(t, node, clientQuery{name: name}); got.RCode != want || !slices.Equal(show(got.Authorities), []string{publicSOA}) {
+		got := askNode(t, node, clientQuery{name: name, ad: true})
+		if got.RCode != want || !slices.Equal(show(got.Authorities), []string{publicSOA}) {
 			t.Errorf("%s answers %s, authority %q, want %s", name, got.RCode, show(got.Authorities), want)
+		}
+		if unchanged := want == dnsmessage.RCodeNameError; got.AuthenticData != unchanged {
+			t.Errorf("%s: the AD flag is %v, want %v", name, got.AuthenticData, unchanged)
 		}
 	}
 }
