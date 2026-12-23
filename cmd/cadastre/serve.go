@@ -35,6 +35,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/update"
+	"github.com/North-Lab/cadastre/internal/version"
 	"github.com/North-Lab/cadastre/internal/vrrp"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -47,12 +48,17 @@ const (
 	flushTimeout = time.Second
 	// snapshotTimeout is how long a stopping node waits for a snapshot to be written.
 	snapshotTimeout = 5 * time.Second
+
+	// These exit codes tell a service manager not to start the node again by itself.
+	notInACluster      = 3
+	removedFromCluster = 4
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("cadastre serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	bootstrapFile := flags.String("bootstrap", defaultBootstrapFile, "the bootstrap `file`")
+	noNewCluster := flags.Bool("no-new-cluster", false, "end with exit code 3 instead of making a new cluster when data_dir is empty")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -68,14 +74,22 @@ func serveCommand(args []string, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(lines, nil))
 	// Libraries that log by themselves use this one.
 	slog.SetDefault(log)
-	if err := serve(ctx, *bootstrapFile, stderr, lines, log); err != nil {
-		log.Error("the node cannot run", "error", err)
-		return 1
+	err := serve(ctx, *bootstrapFile, *noNewCluster, stderr, lines, log)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, cluster.ErrNoCluster):
+		log.Warn("the node does not run yet, because it is in no cluster; use cadastre join or cadastre restore, then start it again")
+		return notInACluster
 	}
-	return 0
+	log.Error("the node cannot run", "error", err)
+	if errors.Is(err, cluster.ErrRemoved) {
+		return removedFromCluster
+	}
+	return 1
 }
 
-func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *logs.Writer, log *slog.Logger) (err error) {
+func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr io.Writer, lines *logs.Writer, log *slog.Logger) (err error) {
 	settings, err := bootstrap.Load(bootstrapFile)
 	if err != nil {
 		return err
@@ -126,7 +140,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	stream := events.NewStream()
 	defer stream.Close(flushTimeout)
 	node, err := cluster.Open(cluster.Options{
-		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener,
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener, NoNewCluster: noNewCluster,
 	})
 	if err != nil {
 		return startError(err)
@@ -139,12 +153,12 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
 	saved := snapshots.New(snapshots.Options{
-		Directory: settings.Snapshots.Directory, NodeID: settings.Node.ID, Version: version(), Source: node, Log: log,
+		Directory: settings.Snapshots.Directory, NodeID: settings.Node.ID, Version: version.String(), Source: node, Log: log,
 	})
 
 	server := &http.Server{
 		Handler: api.New(api.Options{
-			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, VirtualIPs: virtualIPs, Snapshots: saved, Transport: transport,
+			Node: node, Log: log, Version: version.String(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, VirtualIPs: virtualIPs, Snapshots: saved, Transport: transport,
 		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
@@ -160,7 +174,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	}
 
 	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
-		Node: node, Blocklists: lists, Snapshots: saved, Events: stream, Log: lines, Version: version(), VirtualIPs: virtualIPs,
+		Node: node, Blocklists: lists, Snapshots: saved, Events: stream, Log: lines, Version: version.String(), VirtualIPs: virtualIPs,
 	}, log)
 	defer metricsServer.Close()
 
