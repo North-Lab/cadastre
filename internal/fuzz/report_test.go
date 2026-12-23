@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +52,35 @@ func FuzzSlow(f *testing.F) { f.Fuzz(func(*testing.T, []byte) { time.Sleep(200*t
 	if text, _ := os.ReadFile(path); strings.Contains(string(text), filepath.Dir(dir)) {
 		t.Errorf("the report has paths of this machine:\n%s", text)
 	}
+}
+
+func TestInterruptedRunEndsAtOnceAndSaysSo(t *testing.T) {
+	t.Parallel()
+	dir, _ := newRepository(t)
+	path := filepath.Join(t.TempDir(), "report.md")
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	reader, writer := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- run(ctx, dir, options{each: time.Hour, together: true, report: path}, writer)
+		writer.Close()
+	}()
+	var since time.Time
+	for lines := bufio.NewScanner(reader); lines.Scan(); {
+		if since.IsZero() && strings.Contains(lines.Text(), "| fuzz: elapsed") {
+			interrupt()
+			since = time.Now()
+		}
+	}
+	if err := <-ended; !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "Fuzz") {
+		t.Errorf("the error is %v", err)
+	}
+	// Go's command would only be killed after a minute.
+	if took := time.Since(since); took > 40*time.Second {
+		t.Errorf("the run ended %s after the interrupt", took)
+	}
+	checkReport(t, path, "The run was interrupted", "| interrupted |")
 }
 
 func TestProcessorsAreShared(t *testing.T) {

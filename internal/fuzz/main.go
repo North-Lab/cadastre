@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -37,7 +38,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, ".", o, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -169,9 +170,10 @@ func runAll(ctx context.Context, dir string, r report, out io.Writer) (results [
 	}
 	for _, result := range results {
 		switch {
+		case ctx.Err() != nil && len(result.failing) == 0:
 		case result.err != nil:
 			failed = errors.Join(failed, fmt.Errorf("%s failed: %w", result.fuzzer, result.err))
-		case ctx.Err() == nil && result.triedTooFew():
+		case result.triedTooFew():
 			failed = errors.Join(failed, fmt.Errorf("%s proves nothing: it tried only %d inputs in %s, and needs %d a second",
 				result.fuzzer, result.inputs, result.elapsed, minRate))
 		}
@@ -261,7 +263,10 @@ func (f fuzzer) run(ctx context.Context, dir string, each time.Duration, workers
 	both := io.MultiWriter(out, &output)
 	test.Dir, test.Stdout, test.Stderr = dir, both, both
 	// Go keeps a failing input when it is interrupted, but not when it is killed.
-	test.Cancel = func() error { return test.Process.Signal(os.Interrupt) }
+	// The go command leaves an interrupt to the processes that it started, as if it came
+	// from a terminal, so all of them must get it.
+	test.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	test.Cancel = func() error { return syscall.Kill(-test.Process.Pid, syscall.SIGINT) }
 	test.WaitDelay = time.Minute
 	err := test.Run()
 	done := newResult(f, output.String(), err)
