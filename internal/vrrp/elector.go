@@ -60,9 +60,8 @@ const (
 	dropAddress
 )
 
-// elector is the state machine of RFC 9568, section 6.4, for one virtual IP. It
-// starts as a Backup. The caller ends it for the state Initialize.
-type elector struct {
+// candidate is what a node brings to an election.
+type candidate struct {
 	self          netip.Addr
 	priority      uint8
 	takeBackAfter time.Duration
@@ -71,6 +70,14 @@ type elector struct {
 	// stateStopped is whether this node's replicated state has stopped, so that its DNS
 	// answers from an old one.
 	stateStopped func() bool
+	// steadySince is when this node last came back from anything that cost it the address.
+	steadySince time.Time
+}
+
+// elector is the state machine of RFC 9568, section 6.4, for one virtual IP. It
+// starts as a Backup. The caller ends it for the state Initialize.
+type elector struct {
+	candidate
 
 	holding bool
 	// due is when to take the address, or when to advertise next.
@@ -79,15 +86,10 @@ type elector struct {
 	interval time.Duration
 	// awakeAt is when the elector last had a turn.
 	awakeAt time.Time
-	// steadySince is when this node last came back from anything that cost it the address.
-	steadySince time.Time
 }
 
-func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, stateStopped func() bool, steadySince, now time.Time) *elector {
-	e := &elector{
-		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit, stateStopped: stateStopped,
-		steadySince: steadySince, awakeAt: now, interval: advertisementInterval,
-	}
+func newElector(c candidate, now time.Time) *elector {
+	e := &elector{candidate: c, awakeAt: now, interval: advertisementInterval}
 	e.waitForHolder(now)
 	return e
 }

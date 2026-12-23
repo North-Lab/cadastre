@@ -230,6 +230,18 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	provider := client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"dns_admins"}}
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, provider))
 
+	virtualIP, err := admin.CreateVirtualIpWithResponse(ctx, client.VirtualIPSettings{Name: "lan", Address: "192.0.2.54", VirtualRouterId: 53})
+	if err != nil || virtualIP.JSON201 == nil {
+		t.Fatalf("creating a virtual IP: %v", err)
+	}
+	listed, err := admin.CreateVirtualIpWithResponse(ctx, client.VirtualIPSettings{
+		Name: "listed", Address: "192.0.2.55", VirtualRouterId: 54, TakeBackAfter: new(int64(60)),
+		NodeAddresses: &[]string{"192.0.2.1", "192.0.2.2"}, PreferredNodes: &[]string{"node-2", "node-1"},
+	})
+	if err != nil || listed.JSON201 == nil {
+		t.Fatalf("creating a virtual IP with lists: %v", err)
+	}
+
 	require := func(object string) func(answer, error) {
 		return func(got answer, err error) {
 			t.Helper()
@@ -264,6 +276,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(group.JSON201.Id)(admin.GetClientGroupWithResponse(ctx, group.JSON201.Id))
 	require("default-filtering-policy")(admin.GetDefaultFilteringPolicyWithResponse(ctx))
 	require("identity-provider")(admin.GetIdentityProviderWithResponse(ctx))
+	require(virtualIP.JSON201.Id)(admin.GetVirtualIpWithResponse(ctx, virtualIP.JSON201.Id))
+	require(listed.JSON201.Id)(admin.GetVirtualIpWithResponse(ctx, listed.JSON201.Id))
 }
 
 func TestLoginAndLogoutOfAPersonHaveEntries(t *testing.T) {
@@ -349,6 +363,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
 	requireStatus(t, "creating a network", http.StatusCreated, "")(tofu.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"}))
+	requireStatus(t, "creating a virtual IP", http.StatusCreated, "")(tofu.CreateVirtualIpWithResponse(ctx, client.VirtualIPSettings{Name: "dns", Address: "192.0.2.54", VirtualRouterId: 53}))
 	requireStatus(t, "creating a client group", http.StatusCreated, "")(tofu.CreateClientGroupWithResponse(ctx, client.ClientGroupSettings{Name: "tv"}))
 	requireStatus(t, "creating a blocklist", http.StatusCreated, "")(tofu.CreateBlocklistWithResponse(ctx, client.BlocklistSettings{Name: "ads", Url: "http://127.0.0.1:1/ads"}))
 	policy, err := tofu.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family"})
@@ -367,7 +382,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "query-log", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "query-log", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "dns", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {
