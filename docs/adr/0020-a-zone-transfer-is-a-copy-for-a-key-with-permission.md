@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [dns, transfers, tsig, security]
-related: ["#15", "#16", "cadastre/adr/0001-go-with-miekg-dns-v2-behind-our-own-types", "cadastre/adr/0015-reverse-records-are-worked-out-and-not-stored", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state"]
+related: ["#15", "#16", "cadastre/adr/0001-go-with-miekg-dns-v2-behind-our-own-types", "cadastre/adr/0015-reverse-records-are-worked-out-and-not-stored", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state"]
 supersedes: []
 ---
 

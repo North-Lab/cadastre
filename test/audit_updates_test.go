@@ -91,19 +91,24 @@ func TestUpdateKeyHasEntriesWithoutItsSecret(t *testing.T) {
 	replace("another spelling")
 	settings.Name = "dns"
 	replace("a new name")
+	settings.ZoneTransfers = new(true)
+	replace("the permission for zone transfers")
 	requireStatus(t, "deleting the key", http.StatusNoContent, "")(admin.DeleteUpdateKeyWithResponse(ctx, id))
 
 	shown := func(name string, version float64) fields {
 		return fields{"id": id, "name": name, "algorithm": "hmac-sha256", "zones": []any{"home.example"}, "zone_transfers": false, "secret_version": version, "owner": ownedBy("emergency-admin", "admin")}
 	}
+	permitted := shown("dns", 2)
+	permitted["zone_transfers"] = true
 	entries := entriesOf(t, node, id)
 	requireEntries(t, "the key", entries,
 		summary{"admin", "create-update-key", nil, shown("external-dns", 1)},
 		summary{"admin", "replace-update-key", shown("external-dns", 1), shown("external-dns", 2)},
 		summary{"admin", "replace-update-key", shown("external-dns", 2), shown("External-DNS.", 2)},
 		summary{"admin", "replace-update-key", shown("External-DNS.", 2), shown("dns", 2)},
-		summary{"admin", "delete-update-key", shown("dns", 2), nil})
-	for i, want := range []bool{true, true, false, false, false} {
+		summary{"admin", "replace-update-key", shown("dns", 2), permitted},
+		summary{"admin", "delete-update-key", permitted, nil})
+	for i, want := range []bool{true, true, false, false, false, false} {
 		if got := entries[i].SecretChanged != nil && *entries[i].SecretChanged; got != want {
 			t.Errorf("the key's entry %d says that its secret changed: %v, want %v", i, got, want)
 		}
