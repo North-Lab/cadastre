@@ -141,13 +141,14 @@ func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {
 	settings := client.ZoneSettings{Name: "home.example"}
 	zone := createZone(t, node, settings)
 	refresh := int32(1)
-	settings.Soa = &client.SOA{Refresh: &refresh}
+	overlay := true
+	settings.Soa, settings.Overlay = &client.SOA{Refresh: &refresh}, &overlay
 	requireStatus(t, "changing the zone", http.StatusOK, "")(admin.ReplaceZoneWithResponse(ctx, zone.Id, settings))
 	soa := func(refresh float64) fields {
 		return fields{"primary_server": "home.example", "mailbox": "nobody.invalid.", "refresh": refresh, "retry": 1200., "expire": 604800., "negative_ttl": 300., "ttl": 3600.}
 	}
-	first := fields{"id": zone.Id, "name": "home.example", "soa": soa(3600), "owner": owner}
-	second := fields{"id": zone.Id, "name": "home.example", "soa": soa(1), "owner": owner}
+	first := fields{"id": zone.Id, "name": "home.example", "overlay": false, "soa": soa(3600), "owner": owner}
+	second := fields{"id": zone.Id, "name": "home.example", "overlay": true, "soa": soa(1), "owner": owner}
 	requireEntries(t, "the zone", entriesOf(t, node, "home.example"),
 		summary{"admin", "create-zone", nil, first}, summary{"admin", "replace-zone", first, second})
 

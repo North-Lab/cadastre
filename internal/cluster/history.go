@@ -220,7 +220,7 @@ func (s *replicatedState) held(object audit.Object) held {
 		var zone zones.Zone
 		zone, err = s.zones.Zone(object.ID)
 		object.Name = zone.Name
-		value = zoneValue{zone.ID, zone.Name, zone.SOA, zone.Owner}
+		value = zoneValue{Zone: zone, Overlay: zone.Overlay}
 	case audit.RecordSet:
 		var set zones.RecordSet
 		set, err = s.zones.RecordSet(object.ZoneID, object.ID)
@@ -250,10 +250,10 @@ func (s *replicatedState) held(object audit.Object) held {
 }
 
 // zoneValue leaves out the serial number, which every change to a record set
-// raises without an entry for the zone.
+// raises without an entry for the zone. It always has the kind of zone, which
+// the state leaves out for an authoritative one.
 type zoneValue struct {
-	ID    string       `json:"id"`
-	Name  string       `json:"name"`
-	SOA   zones.SOA    `json:"soa"`
-	Owner owners.Owner `json:"owner,omitzero"`
+	zones.Zone
+	Overlay bool      `json:"overlay"`
+	Serial  *struct{} `json:"serial,omitempty"`
 }

@@ -248,6 +248,9 @@ type Snapshot struct {
 	Entries []Entry `json:"entries"`
 }
 
+// IsZero is for omitzero: a snapshot without a history has no field for it.
+func (s Snapshot) IsZero() bool { return s.LastID == 0 }
+
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
