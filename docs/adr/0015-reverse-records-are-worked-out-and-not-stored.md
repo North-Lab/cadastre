@@ -32,6 +32,6 @@ An A or AAAA record set can ask for reverse records. The Raft log and snapshots 
 ## Consequences
 
 - A version that generates other records from the same state would differ from its neighbours during an upgrade, with the same serial number. Such a change of these rules must activate only when every node has it, like a new data format.
-- A version from before reverse records does not know the wish, and would hold no PTR records. Joining nodes (#22) must keep such versions out, as it must for owners (ADR 0013).
+- A version from before reverse records stops at the first record set that has the wish, as at any field that it does not know (ADR 0002). The field is left out of what is stored while it is off.
 - A change to an address record set can raise the serial number of a reverse zone that belongs to someone else.
 - The audit history (#19) records the change to the address record set, and not each PTR that follows from it.

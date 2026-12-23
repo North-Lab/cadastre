@@ -167,7 +167,7 @@ func (s *Store) createZone(wanted Zone) (Zone, error) {
 		if existing.Owner != wanted.Owner {
 			return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with the ID %q, and belongs to %s", existing.ID, existing.Owner))
 		}
-		if existing.Name == wanted.Name && existing.SOA == wanted.SOA {
+		if existing.sameSettings(wanted) {
 			return existing.Zone, nil
 		}
 		return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
@@ -197,10 +197,10 @@ func (s *Store) replaceZone(writer owners.Owner, wanted Zone) (Zone, error) {
 	if parsed.key != z.parsed.key {
 		return Zone{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
 	}
-	if z.Name == wanted.Name && z.SOA == wanted.SOA {
+	if z.sameSettings(wanted) {
 		return z.Zone, nil
 	}
-	z.Name, z.SOA, z.parsed = wanted.Name, wanted.SOA, parsed
+	z.Name, z.Overlay, z.SOA, z.parsed = wanted.Name, wanted.Overlay, wanted.SOA, parsed
 	z.changed()
 	return z.Zone, nil
 }
