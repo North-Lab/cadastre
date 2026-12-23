@@ -38,14 +38,14 @@ func fakeTLC(t *testing.T) []string {
 
 func TestEachConfigurationMustGiveWhatItExpects(t *testing.T) {
 	t.Parallel()
-	const passes = "\nModel checking completed. No error has been found.\n"
+	const cleanOutput = "\nModel checking completed. No error has been found.\n"
 	dir := models(t, map[string]string{
 		"A.tla": "", "B.tla": "",
-		"A-good.cfg":        `\* Expect: No error has been found.` + passes,
+		"A-good.cfg":        `\* Expect: No error has been found.` + cleanOutput,
 		"A-broken.cfg":      `\* Expect: Invariant Safe is violated.` + "\nError: Invariant Safe is violated.\nFAIL\n",
-		"A-now-good.cfg":    `\* Expect: Invariant Safe is violated.` + passes,
+		"A-now-good.cfg":    `\* Expect: Invariant Safe is violated.` + cleanOutput,
 		"B-other-error.cfg": `\* Expect: Invariant Safe is violated.` + "\nError: Invariant Other is violated.\nFAIL\n",
-		"B-crashes.cfg":     `\* Expect: No error has been found.` + passes + "FAIL\n",
+		"B-crashes.cfg":     `\* Expect: No error has been found.` + cleanOutput + "FAIL\n",
 		"B-large-one.cfg":   `\* Expect: No error has been found.` + "\nnothing\n",
 	})
 	var out strings.Builder

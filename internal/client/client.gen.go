@@ -2524,7 +2524,7 @@ type ClientInterface interface {
 
 	// RemoveNode Remove a node from the cluster
 	//
-	// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+	// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request.
 	//
 	// Corresponds with DELETE /v1/nodes/{node_id} (the `RemoveNode` operationId).
 	RemoveNode(ctx context.Context, nodeId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4508,7 +4508,7 @@ func (c *Client) ListNodes(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // RemoveNode Remove a node from the cluster
 //
-// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request.
 //
 // Corresponds with DELETE /v1/nodes/{node_id} (the `RemoveNode` operationId).
 func (c *Client) RemoveNode(ctx context.Context, nodeId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -10677,7 +10677,7 @@ type ClientWithResponsesInterface interface {
 
 	// RemoveNodeWithResponse Remove a node from the cluster
 	//
-	// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+	// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -22748,7 +22748,7 @@ func (c *ClientWithResponses) ListNodesWithResponse(ctx context.Context, reqEdit
 
 // RemoveNodeWithResponse Remove a node from the cluster
 //
-// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+// The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request.
 //
 // Returns a wrapper object for the known response body format(s).
 //

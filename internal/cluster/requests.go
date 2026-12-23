@@ -26,8 +26,10 @@ const (
 	changePath = "/change"
 	attendPath = "/attend"
 	removePath = "/remove"
-	pingPath   = "/ping"
-	joinPath   = "/join"
+	// committedPath only asks how far the log is committed.
+	committedPath = "/committed"
+	pingPath      = "/ping"
+	joinPath      = "/join"
 )
 
 const (
@@ -107,6 +109,9 @@ type attended struct {
 type removal struct {
 	Origin audit.Origin `json:"origin"`
 	NodeID string       `json:"node_id"`
+	// Number is that of the node when somebody asked, or 0 if the roster had none with the
+	// ID. One with another number has joined since.
+	Number uint64 `json:"number"`
 }
 
 type committed struct {
@@ -130,9 +135,10 @@ func (n *Node) requestServer() *http.Server {
 		return n.attend(r.Context().Value(nodeKey{}).(link.Identity), from)
 	})
 	handle(cluster, removePath, maxJoinRequest, func(r *http.Request, asked removal) (committed, error) {
-		index, err := n.removeAsLeader(r.Context(), asked.Origin, asked.NodeID)
+		index, err := n.removeAsLeader(r.Context(), asked)
 		return committed{index}, err
 	})
+	handle(cluster, committedPath, maxJoinRequest, func(*http.Request, struct{}) (committed, error) { return n.committedAsLeader() })
 	// A node without room does not count for the quorum, although it answers.
 	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, n.store.checkRoom() })
 	handle(strangers, joinPath, maxJoinRequest, n.admit)

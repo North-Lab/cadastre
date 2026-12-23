@@ -43,9 +43,9 @@ type held struct {
 // applyAndRecord adds an entry for each object that the change made different.
 // An entry of the log without a time is from before there was an audit history.
 // The new audit entries also go to the event stream, for the change with this index.
-func (s *replicatedState) applyAndRecord(entry logEntry, index uint64) (any, error) {
+func (s *replicatedState) applyAndRecord(entry logEntry, index, term uint64) (any, error) {
 	if entry.Time.IsZero() {
-		return s.applyChange(entry)
+		return s.applyChange(entry, term)
 	}
 	action, _, err := entry.kind()
 	if err != nil {
@@ -80,7 +80,7 @@ func (s *replicatedState) applyAndRecord(entry logEntry, index uint64) (any, err
 			return nil, err
 		}
 	}
-	change, err := s.applyChange(entry)
+	change, err := s.applyChange(entry, term)
 	if err != nil {
 		var refused *owners.RefusedError
 		if errors.As(err, &refused) {

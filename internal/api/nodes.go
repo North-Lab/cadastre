@@ -57,7 +57,7 @@ func registerNodes(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, described(newOperation("remove-node", http.MethodDelete, nodeURL, "Remove a node from the cluster", nodesTag, http.StatusNotFound, http.StatusConflict),
-		"The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it."),
+		"The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request."),
 		func(ctx context.Context, in *struct {
 			NodeID string `path:"node_id"`
 		}) (*struct{}, error) {

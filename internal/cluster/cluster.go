@@ -94,6 +94,11 @@ type Node struct {
 	removedOnce sync.Once
 	// taking is held while the leader takes a node in or out.
 	taking sync.Mutex
+
+	// wrapTransport and between are nil except in tests. between is called where another
+	// leader can come between two steps of taking a node in or out.
+	wrapTransport func(raftTransport) raftTransport
+	between       func(step)
 }
 
 type Status struct {
@@ -119,6 +124,8 @@ type Options struct {
 	NoNewCluster bool
 	// Now is the node's clock. Without one it is time.Now.
 	Now func() time.Time
+
+	wrapTransport func(raftTransport) raftTransport
 }
 
 // Open starts the node on its data directory. An empty directory becomes a new
@@ -128,6 +135,7 @@ func Open(options Options) (node *Node, err error) {
 	n := &Node{
 		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
 		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), now: options.Now,
+		wrapTransport: options.wrapTransport,
 	}
 	if n.now == nil {
 		n.now = time.Now
@@ -179,7 +187,7 @@ func (n *Node) startRaft(dataDir string, noNewCluster bool) error {
 	if err != nil {
 		return err
 	}
-	address, transport := n.transport(config.Logger)
+	address, transport := n.transport(config.Logger, snapshots)
 	// Once Raft runs, it can replace the roster at any time.
 	hasRoster := n.roster != nil
 	if !hasRoster {
@@ -215,14 +223,18 @@ func (n *Node) startRaft(dataDir string, noNewCluster bool) error {
 
 // transport opens no port for a node that others cannot reach. Its ID stands in for
 // the address then, which gives way to a real one once the node has that.
-func (n *Node) transport(log hclog.Logger) (raft.ServerAddress, raft.Transport) {
+func (n *Node) transport(log hclog.Logger, snapshots raft.SnapshotStore) (raft.ServerAddress, raft.Transport) {
 	if n.link == nil {
 		return raft.NewInmemTransport(raft.ServerAddress(n.id))
 	}
-	transport := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
+	network := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
 		Stream: raftStream{n.link.Raft(), n.link}, MaxPool: 3, Timeout: transportTimeout, Logger: log, MsgpackUseNewTimeFormat: true,
 	})
-	return raft.ServerAddress(n.link.Address()), transport
+	var guarded raftTransport = newGuard(network, n.id, func() (serverLists, error) { return n.store.latestServers(snapshots) })
+	if n.wrapTransport != nil {
+		guarded = n.wrapTransport(guarded)
+	}
+	return raft.ServerAddress(n.link.Address()), guarded
 }
 
 type raftStream struct {
