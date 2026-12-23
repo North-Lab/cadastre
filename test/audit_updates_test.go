@@ -94,7 +94,7 @@ func TestUpdateKeyHasEntriesWithoutItsSecret(t *testing.T) {
 	requireStatus(t, "deleting the key", http.StatusNoContent, "")(admin.DeleteUpdateKeyWithResponse(ctx, id))
 
 	shown := func(name string, version float64) fields {
-		return fields{"id": id, "name": name, "algorithm": "hmac-sha256", "zones": []any{"home.example"}, "secret_version": version, "owner": ownedBy("emergency-admin", "admin")}
+		return fields{"id": id, "name": name, "algorithm": "hmac-sha256", "zones": []any{"home.example"}, "zone_transfers": false, "secret_version": version, "owner": ownedBy("emergency-admin", "admin")}
 	}
 	entries := entriesOf(t, node, id)
 	requireEntries(t, "the key", entries,
