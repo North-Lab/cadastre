@@ -130,7 +130,7 @@ func TestMemoryIsBoundedWhenClientsDoNotReadTheirAnswers(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	if peak := peakMemory(t, node); peak > limit {
+	if peak := node.PeakMemory(); peak > limit {
 		t.Errorf("the node used %d MiB", peak>>20)
 	} else {
 		t.Logf("the node used %d MiB", peak>>20)
