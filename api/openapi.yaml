@@ -393,7 +393,7 @@ paths:
       tags:
         - Zones
     post:
-      description: Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
       operationId: create-zone
       requestBody:
         content:
@@ -402,6 +402,12 @@ paths:
               $ref: "#/components/schemas/ZoneSettings"
         required: true
       responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zone"
+          description: The same object already existed
         "201":
           content:
             application/json:
@@ -648,7 +654,7 @@ paths:
       tags:
         - Zones
     post:
-      description: Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
       operationId: create-record-set
       parameters:
         - in: path
@@ -663,6 +669,12 @@ paths:
               $ref: "#/components/schemas/RecordSetSettings"
         required: true
       responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSet"
+          description: The same object already existed
         "201":
           content:
             application/json:

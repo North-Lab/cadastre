@@ -83,7 +83,7 @@ curl --user admin --json '{"name": "www.home.example", "type": "A", "ttl": 300, 
 dig @192.0.2.1 www.home.example
 ```
 
-A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
+A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
 
 **Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not.
 
@@ -106,6 +106,84 @@ Names in values must end with a dot, so that a short name is refused instead of 
 **CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
+
+## Use OpenTofu
+
+The provider manages zones and record sets. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+
+```sh
+dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
+mkdir -p "$dir"
+go build -o "$dir/" ./cmd/terraform-provider-cadastre
+```
+
+Build it from the same version as the node, and again when you upgrade the node: an older provider refuses types and values that only a newer node knows.
+
+OpenTofu then uses that copy and never asks a registry for this provider. `.terraform.lock.hcl` holds its checksum, so after a new build with the same version, delete the provider's entry from that file and run `tofu init` again.
+
+Describe a zone and a record set in `main.tf`:
+
+```hcl
+terraform {
+  required_providers {
+    cadastre = {
+      source = "north-lab/cadastre"
+    }
+  }
+}
+
+provider "cadastre" {
+  url = "https://dns-1.example.com:8443"
+}
+
+resource "cadastre_zone" "home" {
+  name = "home.example"
+}
+
+resource "cadastre_record_set" "www" {
+  zone_id = cadastre_zone.home.id
+  name    = "www.home.example"
+  type    = "A"
+  ttl     = 300
+  values  = ["192.0.2.10"]
+}
+```
+
+Give the emergency admin's password in the environment, so that it is in no file, then apply:
+
+```sh
+read -rs CADASTRE_PASSWORD && export CADASTRE_PASSWORD
+tofu init
+tofu apply
+dig @192.0.2.1 www.home.example
+```
+
+| Provider setting | Environment variable | Meaning |
+|---|---|---|
+| `url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. Use an IP address if the name is one that Cadastre serves. |
+| `password` | `CADASTRE_PASSWORD` | The emergency admin's password. |
+| `ca_certificate_file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust. Without it, the provider trusts what the system trusts. |
+
+**Zones** have the settings of the API: `name` and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again.
+
+**Record sets** take `zone_id`, `name`, `type`, `ttl` and `values`, all required. The order of the values has no meaning. TXT strings need their own double quotes: `values = ["\"v=spf1 -all\""]`.
+
+Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
+
+Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
+
+**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`.
+
+**Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
+
+```sh
+tofu import cadastre_zone.home home.example
+tofu import cadastre_record_set.www 'home.example www.home.example A'
+```
+
+An ID works in place of the zone's name, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
+
+The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 

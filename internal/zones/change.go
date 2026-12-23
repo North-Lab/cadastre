@@ -59,13 +59,25 @@ func (c Change) Check() error {
 	if err := c.checkForm(); err != nil {
 		return err
 	}
-	var err error
 	switch c.Operation {
 	case CreateZone, ReplaceZone:
-		_, err = parseZone(*c.Zone)
+		return c.Zone.Check()
 	case CreateRecordSet, ReplaceRecordSet:
-		_, err = parseSet(*c.RecordSet)
+		return c.RecordSet.Check()
 	}
+	return nil
+}
+
+// Check finds the mistakes that do not depend on what else exists.
+func (z Zone) Check() error {
+	_, err := parseZone(z)
+	return err
+}
+
+// Check finds the mistakes that do not depend on what else exists, including
+// the zone.
+func (s RecordSet) Check() error {
+	_, err := parseSet(s)
 	return err
 }
 

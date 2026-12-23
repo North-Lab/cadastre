@@ -1,0 +1,141 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+
+	"github.com/North-Lab/cadastre/internal/client"
+)
+
+// refusal is an answer from the API that says why it did not do as asked.
+type refusal struct {
+	status  int
+	problem client.ErrorModel
+}
+
+func (r *refusal) Error() string {
+	if r.problem.Detail != nil {
+		return *r.problem.Detail
+	}
+	return http.StatusText(r.status)
+}
+
+// object is what the API answers with. isComplete needs a case for each.
+type object interface {
+	client.Zone | client.RecordSet | client.ZoneList | client.RecordSetList
+}
+
+// isComplete tells the API's objects from other JSON, which decodes too.
+func isComplete[T object](result T) bool {
+	switch result := any(result).(type) {
+	case client.Zone:
+		return result.Id != ""
+	case client.RecordSet:
+		return result.Id != ""
+	case client.ZoneList:
+		return result.Zones != nil
+	case client.RecordSetList:
+		return result.RecordSets != nil
+	default:
+		panic(fmt.Sprintf("the provider does not know how to check a %T", result))
+	}
+}
+
+// call reads the answer to one of the generated client's requests.
+func call[T object](response *http.Response, err error) (T, error) {
+	var result T
+	body, err := read(response, err)
+	if err != nil {
+		return result, err
+	}
+	if json.Unmarshal(body, &result) != nil || !isComplete(result) {
+		return result, notFromAPI(response)
+	}
+	return result, nil
+}
+
+func notFromAPI(response *http.Response) error {
+	return fmt.Errorf("%s answered %s, but not as Cadastre's API does", response.Request.URL.Redacted(), response.Status)
+}
+
+var errExists = errors.New("the same object already exists; import it if nothing else manages it, or add a moved block if its block has a new name here")
+
+var successes = map[string]int{
+	http.MethodGet:    http.StatusOK,
+	http.MethodPut:    http.StatusOK,
+	http.MethodPost:   http.StatusCreated,
+	http.MethodDelete: http.StatusNoContent,
+}
+
+func read(response *http.Response, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	method := response.Request.Method
+	if response.StatusCode == successes[method] {
+		return body, nil
+	}
+	if method == http.MethodPost && response.StatusCode == http.StatusOK {
+		return nil, errExists
+	}
+	refused := &refusal{status: response.StatusCode}
+	// Something in front of the API, or a wrong address, can answer too. Its
+	// 404 must not look like an object that was deleted.
+	if !strings.HasPrefix(response.Header.Get("Content-Type"), "application/problem+json") || json.Unmarshal(body, &refused.problem) != nil {
+		return nil, notFromAPI(response)
+	}
+	return nil, refused
+}
+
+func isMissing(err error) bool {
+	var refused *refusal
+	return errors.As(err, &refused) && refused.status == http.StatusNotFound
+}
+
+// report adds one error for each fault the API named, at its attribute.
+func report(diags *diag.Diagnostics, summary string, err error) {
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.problem.Errors == nil || len(*refused.problem.Errors) == 0 {
+		diags.AddError(summary, err.Error())
+		return
+	}
+	for _, fault := range *refused.problem.Errors {
+		reason := refused.Error()
+		if fault.Message != nil {
+			reason = *fault.Message
+		}
+		var field string
+		if fault.Location != nil {
+			field, _ = strings.CutPrefix(*fault.Location, "body.")
+		}
+		addFault(diags, summary, field, reason)
+	}
+}
+
+// addFault puts an error at the attribute that holds a field of the API, such
+// as soa.refresh or values[1]. OpenTofu cannot point inside an attribute, so
+// the text names the setting.
+func addFault(diags *diag.Diagnostics, summary, field, reason string) {
+	field, _, _ = strings.Cut(field, "[")
+	attribute, _, nested := strings.Cut(field, ".")
+	if nested {
+		reason = field + ": " + reason
+	}
+	if attribute == "" {
+		diags.AddError(summary, reason)
+		return
+	}
+	diags.AddAttributeError(path.Root(attribute), summary, reason)
+}
