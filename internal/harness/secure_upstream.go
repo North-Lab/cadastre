@@ -20,7 +20,8 @@ import (
 const (
 	dnsMessageType = "application/dns-message"
 	// DoHPath is the only path at which a fake DoH upstream answers.
-	DoHPath = "/dns-query"
+	DoHPath         = "/dns-query"
+	DoHWithoutHTTP2 = "doh over HTTP/1.1"
 )
 
 // SecureUpstream is a fake upstream that is asked over TLS.
@@ -35,7 +36,7 @@ type SecureUpstream struct {
 	listener    *trackingListener
 }
 
-// StartSecureUpstream starts a DNS server for protocol dot or doh on a local
+// StartSecureUpstream starts a DNS server for dot, doh or DoHWithoutHTTP2 on a local
 // address, with a certificate for tlsName. It answers each query with what
 // answer returns, or not at all if that is nil.
 func StartSecureUpstream(t *testing.T, protocol, tlsName string, answer func(UpstreamQuery) *dnsmessage.Message) *SecureUpstream {
@@ -57,7 +58,7 @@ func StartSecureUpstream(t *testing.T, protocol, tlsName string, answer func(Ups
 	switch protocol {
 	case "dot":
 		go serveDoT(tls.NewListener(u.listener, config), respond)
-	case "doh":
+	case "doh", DoHWithoutHTTP2:
 		server := &http.Server{
 			Handler:   u.dohHandler(t, respond),
 			TLSConfig: config,
@@ -65,6 +66,9 @@ func StartSecureUpstream(t *testing.T, protocol, tlsName string, answer func(Ups
 				return context.WithValue(ctx, connectionKey{}, numberOf(c))
 			},
 			ErrorLog: log.New(io.Discard, "", 0),
+		}
+		if protocol == DoHWithoutHTTP2 {
+			server.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
 		}
 		go server.ServeTLS(u.listener, "", "")
 	default:
@@ -158,7 +162,7 @@ func (u *SecureUpstream) dohHandler(t *testing.T, respond func(network string, c
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != dnsMessageType || r.ProtoMajor != 2 {
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != dnsMessageType {
 			t.Errorf("the DoH upstream was sent %s %s with %v", r.Proto, r.Method, r.Header)
 		}
 		query, err := io.ReadAll(r.Body)

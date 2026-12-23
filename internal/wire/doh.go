@@ -22,7 +22,11 @@ import (
 const (
 	dnsMessageType = "application/dns-message"
 	httpsPort      = 443
+	// Without a limit, each question of a burst connects by itself, because Go does
+	// not know yet that the server has HTTP/2, where they share a connection.
 	maxConnections = 4
+	// With HTTP/1.1, a connection has one question at a time.
+	maxConnectionsWithoutHTTP2 = 64
 )
 
 // dohClient asks over HTTPS (RFC 8484).
@@ -33,6 +37,7 @@ type dohClient struct {
 	mu           sync.Mutex
 	transport    *http.Transport
 	lastReceived time.Time
+	withoutHTTP2 bool
 }
 
 func newDoHClient(s Server) *dohClient {
@@ -48,6 +53,10 @@ func newDoHClient(s Server) *dohClient {
 // newTransport connects to the server's address, whatever the URL says, and
 // uses no proxy.
 func (c *dohClient) newTransport() *http.Transport {
+	limit := maxConnections
+	if c.withoutHTTP2 {
+		limit = maxConnectionsWithoutHTTP2
+	}
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: connectTimeout}).DialContext(ctx, "tcp", c.server.Address.String())
@@ -56,11 +65,8 @@ func (c *dohClient) newTransport() *http.Transport {
 		TLSHandshakeTimeout: connectTimeout,
 		ForceAttemptHTTP2:   true,
 		IdleConnTimeout:     idleTimeout,
-		// Without a limit, each question of a burst connects by itself, because Go
-		// does not know yet that the server has HTTP/2, where they share. With
-		// HTTP/1.1, it also limits how many questions are asked at once.
-		MaxConnsPerHost:     maxConnections,
-		MaxIdleConnsPerHost: maxConnections,
+		MaxConnsPerHost:     limit,
+		MaxIdleConnsPerHost: limit,
 		DisableCompression:  true,
 	}
 }
@@ -164,6 +170,10 @@ func (c *dohClient) post(ctx context.Context, transport *http.Transport, query *
 	}
 	c.mu.Lock()
 	c.lastReceived = time.Now()
+	if response.ProtoMajor < 2 && !c.withoutHTTP2 {
+		c.withoutHTTP2 = true
+		c.transport = c.newTransport()
+	}
 	c.mu.Unlock()
 	age, _ := strconv.ParseUint(response.Header.Get("Age"), 10, 32)
 	return httpReply{response.StatusCode, response.Header.Get("Content-Type"), uint32(age), body.Bytes()}, connectionUse(used.Load()), nil

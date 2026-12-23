@@ -126,6 +126,34 @@ func TestConnectionThatTakesLongToOpenServesLaterQuestions(t *testing.T) {
 	})
 }
 
+func TestDoHUpstreamWithoutHTTP2AnswersManyQuestionsAtOnce(t *testing.T) {
+	t.Parallel()
+	const questions = 20
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	upstream := startSecureUpstream(t, harness.DoHWithoutHTTP2, tlsName, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if strings.HasPrefix(q.Name(), "slow") {
+			if arrived.Add(1) == questions {
+				close(all)
+			}
+			<-all
+		}
+		return answerWith(1)(q)
+	})
+	upstream.protocol = "doh"
+	node := startTrusting(t, upstream)
+	createUpstreamWith(t, node, upstream.settings("secure"))
+	requireAnswer(t, clientQuery{name: "first.example."}.ask(t, node), "first.example. 60 A 192.0.2.1")
+	var asking sync.WaitGroup
+	for i := range questions {
+		asking.Go(func() {
+			name := fmt.Sprintf("slow%d.example.", i)
+			requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.1")
+		})
+	}
+	asking.Wait()
+}
+
 func TestSlowAnswerDoesNotHoldBackOthersOnItsConnection(t *testing.T) {
 	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
 		arrived, release := make(chan struct{}), make(chan struct{})
