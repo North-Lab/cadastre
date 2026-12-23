@@ -55,6 +55,8 @@ func (c Change) Check() error {
 		return c.ClientGroup.Check()
 	case CreatePolicy, ReplacePolicy:
 		return c.Policy.Check()
+	case CreateDefaultPolicy, ReplaceDefaultPolicy:
+		return c.DefaultPolicy.Check()
 	}
 	return nil
 }
@@ -117,6 +119,13 @@ func (p Policy) Check() error {
 	}
 	_, err := p.compile()
 	return err
+}
+
+func (d DefaultPolicy) Check() error {
+	if d.PolicyID == "" {
+		return invalid("filtering_policy_id", "it is empty; to filter nothing for clients in no group, delete the default instead")
+	}
+	return nil
 }
 
 // Apply makes a writer's change, or refuses it and changes nothing. It returns the
@@ -196,7 +205,9 @@ func (o *objects) apply(writer owners.Owner, c Change) (Change, error) {
 		o.fallback = &DefaultPolicy{c.DefaultPolicy.PolicyID, writer}
 		applied.DefaultPolicy = o.fallback
 	case ReplaceDefaultPolicy:
-		err = o.checkDefaultWriter(writer)
+		if err := o.checkDefaultWriter(writer); err != nil {
+			return Change{}, err
+		}
 		o.fallback = &DefaultPolicy{c.DefaultPolicy.PolicyID, writer}
 		applied.DefaultPolicy = o.fallback
 	case TakeOverDefaultPolicy:
@@ -206,7 +217,9 @@ func (o *objects) apply(writer owners.Owner, c Change) (Change, error) {
 		o.fallback = &DefaultPolicy{o.fallback.PolicyID, writer}
 		applied.DefaultPolicy = o.fallback
 	case ResetDefaultPolicy:
-		err = o.checkDefaultWriter(writer)
+		if err := o.checkDefaultWriter(writer); err != nil {
+			return Change{}, err
+		}
 		o.fallback = nil
 	default:
 		err = unknownChange(c.Operation)

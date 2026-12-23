@@ -272,11 +272,13 @@ Here everyone on the network has the policy `family`, except the workstation, fo
 
 **Which group.** A group has the clients of its networks and of its own `address_ranges`. A client in several groups gets the one with the most specific range, so `192.168.1.20/32` wins over `192.168.1.0/24`. Two groups cannot have the same range: a change that would do that is refused with 409. To move a range to another group, take it out of the first one before you add it to the other. A device that also asks over IPv6 needs its IPv6 range in the same group.
 
-**No group.** A group without a `filtering_policy_id` is never filtered. Neither are clients in no group, until you set a default policy for them. `DELETE` on the same address removes the default again:
+**No group.** A group without a `filtering_policy_id` is never filtered. Neither are clients in no group, until you set a default policy for them:
 
 ```sh
 curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/default-filtering-policy
 ```
+
+`DELETE` on the same address removes the default again.
 
 **Entries.** Each entry in `block` and `allow` covers a domain and everything below it, so write `example.com` and not `*.example.com`. An allow entry always wins, even over a more specific block entry. The entry `.` covers every name, so a policy that blocks it lets through only what it allows.
 

@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/filtering"
 )
 
 const defaultFilteringPolicyID = string(client.DefaultFilteringPolicyIdDefaultFilteringPolicy)
@@ -42,6 +43,18 @@ func (r *defaultFilteringPolicyResource) Schema(_ context.Context, _ resource.Sc
 
 func (r *defaultFilteringPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.use(req.ProviderData, &resp.Diagnostics)
+}
+
+func (r *defaultFilteringPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	if !req.Config.Raw.IsFullyKnown() {
+		return
+	}
+	var config defaultFilteringPolicyModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	reportInvalid(&resp.Diagnostics, filtering.DefaultPolicy{PolicyID: config.FilteringPolicyID.ValueString()}.Check())
 }
 
 // Create leaves it to the node to refuse when something else has set the default

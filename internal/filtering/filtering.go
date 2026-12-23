@@ -133,6 +133,12 @@ type Snapshot struct {
 	DefaultPolicy *DefaultPolicy `json:"default_filtering_policy,omitempty"`
 }
 
+// IsZero leaves an empty snapshot out of the JSON, which versions from before
+// there was filtering can then read.
+func (s Snapshot) IsZero() bool {
+	return len(s.Networks)+len(s.ClientGroups)+len(s.Policies) == 0 && s.DefaultPolicy == nil
+}
+
 func (s *Store) Snapshot() Snapshot {
 	held := s.read()
 	return Snapshot{held.networks, held.groups, held.policies, held.fallback}

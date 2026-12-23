@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -137,9 +138,14 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: "192.0.2.1"}}},
 		{Settings: &settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{"192.0.2.0/24"}}}},
 		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: tokens.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
+		{Filtering: &filtering.Change{Operation: filtering.CreateNetwork, Network: &filtering.Network{ID: "n", Name: "n", AddressRange: "192.0.2.0/24"}}},
+		{Filtering: &filtering.Change{Operation: filtering.DeleteNetwork, Network: &filtering.Network{ID: "n"}}},
 	} {
 		if err := applyEntry(t, state, entry); err != nil {
 			t.Fatal(err)
+		}
+		if entry.Filtering != nil {
+			continue
 		}
 		if err := json.NewEncoder(&written).Encode(entry); err != nil {
 			t.Fatal(err)
@@ -149,7 +155,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "filtering"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)

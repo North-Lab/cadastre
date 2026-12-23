@@ -9,17 +9,16 @@ import (
 const blockedTTL = 10
 
 var (
-	zeroIPv4  = mustParse(wire.TypeA, "0.0.0.0")
-	zeroIPv6  = mustParse(wire.TypeAAAA, "::")
-	nobody, _ = wire.ParseMailbox("nobody.invalid.")
+	zeroIPv4 = must(wire.ParseData(wire.TypeA, "0.0.0.0"))
+	zeroIPv6 = must(wire.ParseData(wire.TypeAAAA, "::"))
+	nobody   = must(wire.ParseMailbox("nobody.invalid."))
 )
 
-func mustParse(t wire.Type, text string) wire.Data {
-	data, err := wire.ParseData(t, text)
+func must[T any](value T, err error) T {
 	if err != nil {
 		panic(err)
 	}
-	return data
+	return value
 }
 
 // filtered asks elsewhere, unless the rules block the name or what the CNAMEs in

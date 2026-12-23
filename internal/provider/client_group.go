@@ -54,6 +54,9 @@ func (r *clientGroupResource) ValidateConfig(ctx context.Context, req resource.V
 	if resp.Diagnostics.HasError() || config.Name.IsUnknown() || !isKnown(ctx, config.AddressRanges) {
 		return
 	}
+	if policy := config.FilteringPolicyID; !policy.IsUnknown() && !policy.IsNull() && policy.ValueString() == "" {
+		addFault(&resp.Diagnostics, invalidConfiguration, "filtering_policy_id", "it is empty; leave it out to filter nothing for the group")
+	}
 	wanted := filtering.ClientGroup{Name: config.Name.ValueString(), AddressRanges: textsOf(ctx, config.AddressRanges, &resp.Diagnostics)}
 	reportInvalid(&resp.Diagnostics, wanted.Check())
 }

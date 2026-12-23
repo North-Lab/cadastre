@@ -96,7 +96,6 @@ func registerFiltering(api huma.API, node *cluster.Node) {
 	registerDefaultFilteringPolicy(api, node)
 }
 
-// readFiltering answers with what a function reads.
 func readFiltering[T any](node *cluster.Node, read func(filtering.Reader) (T, error)) (*body[T], error) {
 	store, err := node.Filtering()
 	if err != nil {

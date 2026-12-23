@@ -59,7 +59,7 @@ type result struct {
 type snapshot struct {
 	Zones     zones.Snapshot     `json:"zones"`
 	Settings  settings.Snapshot  `json:"settings"`
-	Filtering filtering.Snapshot `json:"filtering"`
+	Filtering filtering.Snapshot `json:"filtering,omitzero"`
 	Tokens    tokens.Snapshot    `json:"api_tokens"`
 }
 

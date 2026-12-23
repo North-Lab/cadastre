@@ -66,7 +66,6 @@ func (d domains) cover(key wire.Name) bool {
 	return false
 }
 
-// clientRules finds a client's rules.
 type clientRules struct {
 	// ranges has the most specific first.
 	ranges   []rangeRules
@@ -159,9 +158,10 @@ func parseEntries(field string, texts []string) (domains, error) {
 	for i, text := range texts {
 		name, err := wire.ParseName(text)
 		key := name.Key()
-		if below, isWildcard := strings.CutPrefix(text, "*."); err == nil && isWildcard {
-			err = fmt.Errorf("an entry covers a domain and everything below it, so write %s in place of %s", below, text)
-		} else if err == nil && entries[key] {
+		if err == nil {
+			err = checkWildcard(text, name)
+		}
+		if err == nil && entries[key] {
 			err = errors.New(text + " is there more than once")
 		}
 		if err != nil {
@@ -170,4 +170,19 @@ func parseEntries(field string, texts []string) (domains, error) {
 		entries[key] = true
 	}
 	return entries, nil
+}
+
+func checkWildcard(text string, name wire.Name) error {
+	const rule = "an entry covers a domain and everything below it"
+	below, isFirst := strings.CutPrefix(text, "*.")
+	switch {
+	case !slices.Contains(strings.Split(string(name), "."), "*"):
+		return nil
+	case name == "*.":
+		return errors.New(rule + ", so write . to cover every name")
+	case isFirst:
+		return fmt.Errorf("%s, so write %s in place of %s", rule, below, text)
+	default:
+		return fmt.Errorf("%s, and cannot have a wildcard as %s does", rule, text)
+	}
 }

@@ -187,10 +187,12 @@ func TestInvalidChangesAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		"an allow entry":               {newPolicy(filtering.Policy{Allow: []string{""}}), problem.Invalid, "allow[0]", "not a domain name"},
 		"an entry twice":               {newPolicy(filtering.Policy{Block: []string{"a.example", "A.example."}}), problem.Invalid, "block[1]", "more than once"},
 		"an entry with a wildcard":     {newPolicy(filtering.Policy{Block: []string{"*.ads.example"}}), problem.Invalid, "block[0]", "write ads.example"},
+		"an entry that is an asterisk": {newPolicy(filtering.Policy{Allow: []string{"*"}}), problem.Invalid, "allow[0]", "write . to cover every name"},
+		"a wildcard further on":        {newPolicy(filtering.Policy{Block: []string{"ads.*.example"}}), problem.Invalid, "block[0]", "wildcard"},
 		"a policy that a group uses":   {policy(filtering.DeletePolicy, filtering.Policy{ID: "p"}), problem.Conflict, "", `the client group "g"`},
 		"a policy that is the default": {policy(filtering.DeletePolicy, filtering.Policy{ID: "q"}), problem.Conflict, "", "the default"},
 		"no such default":              {defaultPolicy(filtering.ReplaceDefaultPolicy, "none"), problem.Invalid, "filtering_policy_id", `"none"`},
-		"an empty default":             {defaultPolicy(filtering.ReplaceDefaultPolicy, ""), problem.Invalid, "filtering_policy_id", "no filtering policy"},
+		"an empty default":             {defaultPolicy(filtering.ReplaceDefaultPolicy, ""), problem.Invalid, "filtering_policy_id", "it is empty"},
 		"a second default":             {defaultPolicy(filtering.CreateDefaultPolicy, "p"), problem.Conflict, "", "already set"},
 	} {
 		store := filled(t)

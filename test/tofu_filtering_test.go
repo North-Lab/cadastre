@@ -114,6 +114,8 @@ func TestTofuShowsFilteringMistakesInThePlan(t *testing.T) {
 		"did you mean 192.168.0.0/16": {"192.168.0.0/16", "192.168.0.1/16"},
 		"write tracker.example":       {"tracker.example", "*.tracker.example"},
 		"use zero-address":            {`["ads.example", "tracker.example"]`, `["ads.example"]` + "\n  blocked_answer = \"refused\""},
+		"it is empty":                 {"  filtering_policy_id = cadastre_filtering_policy.family.id\n}\n\nresource \"cadastre_default", "  filtering_policy_id = \"\"\n}\n\nresource \"cadastre_default"},
+		"delete the default instead":  {"\"this\" {\n  filtering_policy_id = cadastre_filtering_policy.family.id", "\"this\" {\n  filtering_policy_id = \"\""},
 		// The group's network is not known yet.
 		"is not an address range": {"network_ids  ", "address_ranges = [\"192.0.2.1\"]\n  network_ids  "},
 	} {

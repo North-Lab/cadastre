@@ -38,4 +38,4 @@ A client has one filtering policy: that of the client group with the most specif
 - **Filtering looks at answers after the cache.** The cache holds what upstreams said, the same for every client, and each client's policy is applied to what comes out of it. A blocked question never reaches the cache or an upstream.
 - **The first name with an entry decides**, from the question along the CNAMEs of the upstream's answer. A name is thus answered like the one its CNAME leads to, and allowing a name is enough to make it work. For a single name, any allow entry wins over any block entry.
 - **A blocked NXDOMAIN has the same exception as an upstream's.** It becomes "no data" when a local zone or an allow entry has a name below it.
-- **Blocked answers live for 10 seconds**, so that an allow entry fixes a false positive at once. Those without a record come with a made-up SOA, or clients would ask again every time.
+- **Blocked answers live for 10 seconds**, so that an allow entry fixes a false positive almost at once. Those without a record come with a made-up SOA, or clients would ask again every time.
