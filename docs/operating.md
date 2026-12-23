@@ -363,7 +363,7 @@ A zone that holds record sets of others is not deleted, unless its owner adds `?
 
 ## Let DNS software change records
 
-ExternalDNS, DHCP servers, ACME clients and `nsupdate` can change record sets over DNS itself, with updates as RFC 2136 describes. Each update must be signed with an update key, which says what it may change. Make one key for each tool:
+ExternalDNS, DHCP servers, ACME clients and `nsupdate` can change record sets over DNS itself, with updates as RFC 2136 describes. Each update must be signed with an update key, which says what it may change. The same key can let a tool [read a whole zone](#let-dns-software-read-a-whole-zone). Make one key for each tool:
 
 ```sh
 secret=$(openssl rand -base64 32)
@@ -378,6 +378,7 @@ curl --user admin --json '{"name": "external-dns", "zones": ["home.example"], "n
 | `zones` | The zones that the key may change. They need not exist yet. |
 | `names` | The full names that it may change. `*.apps.home.example` stands for every name below `apps.home.example`, at any depth, but not for `apps.home.example` itself. Without the list, it is every name in the zones. |
 | `types` | The record types that it may change. Without the list, it is every type. |
+| `zone_transfers` | Whether it may also read its zones by zone transfer. It is `false` unless you set it. |
 
 Then try it:
 
@@ -396,11 +397,11 @@ An update is made completely or not at all, and raises the zone's serial number 
 
 **Change the secret** with `PUT` and a new `secret`. The old one stops working at once. `PUT` replaces all the other settings too, but without a `secret` it keeps the one that the key has. `secret_version` increases with each new secret.
 
-**ExternalDNS** needs `A`, `AAAA`, `CNAME` or whichever types your sources use, and `TXT` for its registry. It learns which records exist from a zone transfer, which Cadastre does not offer yet. Without that it adds records but never deletes one, so leave `--rfc2136-tsig-axfr` out:
+**ExternalDNS** needs `A`, `AAAA`, `CNAME` or whichever types your sources use, and `TXT` for its registry. It learns which records exist from a zone transfer, so its key also needs `"zone_transfers": true`:
 
 ```sh
 external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc2136-zone=home.example \
-  --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256
+  --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256 --rfc2136-tsig-axfr
 ```
 
 **Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every new update that has a good signature and reaches the zones. Of those that anyone could send, it logs only one a minute of each kind: updates with a wrong signature or form, and copies of a signed message, which include any update that could never be made, such as one that adds an SOA record.
@@ -418,6 +419,30 @@ external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc
 **Use TCP** if the tool can. Over UDP, an update can have at most 1232 bytes. If the answer over UDP is lost and the client sends the same message again, it gets `BADTIME` although the first one worked.
 
 **What an update cannot do.** It cannot change the SOA record, or delete the last `NS` record of the zone's own name. As RFC 2136 says, adding a CNAME beside other records, or other records beside a CNAME, has no effect and is no error. It cannot ask for [reverse records](#create-reverse-records), but one that changes a record set with them changes the PTR records too. An update that would change or delete a [generated record set](#create-reverse-records), or add a value to it, is refused.
+
+## Let DNS software read a whole zone
+
+A client with an update key that has `zone_transfers` can copy a zone with AXFR (RFC 5936), over TCP only:
+
+```sh
+dig @192.0.2.1 -y "hmac-sha256:external-dns:$secret" home.example AXFR
+```
+
+It gets every record of the zone, also those that the key's `names` and `types` do not let it change, [generated PTR records](#create-reverse-records) and names below a delegation. All are from one moment, with the serial number that the SOA record has then. Changes that arrive in the meantime wait for the next transfer. Every message is signed, but nothing is encrypted.
+
+A request for only the changes since a serial number (IXFR, RFC 1995) gets the whole zone too. If the client already has the latest version, it gets only the SOA record, and also over UDP, which tells it to ask again over TCP. The node does not tell other servers about changes with NOTIFY.
+
+If you delete a zone and create it again, its serial number starts at 1. Delete the copies that other servers made of the old zone, or they keep it as the newer one.
+
+| Answer | Why |
+|---|---|
+| `REFUSED` | The request is not signed, the key does not have `zone_transfers` or the zone, or an AXFR came over UDP. Or the client is outside the list of [who may ask](#choose-who-may-ask). |
+| `NOTAUTH` with `BADKEY`, `BADSIG` or `BADTIME` | As for [an update](#let-dns-software-change-records), but the same request can come again. |
+| `NOTAUTH` alone | There is no such zone. |
+| `FORMERR` | An IXFR does not have the SOA record of the version that the client has. |
+| `SERVFAIL` | The node is sending 32 zones on this address already, has not loaded its state, or has a record so large that it does not fit in a message with its signature. The log says which. |
+
+The node logs `a zone transfer was refused` with the reason, at most once a minute. A client that stops reading for 4 seconds loses its connection, and the log then says `a zone transfer broke off`, also at most once a minute.
 
 ## See who changed what
 
@@ -817,6 +842,8 @@ resource "cadastre_update_key" "external_dns" {
   zones  = ["home.example"]
   names  = ["*.apps.home.example"]
   types  = ["A", "AAAA", "TXT"]
+
+  zone_transfers = true
 }
 ```
 

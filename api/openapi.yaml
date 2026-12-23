@@ -367,6 +367,10 @@ components:
             type: string
           minItems: 1
           type: array
+        zone_transfers:
+          default: false
+          description: Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+          type: boolean
         zones:
           description: The names of the zones that the key may change. They need not exist yet.
           examples:
@@ -1030,6 +1034,10 @@ components:
             type: string
           minItems: 1
           type: array
+        zone_transfers:
+          default: false
+          description: Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+          type: boolean
         zones:
           description: The names of the zones that the key may change. They need not exist yet.
           examples:
@@ -1385,6 +1393,10 @@ components:
             type: string
           minItems: 1
           type: array
+        zone_transfers:
+          default: false
+          description: Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+          type: boolean
         zones:
           description: The names of the zones that the key may change. They need not exist yet.
           examples:

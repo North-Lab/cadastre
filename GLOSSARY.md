@@ -115,8 +115,12 @@ How long, and in how much space, the **Cluster** keeps its **Audit history**.
 _Avoid_: expiry, rotation
 
 **Update key**:
-A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
+A TSIG key that signs DNS updates, limited to certain zones, names and record types. With permission for it, the key also signs requests for a **Zone transfer** of those zones.
 _Avoid_: DDNS key, TSIG secret
+
+**Zone transfer**:
+A copy of everything that one **Zone** holds at one moment, which a client with an **Update key** gets over DNS.
+_Avoid_: zone dump, replication
 
 **API token**:
 A secret with a name, a **Role** and an expiry, with which one tool uses the API.

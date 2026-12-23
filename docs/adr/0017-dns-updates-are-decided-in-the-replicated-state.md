@@ -49,4 +49,4 @@ A DNS update (RFC 2136) is one entry in the Raft log. The node that gets it chec
 - A client that repeats a message over UDP, because the answer was lost, gets BADTIME although the update was made.
 - Changing the encryption key means deleting and creating the update keys again, and is not possible once the cluster has a CA (ADR 0019). A command for it can come later.
 - A new node must show that it has the same encryption key before it can join (ADR 0019).
-- Zone transfers (#15) use the same keys.
+- Zone transfers use the same keys (ADR 0020).

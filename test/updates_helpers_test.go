@@ -243,17 +243,26 @@ type updateAnswer struct {
 func (s signer) exchange(t *testing.T, node *harness.Node, network string, request, requestMAC []byte) updateAnswer {
 	t.Helper()
 	packet := exchange(t, network, node.DNSAddresses[0], request)
+	flags := binary.BigEndian.Uint16(packet[2:])
+	if !bytes.Equal(packet[:2], request[:2]) || flags&isResponse == 0 || flags&opMask != binary.BigEndian.Uint16(request[2:])&opMask {
+		t.Errorf("the response has the header %x", packet[:12])
+	}
+	answer, _ := s.checkSigned(t, packet, requestMAC, false)
+	return answer
+}
+
+// checkSigned reads the code and the signature of a response, and checks that
+// signature if it has one. The previous MAC is that of the request, or that of
+// the message before this one if it follows another (RFC 8945, section 5.3.1).
+func (s signer) checkSigned(t *testing.T, packet, previousMAC []byte, follows bool) (updateAnswer, []byte) {
+	t.Helper()
 	var m dnsmessage.Message
 	if err := m.Unpack(packet); err != nil {
 		t.Fatalf("the response cannot be read: %v", err)
 	}
-	flags := binary.BigEndian.Uint16(packet[2:])
-	if m.ID != binary.BigEndian.Uint16(request) || flags&isResponse == 0 || flags&opMask != opUpdate {
-		t.Errorf("the response has the header %x", packet[:12])
-	}
 	answer := updateAnswer{code: int(m.RCode), signatureCode: noSignatureCode}
 	if len(m.Additionals) == 0 {
-		return answer
+		return answer, nil
 	}
 	last := m.Additionals[len(m.Additionals)-1]
 	body, ok := last.Body.(*dnsmessage.UnknownResource)
@@ -272,7 +281,7 @@ func (s signer) exchange(t *testing.T, node *harness.Node, network string, reque
 		answer.serverTime = time.Unix(int64(binary.BigEndian.Uint16(other))<<32|int64(binary.BigEndian.Uint32(other[2:])), 0)
 	}
 	if macSize == 0 {
-		return answer
+		return answer, nil
 	}
 	answer.signed = true
 	unsigned := bytes.Clone(packet[:startOfLastRecord(packet)])
@@ -282,12 +291,15 @@ func (s signer) exchange(t *testing.T, node *harness.Node, network string, reque
 		name.Write(algorithm[i+1 : i+1+int(algorithm[i])])
 		name.WriteByte('.')
 	}
-	want := s.mac(binary.BigEndian.AppendUint16(nil, uint16(len(requestMAC))), requestMAC, unsigned,
-		variables(last.Header.Name.String(), name.String(), at, fudge, code, other))
+	covered := variables(last.Header.Name.String(), name.String(), at, fudge, code, other)
+	if follows {
+		covered = binary.BigEndian.AppendUint16(appendTime(nil, at), fudge)
+	}
+	want := s.mac(binary.BigEndian.AppendUint16(nil, uint16(len(previousMAC))), previousMAC, unsigned, covered)
 	if !bytes.Equal(mac, want) {
 		t.Errorf("the response has the wrong signature %x, want %x", mac, want)
 	}
-	return answer
+	return answer, mac
 }
 
 // startOfLastRecord reads a message that has been read before.

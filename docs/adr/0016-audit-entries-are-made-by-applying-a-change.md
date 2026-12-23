@@ -17,7 +17,7 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 
 **One entry is about one object.** Deleting a zone makes an entry for each of its record sets, and a new name of a token or an update key makes one for each object that it owns. Otherwise the history of a record set would not say how it ended.
 
-**Values are stored as JSON**, with the fields that the API gave the object then, except secrets, a zone's serial and a session's role. A later version shows them without understanding them.
+**Values are stored as JSON**, with the fields that the API gave the object then, except secrets, a zone's serial and a session's role. A later version shows them without understanding them, with one exception: a field added to a kind of object that exists already is left out while it has its default, and the API adds the default when it reads an entry without the field. `zone_transfers` of an update key is one (ADR 0020).
 
 **Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. The secret of an update key is not even shown encrypted. A new kind of object with a secret must do the same in `held`.
 
