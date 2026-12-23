@@ -1,0 +1,6 @@
+# Chainguard Workspaces session environment, written at onboarding from the
+# project's toolchain. Checks never run this file. Raise `resources` here if
+# Workers need bigger Sessions.
+version: 1
+environment:
+  packages: [bash, coreutils, git, make, claude, gh, jq, ripgrep, go-1.27]
