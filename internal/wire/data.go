@@ -3,6 +3,8 @@ package wire
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -22,6 +24,15 @@ type Record struct {
 	Name Name
 	TTL  uint32
 	Data Data
+}
+
+// Must returns a value that is known to be valid, such as a parsed constant. It
+// panics on an error.
+func Must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
 }
 
 // checkOneValue refuses what the library's zone-file parser drops in silence:
@@ -105,24 +116,53 @@ func (d Data) NegativeTTL() (seconds uint32, ok bool) {
 // never much less. A list can take far more there than in a message: an empty
 // TXT string is one byte in one and sixteen in the other.
 func (r Record) MemorySize() int {
-	const header, perString, perListItem, worstCase = 100, 16, 16, 32
-	size := header + 2*r.Data.rr.Len()
+	const header = 100
 	switch rr := r.Data.rr.(type) {
 	case *dns.A, *dns.AAAA, *dns.CNAME, *dns.DNAME, *dns.NS, *dns.PTR, *dns.MX, *dns.SOA, *dns.SRV,
 		*dns.DS, *dns.DNSKEY, *dns.RRSIG, *dns.RFC3597:
-		return size
-	case *dns.TXT:
-		size += perListItem * cap(rr.Txt)
-		for _, text := range rr.Txt {
-			size += perString + 2*len(text)
+		return header + 2*rr.Len()
+	default:
+		return header + memoryIn(reflect.ValueOf(rr))
+	}
+}
+
+// memoryIn is what a value takes apart from its own fixed size. It is too slow for
+// the types that most answers have.
+func memoryIn(v reflect.Value) int {
+	const rounding = 16
+	switch v.Kind() {
+	case reflect.String:
+		if strings.Contains(v.String(), `\`) {
+			// The library leaves as much spare room behind a text that it had to escape.
+			return 2*v.Len() + rounding
+		}
+		return v.Len() + rounding
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return 0
+		}
+		return int(v.Elem().Type().Size()) + rounding + memoryIn(v.Elem())
+	case reflect.Struct:
+		if v.Type() == reflect.TypeFor[netip.Addr]() {
+			// It points to a zone, which the whole process shares.
+			return 0
+		}
+		size := 0
+		for i := range v.NumField() {
+			size += memoryIn(v.Field(i))
 		}
 		return size
-	case *dns.NSEC:
-		return size + 2*cap(rr.TypeBitMap)
-	case *dns.NSEC3:
-		return size + 2*cap(rr.TypeBitMap)
+	case reflect.Slice:
+		size := v.Cap()*int(v.Type().Elem().Size()) + rounding
+		switch v.Type().Elem().Kind() {
+		case reflect.String, reflect.Interface, reflect.Slice, reflect.Struct, reflect.Pointer:
+			for i := range v.Len() {
+				size += memoryIn(v.Index(i))
+			}
+		}
+		return size
 	default:
-		return header + worstCase*rr.Len()
+		return 0
 	}
 }
 

@@ -11,11 +11,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/password"
 )
 
@@ -35,6 +35,10 @@ type File struct {
 	DNS struct {
 		Listen []string `toml:"listen"`
 	} `toml:"dns"`
+	Cluster struct {
+		// Address is empty for a node that others cannot reach.
+		Address string `toml:"address"`
+	} `toml:"cluster"`
 	EmergencyAdmin struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
@@ -44,8 +48,6 @@ type File struct {
 	// EmergencyAdminHash is the content of EmergencyAdmin.PasswordHashFile.
 	EmergencyAdminHash string `toml:"-"`
 }
-
-var nodeID = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 
 // Load reads and checks the file at path. Its error names every setting at
 // fault, and never quotes the content of a file that holds a secret.
@@ -69,6 +71,7 @@ func Load(path string) (*File, error) {
 	report("node.id", checkNodeID(f.Node.ID))
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
+	report("cluster.address", checkClusterAddress(f.Cluster.Address))
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	f.EncryptionKey, err = readEncryptionKey(f.EncryptionKeyFile)
 	report("encryption_key_file", err)
@@ -96,10 +99,7 @@ func checkNodeID(id string) error {
 	if id == "" {
 		return errors.New("required")
 	}
-	if !nodeID.MatchString(id) {
-		return fmt.Errorf("%q must be 1 to 63 letters, digits, dots, hyphens or underscores, with a letter or digit at each end", id)
-	}
-	return nil
+	return nodes.CheckID(id)
 }
 
 func checkListen(addresses []string) error {
@@ -110,6 +110,19 @@ func checkListen(addresses []string) error {
 		if _, err := netip.ParseAddrPort(address); err != nil {
 			return fmt.Errorf("%q is not an IP address and port, such as 192.0.2.1:8443 or [::]:8443", address)
 		}
+	}
+	return nil
+}
+
+// checkClusterAddress refuses an address that means all of them, because the others
+// are told to use it.
+func checkClusterAddress(address string) error {
+	if address == "" {
+		return nil
+	}
+	parsed, err := netip.ParseAddrPort(address)
+	if err != nil || parsed.Addr().IsUnspecified() || parsed.Addr().Zone() != "" {
+		return fmt.Errorf("%q is not the IP address and port where other nodes reach this one, such as 192.0.2.1:8444", address)
 	}
 	return nil
 }

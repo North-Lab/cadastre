@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -228,6 +229,7 @@ func FuzzSignedMessage(f *testing.F) {
 	f.Add(fuzzMessage(0, 1, 0, 0, fuzzQuestion("absent.example", 252)))
 
 	f.Fuzz(func(t *testing.T, packet []byte) {
+		fuzztest.EndIfHung(t)
 		const headerSize, tooLong = 12, 60000
 		if len(packet) < headerSize || len(packet) > tooLong {
 			return
@@ -275,6 +277,7 @@ func FuzzSignature(f *testing.F) {
 		f.Add(append(wire.SignForTest(packet, fuzzKeyName, otherKey), fuzzRecord("after.example", 1, 1, 0, 1, 2, 3, 4)...))
 	}
 	f.Fuzz(func(t *testing.T, packet []byte) {
+		fuzztest.EndIfHung(t)
 		z := newFuzzedZones(t)
 		before := z.store.Snapshot()
 		replies, err := wire.Respond(wire.Handlers{Query: noQueries, Updates: z, Transfers: z}, packet)

@@ -19,7 +19,12 @@ type answerer struct{ enabled bool }
 
 func (a answerer) Enabled() bool { return a.enabled }
 
-func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: fromUpstream} }
+func (a answerer) Answer(wire.Query) wire.Response {
+	if !a.enabled {
+		return wire.Response{Code: wire.Refused}
+	}
+	return wire.Response{Code: fromUpstream}
+}
 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()

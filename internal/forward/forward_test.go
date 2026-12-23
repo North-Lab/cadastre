@@ -42,6 +42,8 @@ func (s testSettings) Route(name wire.Name) (wire.Name, []wire.Server) {
 	return "", s.defaults()
 }
 
+func (s testSettings) HasRuleIn(wire.Name) bool { return false }
+
 func (s testSettings) Servers() []wire.Server {
 	return slices.Concat(append(slices.Collect(maps.Values(s.rules)), s.defaults())...)
 }

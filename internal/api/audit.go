@@ -25,7 +25,7 @@ type AuditEntry struct {
 	ID     uint64      `json:"id" doc:"Higher than the ID of every earlier entry."`
 	Time   time.Time   `json:"time" doc:"When the node that took the request passed it on, by that node's clock."`
 	Writer Owner       `json:"writer" doc:"Who sent the request. For a DNS update, the update key that signed it."`
-	Route  string      `json:"route" example:"api" doc:"The way the request came in: api, or dns-update for a signed DNS update. Later versions have more routes."`
+	Route  string      `json:"route" example:"api" doc:"The way the request came in: api, dns-update for a signed DNS update, or join for a node that joined the cluster. Later versions have more routes."`
 	Client string      `json:"client,omitempty" example:"192.0.2.10" doc:"The address that sent the request."`
 	Action string      `json:"action" example:"replace-record-set" doc:"What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. replace-update-key does the same. A signed DNS update is update-record-sets. A login of the emergency admin is log-in, and one of a person is create-session."`
 	Object AuditObject `json:"object" doc:"What the entry is about."`
@@ -38,7 +38,7 @@ type AuditEntry struct {
 }
 
 type AuditObject struct {
-	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
+	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds."`
 	ID     string `json:"id,omitempty"`
 	Name   string `json:"name,omitempty" example:"www.home.example." doc:"The name that the object had after the change, or before its deletion."`
 	ZoneID string `json:"zone_id,omitempty" doc:"The zone of a record set."`

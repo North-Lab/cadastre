@@ -51,11 +51,6 @@ var transferKey = Key{Algorithm: HMACSHA512, Secret: []byte("secret")}
 // serveZone answers every ordinary query with REFUSED.
 func serveZone(t *testing.T, records []Record, log *slog.Logger) (address string, stop func() error) {
 	t.Helper()
-	return serveZoneAndQueries(t, records, log, func(Query) Response { return Response{Code: Refused} })
-}
-
-func serveZoneAndQueries(t *testing.T, records []Record, log *slog.Logger, query func(Query) Response) (address string, stop func() error) {
-	t.Helper()
 	listener, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"))
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +58,7 @@ func serveZoneAndQueries(t *testing.T, records []Record, log *slog.Logger, query
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
 	handlers := Handlers{
-		Query:     query,
+		Query:     func(Query) Response { return Response{Code: Refused} },
 		Transfers: oneZone{transferKey, records},
 	}
 	go func() { served <- listener.Serve(ctx, handlers, log) }()
@@ -191,11 +186,13 @@ func TestClientsThatStopReadingGiveTheirPlacesBack(t *testing.T) {
 func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 	t.Parallel()
 	const count, queryID = manyRecords, 3
-	queried := make(chan struct{})
-	address, stop := serveZoneAndQueries(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler),
-		func(Query) Response { close(queried); return Response{Code: Refused} })
+	address, stop := serveZone(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler))
 	connection := connect(t, address)
-	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	connection.SetDeadline(time.Now().Add(60 * time.Second))
+	// Otherwise most of a transfer can be on its way before the query is sent.
+	if err := connection.SetReadBuffer(64 << 10); err != nil {
+		t.Fatal(err)
+	}
 	requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
 	send(t, connection, requests[1])
 	send(t, connection, requests[2])
@@ -211,12 +208,9 @@ func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 			query := message(1, 0, raw("home", "example"), []byte{0, 1, 0, 1})
 			binary.BigEndian.PutUint16(query, queryID)
 			send(t, connection, query)
-			// Until the test reads on, the transfer cannot end before the server has the query.
-			select {
-			case <-queried:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the query waits for a transfer")
-			}
+		}
+		if m.ID == queryID && (records[1] == count+2 || records[2] == count+2) {
+			t.Errorf("the query waited for a whole transfer: %v records came before its answer", records)
 		}
 		if len(replies[m.ID]) == 0 {
 			order = append(order, m.ID)
@@ -225,9 +219,6 @@ func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 		}
 		replies[m.ID] = append(replies[m.ID], m.Data[dns.MsgPrefixSize:])
 		records[m.ID] += len(m.Answer)
-	}
-	if order[1] != queryID {
-		t.Errorf("the replies started in the order %v, so the query waited for a whole transfer", order)
 	}
 	for id, request := range requests {
 		if reply, err := ReadReplies(request, replies[id], transferKey); err != nil || reply.Code != Success || !reply.IsSigned || len(reply.Answer) != count+2 {

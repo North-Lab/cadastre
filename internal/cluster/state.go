@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -38,16 +39,21 @@ type replicatedState struct {
 	tokens     *tokens.Store
 	updateKeys *updatekeys.Store
 	identity   *identity.Store
+	nodes      *nodes.Store
 	audit      *audit.Store
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
+	progress   *progress
+	// nodesChanged is called after each change to the nodes. It can be nil.
+	nodesChanged func()
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), audit: audit.NewStore(),
+		log: log, progress: newProgress(),
 	}
 }
 
@@ -77,6 +83,7 @@ type logEntry struct {
 	UpdateKeys *updatekeys.Change `json:"update_keys,omitempty"`
 	Update     *signedUpdate      `json:"update,omitempty"`
 	Identity   *identity.Change   `json:"identity,omitempty"`
+	Nodes      *nodes.Change      `json:"nodes,omitempty"`
 	Login      *login             `json:"login,omitempty"`
 }
 
@@ -94,10 +101,23 @@ type snapshot struct {
 	Tokens     tokens.Snapshot     `json:"api_tokens"`
 	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
 	Identity   identity.Snapshot   `json:"identity,omitzero"`
+	Nodes      nodes.Snapshot      `json:"nodes,omitzero"`
 	Audit      audit.Snapshot      `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
+	applied := s.applyLog(log)
+	s.progress.record(log.Index, applied)
+	return applied
+}
+
+func (s *replicatedState) reportNodes() {
+	if s.nodesChanged != nil {
+		s.nodesChanged()
+	}
+}
+
+func (s *replicatedState) applyLog(log *raft.Log) result {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
@@ -105,8 +125,7 @@ func (s *replicatedState) Apply(log *raft.Log) any {
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
-		s.fault.Store(&err)
-		s.log.Error("the replicated state stopped", "error", err)
+		s.stop(err)
 	}
 	return result{change, err}
 }
@@ -155,6 +174,9 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 		return applied.outcome, err
 	case entry.Identity != nil:
 		return s.identity.Apply(entry.Writer, *entry.Identity)
+	case entry.Nodes != nil:
+		defer s.reportNodes()
+		return s.nodes.Apply(*entry.Nodes, entry.Time)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -252,11 +274,26 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 func (s *replicatedState) current() snapshot {
 	return snapshot{
 		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
-		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot(),
+		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.audit.Snapshot(),
 	}
 }
 
+// Restore stops the state at a snapshot that it cannot read. The changes before that
+// are gone from the leader's log, so nothing could follow the state that it has.
 func (s *replicatedState) Restore(from io.ReadCloser) error {
+	err := s.restore(from)
+	if err != nil {
+		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
+	}
+	return err
+}
+
+func (s *replicatedState) stop(fault error) {
+	s.fault.Store(&fault)
+	s.log.Error("the replicated state stopped", "error", fault)
+}
+
+func (s *replicatedState) restore(from io.ReadCloser) error {
 	defer from.Close()
 	var saved snapshot
 	if err := decode(from, &saved); err != nil {
@@ -271,7 +308,8 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr); err != nil {
+	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes)
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr); err != nil {
 		return err
 	}
 	replaceZones()
@@ -281,8 +319,10 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceTokens()
 	replaceUpdateKeys()
 	replaceIdentity()
+	replaceNodes()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
+	s.reportNodes()
 	return nil
 }
 
@@ -294,3 +334,40 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 }
 
 func (snapshot) Release() {}
+
+// kind returns what the audit history calls the change, and what finds the parts of
+// it that this version cannot read, without the state.
+func (e logEntry) kind() (action string, check func() error, err error) {
+	switch {
+	case e.Zones != nil:
+		return string(e.Zones.Operation), e.Zones.Check, nil
+	case e.Settings != nil:
+		return string(e.Settings.Operation), e.Settings.Check, nil
+	case e.Networks != nil:
+		return string(e.Networks.Operation), e.Networks.Check, nil
+	case e.Filtering != nil:
+		return string(e.Filtering.Operation), e.Filtering.Check, nil
+	case e.Tokens != nil:
+		return string(e.Tokens.Operation), e.Tokens.Check, nil
+	case e.UpdateKeys != nil:
+		return string(e.UpdateKeys.Operation), e.UpdateKeys.Check, nil
+	case e.Update != nil:
+		return updateAction, e.Update.check, nil
+	case e.Identity != nil:
+		return string(e.Identity.Operation), e.Identity.Check, nil
+	case e.Nodes != nil:
+		return string(e.Nodes.Operation), e.Nodes.Check, nil
+	case e.Login != nil:
+		return loginAction, func() error { return nil }, nil
+	default:
+		return "", nil, errUnknownChange
+	}
+}
+
+func (e logEntry) check() error {
+	_, check, err := e.kind()
+	if err != nil {
+		return err
+	}
+	return check()
+}

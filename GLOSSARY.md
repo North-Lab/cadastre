@@ -15,7 +15,7 @@ The **Nodes** that share one **Replicated state**. A single Node is a Cluster of
 _Avoid_: group, pool
 
 **Replicated state**:
-Everything every **Node** must agree on: zones, record sets, settings, credentials and audit history.
+Everything every **Node** must agree on: zones, record sets, settings, credentials, the **Roster**, the **Cluster CA** and the **Audit history**.
 _Avoid_: database, config
 
 **Quorum**:
@@ -26,9 +26,17 @@ _Avoid_: majority
 The small local file holding only what a **Node** needs before it can serve its API, and the addresses it listens on.
 _Avoid_: config file, settings file
 
+**Roster**:
+Which **Nodes** belong to a **Cluster**, as its **Replicated state** has them. It decides whose connections a Node accepts, so each Node also keeps a copy that it can read before it knows the Replicated state.
+_Avoid_: list of nodes, member list, membership
+
 **Join token**:
 A short-lived, single-use secret that lets one new **Node** into a **Cluster**.
 _Avoid_: invite, cluster key
+
+**Cluster CA**:
+The certificate authority inside a **Cluster**, whose certificates only its **Nodes** have. The API's certificate is another one, from the operator.
+_Avoid_: internal CA, root certificate
 
 **Snapshot**:
 A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
@@ -49,7 +57,7 @@ A **Zone** that answers "does not exist" for a name it does not hold.
 _Avoid_: normal zone, primary zone
 
 **Overlay zone**:
-A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's.
+A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's. A **Special name** goes there only if a **Forwarding rule** covers it.
 _Avoid_: split zone, fallthrough zone, split-horizon
 
 **Record set**:
@@ -153,8 +161,12 @@ Said of a plain **Default upstream** that is not asked as one, because there is 
 _Avoid_: out of use, not in use, disabled
 
 **Default upstream**:
-An **Upstream** that is asked for every name that no **Forwarding rule** covers. Every Upstream is one unless it is only for rules.
+An **Upstream** that is asked for every name that no **Forwarding rule** covers and that is not a **Special name**. Every Upstream is one unless it is only for rules.
 _Avoid_: global forwarder
+
+**Special name**:
+A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address. Cadastre answers it itself unless a **Zone** holds it or a **Forwarding rule** covers it.
+_Avoid_: special-use domain, local name, empty zone
 
 **Forwarding rule**:
 The choice of **Upstreams** for one domain and everything below it.

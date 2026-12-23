@@ -1,6 +1,6 @@
 # Operating Cadastre
 
-A node runs as a cluster of one. It answers DNS for the zones you create through its management API, and asks the upstreams you choose for every other name.
+A node starts as a cluster of one, and [others can join it](#run-three-nodes). It answers DNS for the zones you create through its management API, and asks the upstreams you choose for every other name.
 
 ## Start a node
 
@@ -42,11 +42,13 @@ You supply every secret that a node needs to start. Cadastre never generates or 
 
 5. Run `cadastre serve`, or `cadastre serve -bootstrap FILE` for a file elsewhere.
 
+To let other nodes join later, add `cluster.address` as in [Run three nodes](#run-three-nodes).
+
 Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addresses may ask at first; see [Choose who may ask](#choose-who-may-ask).
 
 ## The bootstrap file
 
-Every setting is required, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -56,13 +58,76 @@ Every setting is required, and every path is absolute. An unknown or invalid set
 | `api.listen` | IP addresses and ports for the API, such as `192.0.2.1:8443` or `[::]:8443`. Names are not accepted, because a node must start without DNS. |
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
+| `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
+
+## Run three nodes
+
+Three nodes keep taking changes when one of them is lost. Two are no safer than one for changes, because both are needed. Every node answers DNS and serves the API, and any of them takes a change: it passes it to the leader, and has it itself when the answer comes.
+
+1. Give the first node an address for the others in its bootstrap file, and restart it. A node that already has zones keeps them:
+
+   ```toml
+   [cluster]
+   address = "192.0.2.1:8444"
+   ```
+
+2. On the new machine, write a [bootstrap file](#the-bootstrap-file) with its own `node.id`, addresses and `cluster.address`. Copy the encryption key from the first node: it must be the same on all of them. The certificate can differ, and so can the emergency admin's password. Do not run `cadastre serve` yet, because that would make a cluster of its own.
+3. Check that you have a safe copy of the encryption key. Once the cluster has made its first join token, this key [cannot be changed](#the-encryption-key), and without it no node can start again.
+4. Create a join token on a node of the cluster. It works once, for an hour, or for as many minutes as `valid_minutes` says, up to 1440:
+
+   ```sh
+   curl --user admin --json '{}' https://dns-1.example.com:8443/v1/join-tokens
+   ```
+
+5. On the new machine, join through the `cluster.address` of any node. The command asks for the token, or reads it from a pipe. It needs no DNS. Run it as the user that the service runs as, because it writes to `data_dir`:
+
+   ```sh
+   cadastre join 192.0.2.1:8444
+   cadastre serve
+   ```
+
+The new node answers DNS once it has everything that the cluster has. Repeat steps 2, 4 and 5 for the third node. To see all of them:
+
+```sh
+curl --user admin https://dns-1.example.com:8443/v1/nodes
+```
+
+| `state` | Meaning |
+|---|---|
+| `joined` | The node has used its token, and has not started yet. |
+| `catching-up` | It is getting the cluster's state, and does not answer yet. |
+| `active` | It counts for the quorum, whether it can be reached now or not. |
+
+**What the port needs.** The nodes must reach each other's `cluster.address` over TCP, and nobody else has to. They use certificates from the cluster's own CA, which renew by themselves, and refuse everyone else. The clocks of the nodes may not differ by more than a month.
+
+**The token** names the cluster. The new node checks that it talks to that cluster before it sends the token. A token matches `cadastre_join_[A-Z2-7]{26}_[A-Z2-7]{52}` for a secret scanner. `GET /v1/join-tokens` lists those that still work, and `DELETE /v1/join-tokens/JOIN_TOKEN_ID` ends one early.
+
+**If joining fails,** the message says why, and the token still works unless the cluster had accepted the node. If the answer was lost after that, the node is in the list as `joined`: remove it, and join again with a new token and an empty `data_dir`.
+
+**Remove a node** with a request to any node, also to the one that goes:
+
+```sh
+curl --user admin -X DELETE https://dns-1.example.com:8443/v1/nodes/dns-3
+```
+
+It then stops, and `cadastre serve` exits with an error each time it is started. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it.
+
+Removing a node does not protect against someone who has stolen its disk with the encryption key. Build a new cluster with another encryption key then.
+
+**Move a node** to another address by changing `cluster.address` and restarting it, one node at a time, while the others run. With only two nodes that does not work, because neither can make changes without the other: remove the one that moves, and join it again.
+
+**Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
+
+**Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
 
 ## The encryption key
 
 A node that cannot decrypt the secrets in `data_dir` stops with a message that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
 
-To change the key while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without update keys has no secrets to decrypt, so it accepts any key.
+To change the key of a node that never made a join token, while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without secrets to decrypt accepts any key.
+
+Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed.
 
 ## Renew the certificate
 
@@ -476,7 +541,7 @@ The key's name needs the dot at its end here. The provider knows `hmac-sha256` a
 
 ## See who changed what
 
-The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
+The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, `join` for a [node that joined](#run-three-nodes), whose writer is its join token, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
 
 ```sh
 curl --user admin "$api/audit-history?object=www.home.example"
@@ -517,7 +582,7 @@ The history starts with the version of Cadastre that brought it. Earlier changes
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams).
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams), and the node answers [special names](#names-that-never-leave-the-network) itself.
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -557,13 +622,39 @@ curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}'
 
 - **The most specific rule wins.** With a second rule for `lab.ts.net`, the first one does not cover `nas.lab.ts.net`.
 - **No other upstream is ever asked** for these names, even when none of the rule's own answers. The client then gets [a stale answer](#answer-while-every-upstream-is-down) or SERVFAIL.
-- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers. Set it when you create a private resolver, or that is asked public names until you do.
+- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers, except [special names](#names-that-never-leave-the-network). Set it when you create a private resolver, or that is asked public names until you do.
 - **A plain upstream** that a rule names is asked for the rule's domain even while there are encrypted upstreams. It does not need `mix_with_encrypted`.
 - **Several upstreams** in one rule are asked in the order of their names, with the same failover as the default ones.
-- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
+- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`. Private ones [need a rule](#names-that-never-leave-the-network) to reach a router.
 - **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
 
 A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+
+## Names that never leave the network
+
+Some names mean nothing to a public resolver, and asking it would tell it about your internal addresses. The node answers these itself, and needs no upstream for them:
+
+| Name | Answer |
+|---|---|
+| Reverse names of private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fd00::/8`), of `100.64.0.0/10`, which Tailscale uses, and of loopback, link-local, documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `0.0.0.0/8`, `255.255.255.255` and `::` addresses | Does not exist |
+| `localhost` and names below it | `127.0.0.1` and `::1` |
+| `home.arpa`, `service.arpa`, `internal`, `test`, `invalid`, `local`, `onion`, `9.3.3.3.3.eth-addr.arpa`, and names below them | Does not exist |
+| `resolver.arpa` and names below it | No data |
+
+The own names of the reverse domains, `home.arpa` and `service.arpa` answer "no data". Only the DS records of `home.arpa` and `service.arpa` are asked upstream, which reveals nothing about your network.
+
+**Your zones and forwarding rules win.** Create a zone, such as `home.arpa` or `10.in-addr.arpa`, to hold such names yourself. [An overlay zone](#override-part-of-a-public-domain) does not send the special names that it lacks to the default upstreams: only a rule does that. To ask a router that knows the names of its DHCP clients, send it the reverse domain of your network with a forwarding rule:
+
+```sh
+curl --user admin --json '{"name": "router", "address": "192.168.1.1", "only_for_rules": true}' $api/upstreams
+curl --user admin --json '{"domain": "1.168.192.in-addr.arpa", "upstream_ids": ["UPSTREAM_ID"]}' $api/forwarding-rules
+```
+
+The rule is needed even if the router is already a default upstream. In that case, name that upstream in the rule. Each private range that you use needs its own rule, such as `d.f.ip6.arpa` for `fd00::/8`. A rule for a domain that the router serves, such as `internal`, works in the same way.
+
+**DNSSEC.** These answers are not signed. A client that validates DNSSEC itself can reject them, unless it leaves these domains out, as systemd-resolved does for most of them.
+
+A device can remember "does not exist" for up to 3 hours, so it may take that long to notice a new zone or rule. A [filtering policy](#filter-by-client-group) applies to special names too, so one that blocks every name (`.`) also blocks `localhost`.
 
 ## Answer while every upstream is down
 
@@ -935,4 +1026,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

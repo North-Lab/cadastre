@@ -97,6 +97,8 @@ type Node struct {
 	Address   string
 	// DNSAddresses take both UDP and TCP.
 	DNSAddresses []string
+	// ClusterAddress is where other nodes reach it, if they can.
+	ClusterAddress string
 
 	t      testing.TB
 	cmd    *exec.Cmd
@@ -119,7 +121,15 @@ func Start(t testing.TB, config *Config) *Node {
 	return n
 }
 
-func (n *Node) start() {
+func (n *Node) start() { n.startUntil("node ready") }
+
+// StartUnready starts a stopped node again and returns once its API listens.
+func (n *Node) StartUnready() {
+	n.t.Helper()
+	n.startUntil("API listening")
+}
+
+func (n *Node) startUntil(message string) {
 	n.t.Helper()
 	n.cmd = Command("serve", "-bootstrap", n.Config.Write(n.t))
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
@@ -132,12 +142,17 @@ func (n *Node) start() {
 	}
 	n.exited = make(chan struct{})
 	ready := make(chan listening, 1)
-	go n.follow(stderr, ready)
+	go n.follow(stderr, message, ready)
 
 	select {
 	case at := <-ready:
 		n.Addresses, n.DNSAddresses = at.api, at.dns
 		n.Address = n.Addresses[0]
+		if at.cluster != "" {
+			// The others know the node by this address, so it keeps it.
+			n.Config.Set("cluster.address", at.cluster)
+			n.ClusterAddress = at.cluster
+		}
 	case <-n.exited:
 		n.t.Fatalf("the node exited before it was ready: %s", n.cmd.ProcessState)
 	case <-time.After(deadline):
@@ -145,9 +160,12 @@ func (n *Node) start() {
 	}
 }
 
-type listening struct{ api, dns []string }
+type listening struct {
+	api, dns []string
+	cluster  string
+}
 
-func (n *Node) follow(stderr io.Reader, ready chan<- listening) {
+func (n *Node) follow(stderr io.Reader, message string, ready chan<- listening) {
 	defer close(n.exited)
 	var at listening
 	lines := bufio.NewReader(stderr)
@@ -159,10 +177,16 @@ func (n *Node) follow(stderr io.Reader, ready chan<- listening) {
 			switch event.Msg {
 			case "API listening":
 				at.api = append(at.api, event.Address)
+			case "cluster listening":
+				at.cluster = event.Address
 			case "DNS listening":
 				at.dns = append(at.dns, event.Address)
-			case "node ready":
-				ready <- at
+			}
+			if event.Msg == message {
+				select {
+				case ready <- at:
+				default:
+				}
 			}
 		}
 		if err != nil {
@@ -191,6 +215,20 @@ func (n *Node) Restart() {
 	n.t.Helper()
 	n.Stop()
 	n.start()
+}
+
+// Kill ends the node without a chance to clean up.
+func (n *Node) Kill() { n.kill() }
+
+// RequireExit waits until the node stops by itself, and returns its exit code.
+func (n *Node) RequireExit() int {
+	n.t.Helper()
+	select {
+	case <-n.exited:
+	case <-time.After(deadline):
+		n.t.Fatalf("the node was still running after %s", deadline)
+	}
+	return n.cmd.ProcessState.ExitCode()
 }
 
 func (n *Node) kill() {
