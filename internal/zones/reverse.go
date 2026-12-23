@@ -127,6 +127,40 @@ func (s *Store) reverseNamesOf(c Change) nameSet {
 	return names
 }
 
+// reverseNamesOfSteps does for an update of one zone what reverseNamesOf does for a change.
+func (s *Store) reverseNamesOfSteps(z *zone, steps []parsedStep) nameSet {
+	names, touched := nameSet{}, nameSet{}
+	for _, step := range steps {
+		if address, ok := step.value.Address(); ok {
+			names[wire.ReverseName(address)] = true
+		}
+		if touched[step.key] {
+			continue
+		}
+		touched[step.key] = true
+		if held := z.heldAt(step.key); held != nil {
+			for _, set := range held.sets {
+				for _, name := range set.parsed.reverseNames() {
+					names[name] = true
+				}
+			}
+		}
+	}
+	if !z.parsed.key.IsReverse() {
+		return names
+	}
+	// Going through the wanted names once for each step would block every lookup for long.
+	for name := range s.reverse.wanted {
+		for above, ok := name, true; ok; above, ok = above.Parent() {
+			if touched[above] {
+				names[name] = true
+				break
+			}
+		}
+	}
+	return names
+}
+
 func (s *Store) existing(set RecordSet) *recordSet {
 	if z := s.byID[set.ZoneID]; z != nil {
 		return z.sets[set.ID]
@@ -143,7 +177,11 @@ func (s *Store) checkNotGenerated(c Change) error {
 	if set == nil || !set.generated {
 		return nil
 	}
-	return problem.New(problem.Conflict, "", fmt.Sprintf("the record set is generated from the addresses of %s; change those record sets instead, or create a PTR record set for %q to replace it", strings.Join(set.Values, ", "), set.Name))
+	return problem.New(problem.Conflict, "", fmt.Sprintf("%s, or create a PTR record set for %q to replace it", generatedRefusal(set), set.Name))
+}
+
+func generatedRefusal(set *recordSet) string {
+	return fmt.Sprintf("the record set is generated from the addresses of %s; change those record sets instead", strings.Join(set.Values, ", "))
 }
 
 // lift takes the generated record sets of these names away, so that none is in
@@ -157,43 +195,36 @@ func (s *Store) lift(names nameSet) map[wire.Name]*recordSet {
 		}
 		lifted[name] = set
 		delete(s.reverse.generated, name)
-		z := s.byID[set.ZoneID]
-		labels, _ := name.LabelsBelow(z.parsed.key)
-		delete(z.sets, set.ID)
-		z.apex.remove(labels, wire.TypePTR)
+		s.byID[set.ZoneID].remove(set)
 	}
 	return lifted
 }
 
-// settle generates the record sets of these names, and raises the serial number
-// of each zone in which they differ from those that were lifted.
-func (s *Store) settle(names nameSet, lifted map[wire.Name]*recordSet) {
-	changed := map[string]bool{}
+// settle generates the record sets of these names. It returns the zones in which
+// they differ from those that were lifted, which need a new serial number.
+func (s *Store) settle(names nameSet, lifted map[wire.Name]*recordSet) map[*zone]bool {
+	changed := map[*zone]bool{}
 	for name := range names {
 		before := lifted[name]
 		// An error is not lost: checkReverse gives it to every reader.
 		after, _ := s.generate(name)
 		if after != nil {
-			z := s.byID[after.ZoneID]
-			labels, _ := name.LabelsBelow(z.parsed.key)
-			z.sets[after.ID] = after
-			z.apex.add(labels, after)
+			s.byID[after.ZoneID].put(after)
 			s.reverse.generated[name] = after
 		}
 		if before != nil && after != nil && before.ZoneID == after.ZoneID && before.sameSettings(after.RecordSet) {
 			continue
 		}
 		for _, set := range []*recordSet{before, after} {
-			if set != nil {
-				changed[set.ZoneID] = true
+			if set == nil {
+				continue
+			}
+			if z := s.byID[set.ZoneID]; z != nil {
+				changed[z] = true
 			}
 		}
 	}
-	for id := range changed {
-		if z := s.byID[id]; z != nil {
-			z.changed()
-		}
-	}
+	return changed
 }
 
 // generate returns the record set that a reverse name should have, or nil. The

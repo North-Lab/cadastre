@@ -42,7 +42,7 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	served := make(chan error, 1)
 	go func() {
-		served <- listener.Serve(ctx, func(Query) Response { return Response{Answer: tooLarge} }, slog.New(slog.NewTextHandler(&logged, nil)))
+		served <- listener.Serve(ctx, Handlers{Query: func(Query) Response { return Response{Answer: tooLarge} }}, slog.New(slog.NewTextHandler(&logged, nil)))
 	}()
 
 	connection, err := net.Dial("tcp", listener.Addr())

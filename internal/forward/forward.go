@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/North-Lab/cadastre/internal/logs"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -28,7 +28,6 @@ const (
 	// While upstreams are silent, questions pile up. Each takes a goroutine and
 	// maybe a socket, so there has to be a limit.
 	maxWaiting = 4096
-	logEvery   = time.Minute
 	// These are the values that RFC 8767, sections 4 and 5, recommends for the TTL
 	// of a stale answer, for how long a client waits before it gets one, and for
 	// how long a failed refresh is not tried again.
@@ -58,8 +57,8 @@ type Answerer struct {
 	cache          *cache
 	flights        singleflight.Group
 	waiting        chan struct{}
-	tooManyWaiting throttle
-	noneAnswered   throttle
+	tooManyWaiting logs.Throttle
+	noneAnswered   logs.Throttle
 	answerTimeout  time.Duration
 	attemptTimeout time.Duration
 	patience       time.Duration
@@ -258,17 +257,8 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 }
 
 // warn logs a problem unless its throttle says that it was logged lately.
-func (a *Answerer) warn(t *throttle, message string, attributes ...any) {
-	if a.ctx.Err() == nil && t.allows(time.Now()) {
+func (a *Answerer) warn(t *logs.Throttle, message string, attributes ...any) {
+	if a.ctx.Err() == nil && t.Allows(time.Now()) {
 		a.log.Warn(message, attributes...)
 	}
-}
-
-// throttle limits how often one problem is logged, because each client can
-// cause many. Each problem needs its own, or one would hide another.
-type throttle struct{ last atomic.Pointer[time.Time] }
-
-func (t *throttle) allows(now time.Time) bool {
-	last := t.last.Load()
-	return (last == nil || now.Sub(*last) >= logEvery) && t.last.CompareAndSwap(last, &now)
 }

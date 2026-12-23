@@ -112,7 +112,9 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Applied, error) {
 	names := s.reverseNamesOf(c)
 	lifted := s.lift(names)
 	z, set, err := s.change(writer, c)
-	s.settle(names, lifted)
+	for zone := range s.settle(names, lifted) {
+		zone.changed()
+	}
 	if err != nil {
 		return Applied{}, err
 	}
@@ -300,8 +302,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (*recordSet, error) {
 		return nil, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	set := &recordSet{RecordSet: wanted, parsed: parsed}
-	z.sets[set.ID] = set
-	z.apex.add(labels, set)
+	z.put(set)
 	s.reverse.want(set)
 	z.changed()
 	return set, nil
@@ -437,9 +438,7 @@ func (s *Store) deleteRecordSet(writer owners.Owner, zoneID, id string) error {
 	if err := set.checkWriter(writer); err != nil {
 		return err
 	}
-	labels, _ := set.parsed.key.LabelsBelow(z.parsed.key)
-	delete(z.sets, id)
-	z.apex.remove(labels, set.parsed.recordType)
+	z.remove(set)
 	s.reverse.unwant(set)
 	z.changed()
 	return nil

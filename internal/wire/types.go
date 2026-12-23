@@ -2,6 +2,8 @@ package wire
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"codeberg.org/miekg/dns"
 )
@@ -161,6 +163,23 @@ func ParseType(text string) (Type, error) {
 	}
 	return 0, fmt.Errorf("%q is not a supported record type", text)
 }
+
+// ParseAnyType reads what String writes, also for a type that no record set can
+// have or that got its name since.
+func ParseAnyType(text string) (Type, error) {
+	if t, ok := dns.StringToType[text]; ok {
+		return Type(t), nil
+	}
+	if digits, ok := strings.CutPrefix(text, "TYPE"); ok {
+		if t, err := strconv.ParseUint(digits, 10, 16); err == nil {
+			return Type(t), nil
+		}
+	}
+	return 0, fmt.Errorf("%q is not a record type", text)
+}
+
+// IsStored reports whether a record set can have the type.
+func (t Type) IsStored() bool { return storedTypes[t].expected != "" }
 
 // IsForOneAnswer reports whether a question of this type asks for records that
 // fit in one answer. The others are transfers and types that only have a

@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/updatekeys"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -23,7 +24,10 @@ import (
 // login records that someone logged in, and changes nothing else.
 type login struct{}
 
-const loginAction = "log-in"
+const (
+	loginAction  = "log-in"
+	updateAction = "update-record-sets"
+)
 
 // held is an object as the audit history shows it. The value is nil for one
 // that does not exist.
@@ -48,6 +52,14 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	if entry.Login != nil {
 		record(audit.Entry{Object: audit.Object{Kind: audit.Kind(entry.Writer.Kind), Name: entry.Writer.Name}})
 	}
+	if entry.Update != nil {
+		applied, err := s.applyUpdate(*entry.Update)
+		if err != nil {
+			return nil, err
+		}
+		entry.Writer = applied.writer
+		return applied.outcome, s.recordUpdate(applied, record)
+	}
 
 	touched, err := s.touchedBy(entry)
 	if err != nil {
@@ -68,25 +80,49 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 		return change, err
 	}
 	for i, object := range touched {
-		was := before[i]
 		is, err := s.held(object)
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Equal(was.value, is.value) && was.secret == is.secret {
-			continue
-		}
-		if is.value != nil {
-			object = is.object
-		} else {
-			object = was.object
-		}
-		record(audit.Entry{
-			Object: object, Before: was.value, After: is.value,
-			SecretChanged: is.value != nil && was.secret != is.secret,
-		})
+		recordDifference(record, before[i], is)
 	}
 	return change, nil
+}
+
+func recordDifference(record func(audit.Entry), was, is held) {
+	if bytes.Equal(was.value, is.value) && was.secret == is.secret {
+		return
+	}
+	object := is.object
+	if is.value == nil {
+		object = was.object
+	}
+	record(audit.Entry{
+		Object: object, Before: was.value, After: is.value,
+		SecretChanged: is.value != nil && was.secret != is.secret,
+	})
+}
+
+func (s *replicatedState) recordUpdate(applied appliedUpdate, record func(audit.Entry)) error {
+	if notOwned := applied.outcome.NotOwned; notOwned != nil {
+		blocking, err := s.held(recordSetObject(zones.RecordSet{ID: notOwned.RecordSetID, ZoneID: notOwned.ZoneID}))
+		if err != nil {
+			return err
+		}
+		record(audit.Entry{Object: blocking.object, Refused: &notOwned.Refusal})
+	}
+	for _, set := range applied.changed {
+		was, err := heldRecordSet(set.Before)
+		if err != nil {
+			return err
+		}
+		is, err := heldRecordSet(set.After)
+		if err != nil {
+			return err
+		}
+		recordDifference(record, was, is)
+	}
+	return nil
 }
 
 func (s *replicatedState) prune(now time.Time) {
@@ -120,6 +156,10 @@ func (e logEntry) action() string {
 		return string(e.Filtering.Operation)
 	case e.Tokens != nil:
 		return string(e.Tokens.Operation)
+	case e.UpdateKeys != nil:
+		return string(e.UpdateKeys.Operation)
+	case e.Update != nil:
+		return updateAction
 	case e.Identity != nil:
 		return string(e.Identity.Operation)
 	default:
@@ -128,9 +168,9 @@ func (e logEntry) action() string {
 }
 
 // touchedBy returns every object that the change can make different, in the
-// same order on every node. The first is the one that the change names. Only a
-// login touches none: any other change without one is an error, or it would be
-// applied without an entry.
+// same order on every node. The first is the one that the change names. A login
+// touches none. Any other change without one is an error, or it would be applied
+// without an entry. A DNS update says itself what it changed.
 func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 	switch {
 	case entry.Zones != nil:
@@ -143,6 +183,8 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return touchedInFiltering(*entry.Filtering)
 	case entry.Tokens != nil:
 		return s.touchedWithTokens(*entry.Tokens)
+	case entry.UpdateKeys != nil:
+		return s.touchedWithUpdateKeys(*entry.UpdateKeys)
 	case entry.Identity != nil:
 		return s.touchedInIdentity(*entry.Identity, entry.Time)
 	case entry.Login != nil:
@@ -241,15 +283,42 @@ func (s *replicatedState) touchedWithTokens(change tokens.Change) ([]audit.Objec
 	if change.Token == nil {
 		return nil, noTouched(change.Operation)
 	}
-	touched := []audit.Object{tokenObject(*change.Token)}
+	object := tokenObject(*change.Token)
+	if change.Operation != tokens.ReplaceToken {
+		return []audit.Object{object}, nil
+	}
 	existing, err := s.tokens.Token(change.Token.ID)
-	if err := unlessNotFound(err); err != nil {
-		return nil, err
+	return s.withOwned(object, existing.Identity(), change.Token.Identity(), err)
+}
+
+// withOwned returns the object that a replacement names. If that gives it another
+// identity, what the old one owns comes along, which can include the object
+// itself. The error is that of finding the object as it was.
+func (s *replicatedState) withOwned(object audit.Object, from, to owners.Owner, err error) ([]audit.Object, error) {
+	if err != nil || from == to {
+		return []audit.Object{object}, unlessNotFound(err)
 	}
-	if err != nil || change.Operation != tokens.ReplaceToken || existing.Name == change.Token.Name {
-		return touched, nil
+	others := slices.DeleteFunc(s.ownedBy(from), func(o audit.Object) bool { return o == object })
+	return append([]audit.Object{object}, others...), nil
+}
+
+// touchedWithUpdateKeys includes what a key owns when it gets another name. A new
+// spelling of the same name changes no owner.
+func (s *replicatedState) touchedWithUpdateKeys(change updatekeys.Change) ([]audit.Object, error) {
+	switch change.Operation {
+	case updatekeys.CreateKey, updatekeys.ReplaceKey, updatekeys.DeleteKey, updatekeys.TakeOverKey:
+	default:
+		return nil, noTouched(change.Operation)
 	}
-	return append(touched, slices.DeleteFunc(s.ownedBy(existing.Identity()), func(o audit.Object) bool { return o == touched[0] })...), nil
+	if change.Key == nil {
+		return nil, noTouched(change.Operation)
+	}
+	object := updateKeyObject(*change.Key)
+	if change.Operation != updatekeys.ReplaceKey {
+		return []audit.Object{object}, nil
+	}
+	existing, err := s.updateKeys.Key(change.Key.ID)
+	return s.withOwned(object, existing.Identity(), change.Key.Identity(), err)
 }
 
 // touchedInIdentity includes the sessions that a change can end. One that has
@@ -325,6 +394,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, token := range s.tokens.OwnedBy(owner) {
 		owned = append(owned, tokenObject(token))
 	}
+	for _, key := range s.updateKeys.OwnedBy(owner) {
+		owned = append(owned, updateKeyObject(key))
+	}
 	if s.identity.OwnedBy(owner) {
 		owned = append(owned, identityProviderObject)
 	}
@@ -361,6 +433,10 @@ func policyObject(p filtering.Policy) audit.Object {
 
 func tokenObject(t tokens.Token) audit.Object { return audit.Object{Kind: audit.APIToken, ID: t.ID} }
 
+func updateKeyObject(k updatekeys.Key) audit.Object {
+	return audit.Object{Kind: audit.UpdateKey, ID: k.ID}
+}
+
 func sessionObject(s identity.Session) audit.Object {
 	return audit.Object{Kind: audit.Session, ID: s.ID}
 }
@@ -387,10 +463,11 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		object.Name = zone.Name
 		value = zoneValue{Zone: zone, Overlay: zone.Overlay}
 	case audit.RecordSet:
-		var set zones.ShownRecordSet
-		set, err = s.zones.RecordSet(object.ZoneID, object.ID)
-		object.Name, object.Type = set.Name, set.Type
-		value = recordSetValue{set.RecordSet, set.ReverseRecords}
+		set, err := s.zones.RecordSet(object.ZoneID, object.ID)
+		if err != nil {
+			return held{object: object}, unlessNotFound(err)
+		}
+		return heldRecordSet(&set.RecordSet)
 	case audit.Upstream:
 		var upstream settings.Upstream
 		upstream, err = s.settings.Upstream(object.ID)
@@ -431,6 +508,12 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		object.Name, secret = token.Name, token.Hash
 		token.Hash = ""
 		value = token
+	case audit.UpdateKey:
+		var key updatekeys.Key
+		key, err = s.updateKeys.Key(object.ID)
+		object.Name, secret = key.Name, key.SealedSecret
+		key.SealedSecret = ""
+		value = key
 	case audit.IdentityProvider:
 		var provider identity.Provider
 		provider, err = s.identity.Provider()
@@ -450,6 +533,17 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 	}
 	encoded, err := json.Marshal(value)
 	return held{object, encoded, secret}, err
+}
+
+// heldRecordSet takes nil for one that does not exist.
+func heldRecordSet(set *zones.RecordSet) (held, error) {
+	if set == nil {
+		return held{}, nil
+	}
+	object := recordSetObject(*set)
+	object.Name, object.Type = set.Name, set.Type
+	encoded, err := json.Marshal(recordSetValue{*set, set.ReverseRecords})
+	return held{object: object, value: encoded}, err
 }
 
 // zoneValue leaves out the serial number, which every change to a record set

@@ -66,6 +66,27 @@ func (e AuditRetentionId) Valid() bool {
 	}
 }
 
+// Defines values for ChangedUpdateKeyAlgorithm.
+const (
+	ChangedUpdateKeyAlgorithmHmacSha256 ChangedUpdateKeyAlgorithm = "hmac-sha256"
+	ChangedUpdateKeyAlgorithmHmacSha384 ChangedUpdateKeyAlgorithm = "hmac-sha384"
+	ChangedUpdateKeyAlgorithmHmacSha512 ChangedUpdateKeyAlgorithm = "hmac-sha512"
+)
+
+// Valid indicates whether the value is a known member of the ChangedUpdateKeyAlgorithm enum.
+func (e ChangedUpdateKeyAlgorithm) Valid() bool {
+	switch e {
+	case ChangedUpdateKeyAlgorithmHmacSha256:
+		return true
+	case ChangedUpdateKeyAlgorithmHmacSha384:
+		return true
+	case ChangedUpdateKeyAlgorithmHmacSha512:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ClientAccessId.
 const (
 	ClientAccessIdClientAccess ClientAccessId = "client-access"
@@ -198,6 +219,27 @@ func (e IdentityProviderId) Valid() bool {
 	}
 }
 
+// Defines values for NewUpdateKeyAlgorithm.
+const (
+	NewUpdateKeyAlgorithmHmacSha256 NewUpdateKeyAlgorithm = "hmac-sha256"
+	NewUpdateKeyAlgorithmHmacSha384 NewUpdateKeyAlgorithm = "hmac-sha384"
+	NewUpdateKeyAlgorithmHmacSha512 NewUpdateKeyAlgorithm = "hmac-sha512"
+)
+
+// Valid indicates whether the value is a known member of the NewUpdateKeyAlgorithm enum.
+func (e NewUpdateKeyAlgorithm) Valid() bool {
+	switch e {
+	case NewUpdateKeyAlgorithmHmacSha256:
+		return true
+	case NewUpdateKeyAlgorithmHmacSha384:
+		return true
+	case NewUpdateKeyAlgorithmHmacSha512:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionRole.
 const (
 	SessionRoleAdmin    SessionRole = "admin"
@@ -225,6 +267,27 @@ const (
 func (e StaleAnswersId) Valid() bool {
 	switch e {
 	case StaleAnswersIdStaleAnswers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UpdateKeyAlgorithm.
+const (
+	UpdateKeyAlgorithmHmacSha256 UpdateKeyAlgorithm = "hmac-sha256"
+	UpdateKeyAlgorithmHmacSha384 UpdateKeyAlgorithm = "hmac-sha384"
+	UpdateKeyAlgorithmHmacSha512 UpdateKeyAlgorithm = "hmac-sha512"
+)
+
+// Valid indicates whether the value is a known member of the UpdateKeyAlgorithm enum.
+func (e UpdateKeyAlgorithm) Valid() bool {
+	switch e {
+	case UpdateKeyAlgorithmHmacSha256:
+		return true
+	case UpdateKeyAlgorithmHmacSha384:
+		return true
+	case UpdateKeyAlgorithmHmacSha512:
 		return true
 	default:
 		return false
@@ -324,7 +387,7 @@ type APITokenSettingsRole string
 
 // AuditEntry defines model for AuditEntry.
 type AuditEntry struct {
-	// Action What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session.
+	// Action What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. replace-update-key does the same. A signed DNS update is update-record-sets. A login of the emergency admin is log-in, and one of a person is create-session.
 	//
 	// Examples: replace-record-set
 	Action string `json:"action"`
@@ -352,7 +415,7 @@ type AuditEntry struct {
 	// Refused Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
 	Refused *string `json:"refused,omitempty"`
 
-	// Route The way the request came in: api. Later versions have more routes.
+	// Route The way the request came in: api, or dns-update for a signed DNS update. Later versions have more routes.
 	//
 	// Examples: api
 	Route string `json:"route"`
@@ -363,7 +426,7 @@ type AuditEntry struct {
 	// Time When the node that took the request passed it on, by that node's clock.
 	Time time.Time `json:"time"`
 
-	// Writer Who sent the request.
+	// Writer Who sent the request. For a DNS update, the update key that signed it.
 	Writer Owner `json:"writer"`
 }
 
@@ -380,7 +443,7 @@ type AuditHistory struct {
 type AuditObject struct {
 	Id *string `json:"id,omitempty"`
 
-	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
 	//
 	// Examples: record-set
 	Kind string `json:"kind"`
@@ -433,6 +496,38 @@ type AuditRetentionSettings struct {
 	// Examples: 32
 	MaxSizeMib int32 `json:"max_size_mib"`
 }
+
+// ChangedUpdateKey defines model for ChangedUpdateKey.
+type ChangedUpdateKey struct {
+	// Algorithm How the key signs. A message signed in another way is refused.
+	Algorithm *ChangedUpdateKeyAlgorithm `json:"algorithm,omitempty"`
+
+	// Name The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it.
+	//
+	// Examples: external-dns
+	Name string `json:"name"`
+
+	// Names The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+	//
+	// Examples: ["*.apps.home.example"]
+	Names *[]string `json:"names,omitempty"`
+
+	// Secret A new secret, in base64, of at least 16 bytes. Without it, the key keeps its secret.
+	Secret *string `json:"secret,omitempty"`
+
+	// Types The record types that the key may change. Without this list, it may change every type.
+	//
+	// Examples: ["A","TXT"]
+	Types *[]string `json:"types,omitempty"`
+
+	// Zones The names of the zones that the key may change. They need not exist yet.
+	//
+	// Examples: ["home.example"]
+	Zones []string `json:"zones"`
+}
+
+// ChangedUpdateKeyAlgorithm How the key signs. A message signed in another way is refused.
+type ChangedUpdateKeyAlgorithm string
 
 // ClientAccess defines model for ClientAccess.
 type ClientAccess struct {
@@ -812,6 +907,38 @@ type NewSession struct {
 	IdToken string `json:"id_token"`
 }
 
+// NewUpdateKey defines model for NewUpdateKey.
+type NewUpdateKey struct {
+	// Algorithm How the key signs. A message signed in another way is refused.
+	Algorithm *NewUpdateKeyAlgorithm `json:"algorithm,omitempty"`
+
+	// Name The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it.
+	//
+	// Examples: external-dns
+	Name string `json:"name"`
+
+	// Names The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+	//
+	// Examples: ["*.apps.home.example"]
+	Names *[]string `json:"names,omitempty"`
+
+	// Secret The secret, in base64, of at least 16 bytes. No request shows it again.
+	Secret string `json:"secret"`
+
+	// Types The record types that the key may change. Without this list, it may change every type.
+	//
+	// Examples: ["A","TXT"]
+	Types *[]string `json:"types,omitempty"`
+
+	// Zones The names of the zones that the key may change. They need not exist yet.
+	//
+	// Examples: ["home.example"]
+	Zones []string `json:"zones"`
+}
+
+// NewUpdateKeyAlgorithm How the key signs. A message signed in another way is refused.
+type NewUpdateKeyAlgorithm string
+
 // NodeStatus defines model for NodeStatus.
 type NodeStatus struct {
 	Id string `json:"id"`
@@ -819,7 +946,7 @@ type NodeStatus struct {
 
 // Owner defines model for Owner.
 type Owner struct {
-	// Kind What the owner is: emergency-admin, api-token or person. Later versions have more kinds.
+	// Kind What the owner is: emergency-admin, api-token, update-key or person. Later versions have more kinds.
 	//
 	// Examples: api-token
 	Kind string `json:"kind"`
@@ -977,6 +1104,49 @@ type Status struct {
 
 	// Nodes Every node in the cluster.
 	Nodes []NodeStatus `json:"nodes"`
+}
+
+// UpdateKey defines model for UpdateKey.
+type UpdateKey struct {
+	// Algorithm How the key signs. A message signed in another way is refused.
+	Algorithm *UpdateKeyAlgorithm `json:"algorithm,omitempty"`
+
+	// Id Never changes.
+	Id string `json:"id"`
+
+	// Name The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it.
+	//
+	// Examples: external-dns
+	Name string `json:"name"`
+
+	// Names The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+	//
+	// Examples: ["*.apps.home.example"]
+	Names *[]string `json:"names,omitempty"`
+
+	// Owner Who created the update key or took it over. Nobody else can change or delete it.
+	Owner *Owner `json:"owner,omitempty"`
+
+	// SecretVersion Increases when the secret changes, which nothing else shows.
+	SecretVersion int64 `json:"secret_version"`
+
+	// Types The record types that the key may change. Without this list, it may change every type.
+	//
+	// Examples: ["A","TXT"]
+	Types *[]string `json:"types,omitempty"`
+
+	// Zones The names of the zones that the key may change. They need not exist yet.
+	//
+	// Examples: ["home.example"]
+	Zones []string `json:"zones"`
+}
+
+// UpdateKeyAlgorithm How the key signs. A message signed in another way is refused.
+type UpdateKeyAlgorithm string
+
+// UpdateKeyList defines model for UpdateKeyList.
+type UpdateKeyList struct {
+	UpdateKeys []UpdateKey `json:"update_keys"`
 }
 
 // Upstream defines model for Upstream.
@@ -1201,6 +1371,12 @@ type CreateStaleAnswersJSONRequestBody = StaleAnswersSettings
 // ReplaceStaleAnswersJSONRequestBody defines body for ReplaceStaleAnswers for application/json ContentType.
 type ReplaceStaleAnswersJSONRequestBody = StaleAnswersSettings
 
+// CreateUpdateKeyJSONRequestBody defines body for CreateUpdateKey for application/json ContentType.
+type CreateUpdateKeyJSONRequestBody = NewUpdateKey
+
+// ReplaceUpdateKeyJSONRequestBody defines body for ReplaceUpdateKey for application/json ContentType.
+type ReplaceUpdateKeyJSONRequestBody = ChangedUpdateKey
+
 // CreateUpstreamJSONRequestBody defines body for CreateUpstream for application/json ContentType.
 type CreateUpstreamJSONRequestBody = UpstreamSettings
 
@@ -1357,7 +1533,7 @@ type ClientInterface interface {
 
 	// ListAuditHistory Who changed what
 	//
-	// One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+	// One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
 	//
 	// Corresponds with GET /v1/audit-history (the `ListAuditHistory` operationId).
 	ListAuditHistory(ctx context.Context, params *ListAuditHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1892,6 +2068,66 @@ type ClientInterface interface {
 	// Corresponds with GET /v1/status (the `GetStatus` operationId).
 	GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListUpdateKeys Every update key
+	//
+	// Corresponds with GET /v1/update-keys (the `ListUpdateKeys` operationId).
+	ListUpdateKeys(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateUpdateKeyWithBody Create an update key
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+	CreateUpdateKeyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateUpdateKey Create an update key
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+	CreateUpdateKey(ctx context.Context, body CreateUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteUpdateKey Delete an update key
+	//
+	// The key stops working at once. What it made stays, and a new key of the same name owns that.
+	//
+	// Corresponds with DELETE /v1/update-keys/{update_key_id} (the `DeleteUpdateKey` operationId).
+	DeleteUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetUpdateKey One update key
+	//
+	// Corresponds with GET /v1/update-keys/{update_key_id} (the `GetUpdateKey` operationId).
+	GetUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceUpdateKeyWithBody Replace an update key's settings
+	//
+	// A key with a new name keeps what it owns.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+	ReplaceUpdateKeyWithBody(ctx context.Context, updateKeyId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceUpdateKey Replace an update key's settings
+	//
+	// A key with a new name keeps what it owns.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+	ReplaceUpdateKey(ctx context.Context, updateKeyId string, body ReplaceUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverUpdateKey Become an update key's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Corresponds with POST /v1/update-keys/{update_key_id}/takeover (the `TakeOverUpdateKey` operationId).
+	TakeOverUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListUpstreams Every upstream, in the order of their names
 	//
 	// Corresponds with GET /v1/upstreams (the `ListUpstreams` operationId).
@@ -2206,7 +2442,7 @@ func (c *Client) TakeOverApiToken(ctx context.Context, tokenId string, reqEditor
 
 // ListAuditHistory Who changed what
 //
-// One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+// One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
 //
 // Corresponds with GET /v1/audit-history (the `ListAuditHistory` operationId).
 func (c *Client) ListAuditHistory(ctx context.Context, params *ListAuditHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3481,6 +3717,146 @@ func (c *Client) TakeOverStaleAnswers(ctx context.Context, reqEditors ...Request
 // Corresponds with GET /v1/status (the `GetStatus` operationId).
 func (c *Client) GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListUpdateKeys Every update key
+//
+// Corresponds with GET /v1/update-keys (the `ListUpdateKeys` operationId).
+func (c *Client) ListUpdateKeys(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListUpdateKeysRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateUpdateKeyWithBody Create an update key
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+func (c *Client) CreateUpdateKeyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateUpdateKeyRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateUpdateKey Create an update key
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+func (c *Client) CreateUpdateKey(ctx context.Context, body CreateUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateUpdateKeyRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteUpdateKey Delete an update key
+//
+// The key stops working at once. What it made stays, and a new key of the same name owns that.
+//
+// Corresponds with DELETE /v1/update-keys/{update_key_id} (the `DeleteUpdateKey` operationId).
+func (c *Client) DeleteUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteUpdateKeyRequest(c.Server, updateKeyId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetUpdateKey One update key
+//
+// Corresponds with GET /v1/update-keys/{update_key_id} (the `GetUpdateKey` operationId).
+func (c *Client) GetUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetUpdateKeyRequest(c.Server, updateKeyId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceUpdateKeyWithBody Replace an update key's settings
+//
+// A key with a new name keeps what it owns.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+func (c *Client) ReplaceUpdateKeyWithBody(ctx context.Context, updateKeyId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceUpdateKeyRequestWithBody(c.Server, updateKeyId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceUpdateKey Replace an update key's settings
+//
+// A key with a new name keeps what it owns.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+func (c *Client) ReplaceUpdateKey(ctx context.Context, updateKeyId string, body ReplaceUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceUpdateKeyRequest(c.Server, updateKeyId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverUpdateKey Become an update key's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Corresponds with POST /v1/update-keys/{update_key_id}/takeover (the `TakeOverUpdateKey` operationId).
+func (c *Client) TakeOverUpdateKey(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverUpdateKeyRequest(c.Server, updateKeyId)
 	if err != nil {
 		return nil, err
 	}
@@ -6096,6 +6472,222 @@ func NewGetStatusRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewListUpdateKeysRequest constructs an http.Request for the ListUpdateKeys method
+func NewListUpdateKeysRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateUpdateKeyRequest calls the generic CreateUpdateKey builder with application/json body
+func NewCreateUpdateKeyRequest(server string, body CreateUpdateKeyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateUpdateKeyRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateUpdateKeyRequestWithBody constructs an http.Request for the CreateUpdateKey method, with any body, and a specified content type
+func NewCreateUpdateKeyRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteUpdateKeyRequest constructs an http.Request for the DeleteUpdateKey method
+func NewDeleteUpdateKeyRequest(server string, updateKeyId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "update_key_id", updateKeyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetUpdateKeyRequest constructs an http.Request for the GetUpdateKey method
+func NewGetUpdateKeyRequest(server string, updateKeyId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "update_key_id", updateKeyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewReplaceUpdateKeyRequest calls the generic ReplaceUpdateKey builder with application/json body
+func NewReplaceUpdateKeyRequest(server string, updateKeyId string, body ReplaceUpdateKeyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReplaceUpdateKeyRequestWithBody(server, updateKeyId, "application/json", bodyReader)
+}
+
+// NewReplaceUpdateKeyRequestWithBody constructs an http.Request for the ReplaceUpdateKey method, with any body, and a specified content type
+func NewReplaceUpdateKeyRequestWithBody(server string, updateKeyId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "update_key_id", updateKeyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewTakeOverUpdateKeyRequest constructs an http.Request for the TakeOverUpdateKey method
+func NewTakeOverUpdateKeyRequest(server string, updateKeyId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "update_key_id", updateKeyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/update-keys/" + pathParam0 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListUpstreamsRequest constructs an http.Request for the ListUpstreams method
 func NewListUpstreamsRequest(server string) (*http.Request, error) {
 	var err error
@@ -6956,7 +7548,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListAuditHistoryWithResponse Who changed what
 	//
-	// One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+	// One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7564,6 +8156,74 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /v1/status (the `GetStatus` operationId).
 	GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusResponse, error)
+
+	// ListUpdateKeysWithResponse Every update key
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/update-keys (the `ListUpdateKeys` operationId).
+	ListUpdateKeysWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListUpdateKeysResponse, error)
+
+	// CreateUpdateKeyWithBodyWithResponse Create an update key
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+	CreateUpdateKeyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateUpdateKeyResponse, error)
+
+	// CreateUpdateKeyWithResponse Create an update key
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+	CreateUpdateKeyWithResponse(ctx context.Context, body CreateUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateUpdateKeyResponse, error)
+
+	// DeleteUpdateKeyWithResponse Delete an update key
+	//
+	// The key stops working at once. What it made stays, and a new key of the same name owns that.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /v1/update-keys/{update_key_id} (the `DeleteUpdateKey` operationId).
+	DeleteUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*DeleteUpdateKeyResponse, error)
+
+	// GetUpdateKeyWithResponse One update key
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/update-keys/{update_key_id} (the `GetUpdateKey` operationId).
+	GetUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*GetUpdateKeyResponse, error)
+
+	// ReplaceUpdateKeyWithBodyWithResponse Replace an update key's settings
+	//
+	// A key with a new name keeps what it owns.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+	ReplaceUpdateKeyWithBodyWithResponse(ctx context.Context, updateKeyId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceUpdateKeyResponse, error)
+
+	// ReplaceUpdateKeyWithResponse Replace an update key's settings
+	//
+	// A key with a new name keeps what it owns.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+	ReplaceUpdateKeyWithResponse(ctx context.Context, updateKeyId string, body ReplaceUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceUpdateKeyResponse, error)
+
+	// TakeOverUpdateKeyWithResponse Become an update key's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/update-keys/{update_key_id}/takeover (the `TakeOverUpdateKey` operationId).
+	TakeOverUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*TakeOverUpdateKeyResponse, error)
 
 	// ListUpstreamsWithResponse Every upstream, in the order of their names
 	//
@@ -13068,6 +13728,546 @@ func (r GetStatusResponse) ContentType() string {
 	return ""
 }
 
+type ListUpdateKeysResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UpdateKeyList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListUpdateKeysResponse) GetJSON200() *UpdateKeyList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListUpdateKeysResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListUpdateKeysResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListUpdateKeysResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListUpdateKeysResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListUpdateKeysResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListUpdateKeysResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListUpdateKeysResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListUpdateKeysResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListUpdateKeysResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateUpdateKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UpdateKey
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *UpdateKey
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateUpdateKeyResponse) GetJSON200() *UpdateKey {
+	return r.JSON200
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateUpdateKeyResponse) GetJSON201() *UpdateKey {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateUpdateKeyResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateUpdateKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateUpdateKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateUpdateKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateUpdateKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteUpdateKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteUpdateKeyResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteUpdateKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteUpdateKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteUpdateKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteUpdateKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetUpdateKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UpdateKey
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetUpdateKeyResponse) GetJSON200() *UpdateKey {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetUpdateKeyResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetUpdateKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetUpdateKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetUpdateKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetUpdateKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReplaceUpdateKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UpdateKey
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReplaceUpdateKeyResponse) GetJSON200() *UpdateKey {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReplaceUpdateKeyResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ReplaceUpdateKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReplaceUpdateKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReplaceUpdateKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReplaceUpdateKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverUpdateKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UpdateKey
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverUpdateKeyResponse) GetJSON200() *UpdateKey {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverUpdateKeyResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverUpdateKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverUpdateKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverUpdateKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverUpdateKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListUpstreamsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -14884,7 +16084,7 @@ func (c *ClientWithResponses) TakeOverApiTokenWithResponse(ctx context.Context, 
 
 // ListAuditHistoryWithResponse Who changed what
 //
-// One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+// One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -15941,6 +17141,122 @@ func (c *ClientWithResponses) GetStatusWithResponse(ctx context.Context, reqEdit
 		return nil, err
 	}
 	return ParseGetStatusResponse(rsp)
+}
+
+// ListUpdateKeysWithResponse Every update key
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/update-keys (the `ListUpdateKeys` operationId).
+func (c *ClientWithResponses) ListUpdateKeysWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListUpdateKeysResponse, error) {
+	rsp, err := c.ListUpdateKeys(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListUpdateKeysResponse(rsp)
+}
+
+// CreateUpdateKeyWithBodyWithResponse Create an update key
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+func (c *ClientWithResponses) CreateUpdateKeyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateUpdateKeyResponse, error) {
+	rsp, err := c.CreateUpdateKeyWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateUpdateKeyResponse(rsp)
+}
+
+// CreateUpdateKeyWithResponse Create an update key
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/update-keys (the `CreateUpdateKey` operationId).
+func (c *ClientWithResponses) CreateUpdateKeyWithResponse(ctx context.Context, body CreateUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateUpdateKeyResponse, error) {
+	rsp, err := c.CreateUpdateKey(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateUpdateKeyResponse(rsp)
+}
+
+// DeleteUpdateKeyWithResponse Delete an update key
+//
+// The key stops working at once. What it made stays, and a new key of the same name owns that.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /v1/update-keys/{update_key_id} (the `DeleteUpdateKey` operationId).
+func (c *ClientWithResponses) DeleteUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*DeleteUpdateKeyResponse, error) {
+	rsp, err := c.DeleteUpdateKey(ctx, updateKeyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteUpdateKeyResponse(rsp)
+}
+
+// GetUpdateKeyWithResponse One update key
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/update-keys/{update_key_id} (the `GetUpdateKey` operationId).
+func (c *ClientWithResponses) GetUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*GetUpdateKeyResponse, error) {
+	rsp, err := c.GetUpdateKey(ctx, updateKeyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetUpdateKeyResponse(rsp)
+}
+
+// ReplaceUpdateKeyWithBodyWithResponse Replace an update key's settings
+//
+// A key with a new name keeps what it owns.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+func (c *ClientWithResponses) ReplaceUpdateKeyWithBodyWithResponse(ctx context.Context, updateKeyId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceUpdateKeyResponse, error) {
+	rsp, err := c.ReplaceUpdateKeyWithBody(ctx, updateKeyId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceUpdateKeyResponse(rsp)
+}
+
+// ReplaceUpdateKeyWithResponse Replace an update key's settings
+//
+// A key with a new name keeps what it owns.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/update-keys/{update_key_id} (the `ReplaceUpdateKey` operationId).
+func (c *ClientWithResponses) ReplaceUpdateKeyWithResponse(ctx context.Context, updateKeyId string, body ReplaceUpdateKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceUpdateKeyResponse, error) {
+	rsp, err := c.ReplaceUpdateKey(ctx, updateKeyId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceUpdateKeyResponse(rsp)
+}
+
+// TakeOverUpdateKeyWithResponse Become an update key's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/update-keys/{update_key_id}/takeover (the `TakeOverUpdateKey` operationId).
+func (c *ClientWithResponses) TakeOverUpdateKeyWithResponse(ctx context.Context, updateKeyId string, reqEditors ...RequestEditorFn) (*TakeOverUpdateKeyResponse, error) {
+	rsp, err := c.TakeOverUpdateKey(ctx, updateKeyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverUpdateKeyResponse(rsp)
 }
 
 // ListUpstreamsWithResponse Every upstream, in the order of their names
@@ -20671,6 +21987,459 @@ func ParseGetStatusResponse(rsp *http.Response) (*GetStatusResponse, error) {
 			return nil, err
 		}
 		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListUpdateKeysResponse parses an HTTP response from a ListUpdateKeysWithResponse call
+func ParseListUpdateKeysResponse(rsp *http.Response) (*ListUpdateKeysResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListUpdateKeysResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpdateKeyList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateUpdateKeyResponse parses an HTTP response from a CreateUpdateKeyWithResponse call
+func ParseCreateUpdateKeyResponse(rsp *http.Response) (*CreateUpdateKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateUpdateKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpdateKey
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest UpdateKey
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteUpdateKeyResponse parses an HTTP response from a DeleteUpdateKeyWithResponse call
+func ParseDeleteUpdateKeyResponse(rsp *http.Response) (*DeleteUpdateKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteUpdateKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetUpdateKeyResponse parses an HTTP response from a GetUpdateKeyWithResponse call
+func ParseGetUpdateKeyResponse(rsp *http.Response) (*GetUpdateKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetUpdateKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpdateKey
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReplaceUpdateKeyResponse parses an HTTP response from a ReplaceUpdateKeyWithResponse call
+func ParseReplaceUpdateKeyResponse(rsp *http.Response) (*ReplaceUpdateKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReplaceUpdateKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpdateKey
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverUpdateKeyResponse parses an HTTP response from a TakeOverUpdateKeyWithResponse call
+func ParseTakeOverUpdateKeyResponse(rsp *http.Response) (*TakeOverUpdateKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverUpdateKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpdateKey
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest ErrorModel

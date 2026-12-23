@@ -66,7 +66,7 @@ func registerFilteringPolicies(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[FilteringPolicy](api, newOperation("create-filtering-policy", http.MethodPost, policiesURL, "Create a filtering policy", filteringTag, http.StatusConflict)),
 		func(ctx context.Context, in *body[FilteringPolicySettings]) (*created[FilteringPolicy], error) {
-			id := newID()
+			id := cluster.NewID()
 			policy, err := change(ctx, filtering.CreatePolicy, id, in.Body)
 			if err != nil {
 				return nil, err

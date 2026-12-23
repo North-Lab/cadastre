@@ -71,7 +71,7 @@ components:
       additionalProperties: false
       properties:
         action:
-          description: "What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session."
+          description: "What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. replace-update-key does the same. A signed DNS update is update-record-sets. A login of the emergency admin is log-in, and one of a person is create-session."
           examples:
             - replace-record-set
           type: string
@@ -103,7 +103,7 @@ components:
           description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
           type: string
         route:
-          description: "The way the request came in: api. Later versions have more routes."
+          description: "The way the request came in: api, or dns-update for a signed DNS update. Later versions have more routes."
           examples:
             - api
           type: string
@@ -116,7 +116,7 @@ components:
           type: string
         writer:
           $ref: "#/components/schemas/Owner"
-          description: Who sent the request.
+          description: Who sent the request. For a DNS update, the update key that signed it.
       required:
         - id
         - time
@@ -147,7 +147,7 @@ components:
         id:
           type: string
         kind:
-          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
           examples:
             - record-set
           type: string
@@ -221,6 +221,55 @@ components:
       required:
         - max_age_days
         - max_size_mib
+      type: object
+    ChangedUpdateKey:
+      additionalProperties: false
+      properties:
+        algorithm:
+          default: hmac-sha256
+          description: How the key signs. A message signed in another way is refused.
+          enum:
+            - hmac-sha256
+            - hmac-sha384
+            - hmac-sha512
+          type: string
+        name:
+          description: "The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it."
+          examples:
+            - external-dns
+          minLength: 1
+          type: string
+        names:
+          description: The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+          examples:
+            - - "*.apps.home.example"
+          items:
+            type: string
+          minItems: 1
+          type: array
+        secret:
+          description: A new secret, in base64, of at least 16 bytes. Without it, the key keeps its secret.
+          type: string
+        types:
+          description: The record types that the key may change. Without this list, it may change every type.
+          examples:
+            - - A
+              - TXT
+          items:
+            type: string
+          minItems: 1
+          type: array
+        zones:
+          description: The names of the zones that the key may change. They need not exist yet.
+          examples:
+            - - home.example
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - name
+        - zones
       type: object
     ClientAccess:
       additionalProperties: false
@@ -775,6 +824,56 @@ components:
       required:
         - id_token
       type: object
+    NewUpdateKey:
+      additionalProperties: false
+      properties:
+        algorithm:
+          default: hmac-sha256
+          description: How the key signs. A message signed in another way is refused.
+          enum:
+            - hmac-sha256
+            - hmac-sha384
+            - hmac-sha512
+          type: string
+        name:
+          description: "The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it."
+          examples:
+            - external-dns
+          minLength: 1
+          type: string
+        names:
+          description: The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+          examples:
+            - - "*.apps.home.example"
+          items:
+            type: string
+          minItems: 1
+          type: array
+        secret:
+          description: The secret, in base64, of at least 16 bytes. No request shows it again.
+          type: string
+        types:
+          description: The record types that the key may change. Without this list, it may change every type.
+          examples:
+            - - A
+              - TXT
+          items:
+            type: string
+          minItems: 1
+          type: array
+        zones:
+          description: The names of the zones that the key may change. They need not exist yet.
+          examples:
+            - - home.example
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - secret
+        - name
+        - zones
+      type: object
     NodeStatus:
       additionalProperties: false
       properties:
@@ -787,7 +886,7 @@ components:
       additionalProperties: false
       properties:
         kind:
-          description: "What the owner is: emergency-admin, api-token or person. Later versions have more kinds."
+          description: "What the owner is: emergency-admin, api-token, update-key or person. Later versions have more kinds."
           examples:
             - api-token
           type: string
@@ -1038,6 +1137,74 @@ components:
       required:
         - node_id
         - nodes
+      type: object
+    UpdateKey:
+      additionalProperties: false
+      properties:
+        algorithm:
+          default: hmac-sha256
+          description: How the key signs. A message signed in another way is refused.
+          enum:
+            - hmac-sha256
+            - hmac-sha384
+            - hmac-sha512
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: "The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it."
+          examples:
+            - external-dns
+          minLength: 1
+          type: string
+        names:
+          description: The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones.
+          examples:
+            - - "*.apps.home.example"
+          items:
+            type: string
+          minItems: 1
+          type: array
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the update key or took it over. Nobody else can change or delete it.
+        secret_version:
+          description: Increases when the secret changes, which nothing else shows.
+          format: int64
+          type: integer
+        types:
+          description: The record types that the key may change. Without this list, it may change every type.
+          examples:
+            - - A
+              - TXT
+          items:
+            type: string
+          minItems: 1
+          type: array
+        zones:
+          description: The names of the zones that the key may change. They need not exist yet.
+          examples:
+            - - home.example
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - id
+        - secret_version
+        - name
+        - zones
+      type: object
+    UpdateKeyList:
+      additionalProperties: false
+      properties:
+        update_keys:
+          items:
+            $ref: "#/components/schemas/UpdateKey"
+          type: array
+      required:
+        - update_keys
       type: object
     Upstream:
       additionalProperties: false
@@ -1635,7 +1802,7 @@ paths:
         - API tokens
   /v1/audit-history:
     get:
-      description: One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+      description: One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
       operationId: list-audit-history
       parameters:
         - description: Only entries about the object with this ID or name. A DNS name can have any spelling, and finds the record sets of every type.
@@ -4989,6 +5156,399 @@ paths:
         - apiToken: []
         - session: []
       summary: The cluster as this node sees it
+  /v1/update-keys:
+    get:
+      operationId: list-update-keys
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKeyList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Every update key
+      tags:
+        - Update keys
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-update-key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewUpdateKey"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKey"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKey"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Create an update key
+      tags:
+        - Update keys
+  /v1/update-keys/{update_key_id}:
+    delete:
+      description: The key stops working at once. What it made stays, and a new key of the same name owns that.
+      operationId: delete-update-key
+      parameters:
+        - in: path
+          name: update_key_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Delete an update key
+      tags:
+        - Update keys
+    get:
+      operationId: get-update-key
+      parameters:
+        - in: path
+          name: update_key_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKey"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: One update key
+      tags:
+        - Update keys
+    put:
+      description: A key with a new name keeps what it owns.
+      operationId: replace-update-key
+      parameters:
+        - in: path
+          name: update_key_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangedUpdateKey"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKey"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace an update key's settings
+      tags:
+        - Update keys
+  /v1/update-keys/{update_key_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-update-key
+      parameters:
+        - in: path
+          name: update_key_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateKey"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become an update key's owner
+      tags:
+        - Update keys
   /v1/upstreams:
     get:
       operationId: list-upstreams

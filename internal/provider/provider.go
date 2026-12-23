@@ -160,6 +160,7 @@ func (cadastre) Resources(context.Context) []func() resource.Resource {
 		newFilteringPolicyResource,
 		func() resource.Resource { return &defaultFilteringPolicyResource{} },
 		func() resource.Resource { return &tokenResource{} },
+		newUpdateKeyResource,
 		func() resource.Resource { return &identityProviderResource{} },
 	}
 }

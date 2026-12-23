@@ -4,12 +4,14 @@ package cluster
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -49,8 +52,10 @@ type Node struct {
 	raft  *raft.Raft
 	store *raftboltdb.BoltStore
 	state *replicatedState
-	log   *slog.Logger
-	ready atomic.Bool
+	// secrets encrypts and decrypts the secrets in the state.
+	secrets *sealed.Box
+	log     *slog.Logger
+	ready   atomic.Bool
 }
 
 type Status struct {
@@ -62,7 +67,7 @@ type Status struct {
 
 // Open starts the node on its data directory. An empty directory becomes a new
 // cluster of one.
-func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
+func Open(dataDir, id string, secrets *sealed.Box, log *slog.Logger) (*Node, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -83,7 +88,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 		store.Close()
 		return nil, err
 	}
-	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state, log: log}, nil
+	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state, secrets: secrets, log: log}, nil
 }
 
 func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, state raft.FSM, log *slog.Logger) (*raft.Raft, error) {
@@ -143,7 +148,8 @@ func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
 // committed before it started. Raft names a leader earlier than that, while
 // the changes on disk are still missing from the state. Only a leader can
 // become ready, which is enough for a cluster of one (ADR 0002). A node that
-// cannot read one of the changes never becomes ready, and gets an error.
+// cannot read one of the changes never becomes ready, and gets an error, and so
+// does one that cannot decrypt a secret.
 func (n *Node) WaitUntilReady(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
@@ -157,6 +163,9 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 			err := n.raft.Barrier(0).Error()
 			if err == nil {
 				if err := n.state.unreadable(); err != nil {
+					return err
+				}
+				if err := n.checkSecrets(); err != nil {
 					return err
 				}
 				n.ready.Store(true)
@@ -343,7 +352,7 @@ func apply[C any](n *Node, entry logEntry) (C, error) {
 }
 
 func (n *Node) commit(entry logEntry) (any, error) {
-	if entry.Writer == (owners.Owner{}) {
+	if entry.Writer == (owners.Owner{}) && entry.Update == nil {
 		return nil, errors.New("the change has no writer")
 	}
 	if err := n.state.unreadable(); err != nil {
@@ -364,6 +373,9 @@ func (n *Node) commit(entry logEntry) (any, error) {
 	applied := future.Response().(result)
 	return applied.change, applied.err
 }
+
+// NewID returns an ID for a new object.
+func NewID() string { return strings.ToLower(rand.Text()) }
 
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()

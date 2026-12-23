@@ -23,34 +23,42 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 	t.Parallel()
 	const zone = `{"zones":{"operation":"create-zone","zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}}}}`
 	for name, unreadable := range map[string]string{
-		"not JSON":                `{`,
-		"unknown kind":            `{"leases":{}}`,
-		"unknown operation":       `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
-		"missing object":          `{"zones":{"operation":"create-zone"}}`,
-		"unknown type":            `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
-		"unknown value":           `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
-		"unknown setting":         `{"settings":{"operation":"set-colour"}}`,
-		"missing upstream":        `{"settings":{"operation":"create-upstream"}}`,
-		"unknown upstream name":   `{"settings":{"operation":"create-upstream","upstream":{"id":"u","name":"a b","address":"192.0.2.1"}}}`,
-		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
-		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
-		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
-		"missing rule":            `{"settings":{"operation":"delete-forwarding-rule"}}`,
-		"unknown domain":          `{"settings":{"operation":"create-forwarding-rule","forwarding_rule":{"id":"r","domain":"*.example","upstream_ids":["u"]}}}`,
-		"missing stale answers":   `{"settings":{"operation":"replace-stale-answers"}}`,
-		"unknown maximum age":     `{"settings":{"operation":"create-stale-answers","stale_answers":{"max_age":1000000}}}`,
-		"missing retention":       `{"settings":{"operation":"create-audit-retention"}}`,
-		"unknown retention":       `{"settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":0,"max_size_mib":1}}}`,
-		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
-		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
-		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
-		"unknown expiry":          `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
-		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
-		"unknown login operation": `{"identity":{"operation":"suspend-provider"}}`,
-		"missing provider":        `{"identity":{"operation":"create-provider"}}`,
-		"unknown issuer":          `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
-		"no groups":               `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
-		"session without a hash":  `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
+		"not JSON":                  `{`,
+		"unknown kind":              `{"leases":{}}`,
+		"unknown operation":         `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
+		"missing object":            `{"zones":{"operation":"create-zone"}}`,
+		"unknown type":              `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
+		"unknown value":             `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
+		"unknown setting":           `{"settings":{"operation":"set-colour"}}`,
+		"missing upstream":          `{"settings":{"operation":"create-upstream"}}`,
+		"unknown upstream name":     `{"settings":{"operation":"create-upstream","upstream":{"id":"u","name":"a b","address":"192.0.2.1"}}}`,
+		"unknown address":           `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
+		"unknown range":             `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
+		"no ranges":                 `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
+		"missing rule":              `{"settings":{"operation":"delete-forwarding-rule"}}`,
+		"unknown domain":            `{"settings":{"operation":"create-forwarding-rule","forwarding_rule":{"id":"r","domain":"*.example","upstream_ids":["u"]}}}`,
+		"missing stale answers":     `{"settings":{"operation":"replace-stale-answers"}}`,
+		"unknown maximum age":       `{"settings":{"operation":"create-stale-answers","stale_answers":{"max_age":1000000}}}`,
+		"missing retention":         `{"settings":{"operation":"create-audit-retention"}}`,
+		"unknown retention":         `{"settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":0,"max_size_mib":1}}}`,
+		"unknown token operation":   `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
+		"missing token":             `{"api_tokens":{"operation":"delete-token"}}`,
+		"unknown role":              `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
+		"unknown expiry":            `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
+		"token without a hash":      `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"unknown key operation":     `{"update_keys":{"operation":"rename-update-key","key":{"id":"k"}}}`,
+		"missing key":               `{"update_keys":{"operation":"delete-update-key"}}`,
+		"unknown algorithm":         `{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-future","zones":["home.example"],"sealed_secret":"s"}}}`,
+		"key without a secret":      `{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"]}}}`,
+		"update without a key":      `{"update":{"signature":"s","zone":"home.example"}}`,
+		"unknown condition":         `{"update":{"key_id":"k","signature":"s","zone":"home.example","prerequisites":[{"condition":"is-blue","name":"home.example"}]}}`,
+		"unknown action":            `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"rename","name":"home.example"}]}}`,
+		"unknown type in an update": `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"add-value","name":"home.example","type":"FUTURE","value":"x","id":"r"}]}}`,
+		"unknown login operation":   `{"identity":{"operation":"suspend-provider"}}`,
+		"missing provider":          `{"identity":{"operation":"create-provider"}}`,
+		"unknown issuer":            `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"no groups":                 `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
+		"session without a hash":    `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
 
 		"not only JSON":                   zone + `{}`,
 		"unknown field beside a kind":     `{"future":true,` + zone[1:],
@@ -65,6 +73,11 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in a login":        `{"login":{"future":true}}`,
 		"unknown field in a token change": `{"api_tokens":{"future":true,"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		"unknown field in a token":        `{"api_tokens":{"operation":"create-token","token":{"future":true,"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
+		"unknown field in a key change":   `{"update_keys":{"future":true,"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s"}}}`,
+		"unknown field in a key":          `{"update_keys":{"operation":"create-update-key","key":{"future":true,"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s"}}}`,
+		"unknown field in an update":      `{"update":{"future":true,"key_id":"k","signature":"s","zone":"home.example"}}`,
+		"unknown field in a prerequisite": `{"update":{"key_id":"k","signature":"s","zone":"home.example","prerequisites":[{"future":true,"condition":"name-exists","name":"home.example"}]}}`,
+		"unknown field in a step":         `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"future":true,"action":"delete-name","name":"home.example"}]}}`,
 		"unknown field in a login change": `{"identity":{"future":true,"operation":"delete-provider"}}`,
 		"unknown field in a provider":     `{"identity":{"operation":"create-provider","provider":{"future":true,"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"]}}}`,
 		"unknown field in a session":      `{"identity":{"operation":"create-session","session":{"future":true,"id":"s","hash":"1"}}}`,
@@ -113,6 +126,8 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"audit_retention":{"max_age_days":1,"max_size_mib":1,"owner":{"name":"of-retention","kind":"api-token"}}},` +
 		`"audit_history":{"last_id":1,"entries":[{"id":1,"time":"2027-01-01T00:00:00Z","writer":{"name":"of-entry","kind":"api-token"},"action":"a","object":{"kind":"zone"}}]},` +
 		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}],` +
+		`"update_keys":{"keys":[{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s","secret_version":1,"owner":{"name":"of-key","kind":"api-token"}}],` +
+		`"used_signatures":[{"signature":"aa","until":1}]},` +
 		`"identity":{"provider":{"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"],"owner":{"name":"of-provider","kind":"api-token"}},` +
 		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}}`
 	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
@@ -132,6 +147,10 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"stale answers":              `{"max_age":`,
 		"the owner of stale answers": `{"name":"of-stale"`,
 		"an API token":               `{"id":"t"`,
+		"the update keys":            `{"keys":`,
+		"an update key":              `{"id":"k"`,
+		"a key's owner":              `{"name":"of-key"`,
+		"a used signature":           `{"signature":`,
 		"audit retention":            `{"max_age_days":`,
 		"the owner of retention":     `{"name":"of-retention"`,
 		"the audit history":          `{"last_id":`,
@@ -190,11 +209,10 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.networks.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot(), state.audit.Snapshot()}
-	if err := json.NewEncoder(&written).Encode(held); err != nil {
+	if err := json.NewEncoder(&written).Encode(state.current()); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "identity", "networks", "filtering", "time", "route", "client", "login", "audit_retention", "audit_history"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "update_keys", "identity", "networks", "filtering", "time", "route", "client", "login", "audit_retention", "audit_history"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
@@ -226,10 +244,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node, err := Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	node = open(t, dataDir, 1)
 	defer node.Close()
 	if err := node.WaitUntilReady(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("waiting gave %v, want the unreadable change", err)

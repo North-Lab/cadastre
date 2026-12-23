@@ -51,7 +51,7 @@ func registerForwardingRules(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[ForwardingRule](api, newOperation("create-forwarding-rule", http.MethodPost, rulesURL, "Create a forwarding rule", tag, http.StatusConflict)),
 		func(ctx context.Context, in *body[ForwardingRuleSettings]) (*created[ForwardingRule], error) {
-			id := newID()
+			id := cluster.NewID()
 			rule, err := change(ctx, settings.CreateForwardingRule, id, in.Body)
 			if err != nil {
 				return nil, err

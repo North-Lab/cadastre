@@ -270,3 +270,29 @@ func TestReverseRecordsNeedAnAddressAndAName(t *testing.T) {
 		requireStatus(t, reason, 422, "body.reverse_records")(api.CreateRecordSetWithResponse(ctx, home, withReverse(settings)))
 	}
 }
+
+func TestUpdateCannotChangeAGeneratedRecordSet(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	home := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
+	reverse := createZone(t, node, client.ZoneSettings{Name: "2.0.192.in-addr.arpa"}).Id
+	createRecordSet(t, node, home, withReverse(recordSet("www.home.example", "A", 60, "192.0.2.1")))
+	_, key := createUpdateKey(t, node, client.NewUpdateKey{Name: "dhcp", Zones: []string{"2.0.192.in-addr.arpa"}})
+	before := serial(t, node, reverse)
+
+	addPTR := func(name string) rawRR { return rawRR{name, dnsmessage.TypePTR, 1, 300, string(rawName("x.example"))} }
+	key.update(t, node, "deleting it", updateOf("2.0.192.in-addr.arpa", deleteName(ptr1)), codeRefused)
+	key.update(t, node, "adding to it", updateOf("2.0.192.in-addr.arpa", addPTR(ptr2), addPTR(ptr1)), codeRefused)
+	requirePTR(t, node, "after the refusals", ptr1, "60 PTR www.home.example.")
+	requirePTR(t, node, "after the refusals", ptr2)
+	if now := serial(t, node, reverse); now != before {
+		t.Errorf("the refusals raised the serial from %d to %d", before, now)
+	}
+	key.update(t, node, "a prerequisite sees it", updateOf("2.0.192.in-addr.arpa", addPTR(ptr2)).after(nameExists(ptr1)), codeSuccess)
+	requirePTR(t, node, "after another record set", ptr2, "300 PTR x.example.")
+
+	entries := auditHistory(t, node, client.ListAuditHistoryParams{WriterKind: new("update-key")}).Entries
+	if len(entries) != 1 || deref(entries[0].Object.Name) != ptr2 {
+		t.Errorf("the entries of the key are %s, want only the record set that it made", describe(entries))
+	}
+}
