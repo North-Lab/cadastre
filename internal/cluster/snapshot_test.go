@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"bytes"
 	"log/slog"
 	"net"
 	"testing"
@@ -15,11 +14,16 @@ import (
 
 func openReachable(t *testing.T, dataDir, id string, secrets *sealed.Box) *Node {
 	t.Helper()
+	return openWithClock(t, dataDir, id, secrets, nil)
+}
+
+func openWithClock(t *testing.T, dataDir, id string, secrets *sealed.Box, now func() time.Time) *Node {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := Open(Options{DataDir: dataDir, ID: id, Secrets: secrets, Events: events.NewStream(), Log: slog.New(slog.DiscardHandler), Listener: listener})
+	node, err := Open(Options{DataDir: dataDir, ID: id, Secrets: secrets, Events: events.NewStream(), Log: slog.New(slog.DiscardHandler), Listener: listener, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +38,7 @@ func openReachable(t *testing.T, dataDir, id string, secrets *sealed.Box) *Node 
 // package can remove the log without thousands of changes.
 func TestNewNodeCatchesUpFromASnapshot(t *testing.T) {
 	t.Parallel()
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	secrets := newSecrets(t, 1)
 	first := openReachable(t, t.TempDir(), "node-1", secrets)
 	change := func(c zones.Change) {
 		t.Helper()
@@ -45,9 +46,7 @@ func TestNewNodeCatchesUpFromASnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}})
+	change(homeZone())
 	change(address("1", "www.home.example", "192.0.2.1"))
 	_, value, err := first.CreateJoinToken(origin, time.Hour)
 	if err != nil {

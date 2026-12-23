@@ -43,13 +43,13 @@ type replicatedState struct {
 	identity   *identity.Store
 	nodes      *nodes.Store
 	audit      *audit.Store
-	events     *events.Stream
+	events     *unpublished
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
-	// replayedUntil is the index of the last change that the node had on disk when
-	// it started. Applying those again is no event (ADR 0021).
-	replayedUntil uint64
-	progress      *progress
+	// restoredTo is the last change that the state had before Raft ran, and 0 once Raft
+	// has come that far too.
+	restoredTo uint64
+	progress   *progress
 	// changing is held while the state changes, so that a copy is of one moment.
 	changing sync.Mutex
 	// nodesChanged is called after each change to the nodes. It can be nil.
@@ -61,7 +61,7 @@ func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedStat
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
 		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), audit: audit.NewStore(),
-		events: stream, log: log, progress: newProgress(),
+		events: &unpublished{stream: stream}, log: log, progress: newProgress(),
 	}
 }
 
@@ -116,6 +116,12 @@ type snapshot struct {
 func (s *replicatedState) Apply(log *raft.Log) any {
 	s.changing.Lock()
 	defer s.changing.Unlock()
+	if log.Index <= s.restoredTo {
+		if log.Index == s.restoredTo {
+			s.restoredTo = 0
+		}
+		return result{err: errUnseen}
+	}
 	applied := s.applyLog(log)
 	s.progress.record(log.Index, applied)
 	return applied
@@ -131,7 +137,7 @@ func (s *replicatedState) applyLog(log *raft.Log) result {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
-	change, err := s.apply(log.Data, log.Index > s.replayedUntil)
+	change, err := s.apply(log.Data, log.Index)
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
@@ -157,12 +163,12 @@ func decode(from io.Reader, into any) error {
 	return nil
 }
 
-func (s *replicatedState) apply(data []byte, publish bool) (any, error) {
+func (s *replicatedState) apply(data []byte, index uint64) (any, error) {
 	var entry logEntry
 	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
-	return s.applyAndRecord(entry, publish)
+	return s.applyAndRecord(entry, index)
 }
 
 func (s *replicatedState) applyChange(entry logEntry) (any, error) {
@@ -278,6 +284,10 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
+	if s.restoredTo != 0 {
+		// Raft would label it with an earlier change, and later apply some twice.
+		return nil, errors.New("Raft has not yet come to the last change that the state has")
+	}
 	return s.current(), nil
 }
 
@@ -295,9 +305,13 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	defer s.changing.Unlock()
 	err := s.restore(from)
 	if err != nil {
-		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
+		s.stop(unreadableSnapshot(err))
 	}
 	return err
+}
+
+func unreadableSnapshot(err error) error {
+	return fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err)
 }
 
 func (s *replicatedState) stop(fault error) {
@@ -334,6 +348,7 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	replaceNodes()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
+	s.restoredTo = 0
 	s.reportNodes()
 	return nil
 }

@@ -31,7 +31,9 @@ const (
 type Config struct {
 	Dir string
 	// Env is added to the environment of the node.
-	Env      []string
+	Env []string
+	// Prefix comes before the binary in the command line of the node.
+	Prefix   []string
 	settings map[string]any
 }
 

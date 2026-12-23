@@ -76,7 +76,7 @@ func (n *Node) JoinTokens() ([]nodes.JoinToken, error) {
 	if err := n.checkLoaded(); err != nil {
 		return nil, err
 	}
-	return n.state.nodes.JoinTokens(time.Now()), nil
+	return n.state.nodes.JoinTokens(n.now()), nil
 }
 
 // CreateJoinToken returns a new token and its value. The first one also gives the
@@ -94,7 +94,7 @@ func (n *Node) CreateJoinToken(origin audit.Origin, validFor time.Duration) (nod
 		}
 	}
 	value := nodes.NewTokenValue(n.state.nodes.Roster().Authority.Certificate)
-	token := nodes.JoinToken{ID: NewID(), Hash: access.Hash(value), ExpiresAt: time.Now().Add(validFor).UTC().Truncate(time.Second)}
+	token := nodes.JoinToken{ID: NewID(), Hash: access.Hash(value), ExpiresAt: n.now().Add(validFor).UTC().Truncate(time.Second)}
 	_, err := n.changeNodes(origin, nodes.Change{Operation: nodes.CreateJoinToken, Token: &token})
 	return token, value, err
 }
@@ -127,12 +127,15 @@ func (n *Node) changeNodes(origin audit.Origin, change nodes.Change) (nodes.Chan
 // RemoveNode takes a node out of the cluster. That node then stops, and needs a
 // new token to come back.
 func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) error {
-	if err := n.checkLoaded(); err != nil {
+	if err := n.checkTakesChanges(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
 	defer cancel()
 	for {
+		if n.isCutOff() {
+			return errNoLeader
+		}
 		index, err := n.removeAsLeader(ctx, origin, id)
 		if errors.Is(err, errNotLeader) && n.link != nil {
 			var done committed
@@ -159,8 +162,8 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 }
 
 func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id string) (index uint64, err error) {
-	if n.raft.State() != raft.Leader {
-		return 0, n.elsewhere()
+	if err := n.leadOrHandOver(); err != nil {
+		return 0, err
 	}
 	if err := n.checkLoaded(); err != nil {
 		return 0, err
@@ -168,12 +171,17 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	// Two removals at once could each count on the vote of the node that the other removes.
 	n.taking.Lock()
 	defer n.taking.Unlock()
+	// A leader that was just elected can lack the latest changes to the roster.
+	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
+		return 0, err
+	}
 	term := n.raft.CurrentTerm()
 	roster := n.state.nodes.Roster()
-	if _, ok := roster.Named(id); !ok && !(roster.IsZero() && id == string(n.id)) {
+	_, listed := roster.Named(id)
+	switch {
+	case !listed && !n.hasServer(id):
 		return 0, nodes.NotFound(id)
-	}
-	if len(roster.Nodes) <= 1 {
+	case len(roster.Nodes) <= 1 && (listed || roster.IsZero()):
 		return 0, nodes.ErrOnlyNode
 	}
 	if err := n.checkQuorumWithout(ctx, id); err != nil {
@@ -193,10 +201,12 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	// then off the roster. The other way around, a leader that stops in between could
 	// need the vote of a node that nobody talks to any more. This way the removal can
 	// just be asked for again.
-	if err := n.dropServer(raft.ServerID(id)); isNotLeader(err) {
-		return 0, n.elsewhere()
-	} else if err != nil {
+	if err := n.dropServer(raft.ServerID(id)); err != nil {
 		return 0, err
+	}
+	if !listed {
+		// Another leader took it off the roster while this one let it take part.
+		return n.raft.AppliedIndex(), nil
 	}
 	change := nodes.Change{Operation: nodes.RemoveNode, Node: &nodes.Node{ID: id}}
 	// Only here, because another leader may be letting the node take part again.
@@ -232,23 +242,27 @@ func (n *Node) checkQuorumWithout(ctx context.Context, id string) error {
 	}
 	pings.Wait()
 	if reached < voters/2+1 {
-		return problem.New(problem.Conflict, "", "without this node, too few of the others can be reached to make changes; bring another node back or remove it first")
+		return problem.New(problem.Conflict, "", "without this node, too few of the others can be reached and have room on their disk to make changes; put that right or remove another node first")
 	}
 	return nil
 }
 
+func (n *Node) hasServer(id string) bool {
+	return slices.ContainsFunc(n.servers(), func(s raft.Server) bool { return string(s.ID) == id })
+}
+
 func (n *Node) dropServer(id raft.ServerID) error {
-	if !slices.ContainsFunc(n.servers(), func(s raft.Server) bool { return s.ID == id }) {
+	if !n.hasServer(string(id)) {
 		return nil
 	}
-	return n.raft.RemoveServer(id, 0, applyTimeout).Error()
+	return n.await(n.raft.RemoveServer(id, 0, applyTimeout))
 }
 
 // attend lets a node of the cluster take part. It gets a vote only once it has
 // caught up, because the others could not make changes without it from then on.
 func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
-	if n.raft.State() != raft.Leader {
-		return attended{}, n.elsewhere()
+	if err := n.leadOrHandOver(); err != nil {
+		return attended{}, err
 	}
 	if err := n.checkLoaded(); err != nil {
 		return attended{}, err
@@ -260,10 +274,7 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	defer n.taking.Unlock()
 	voting, err := n.takeIn(from, raft.ServerAddress(asked.Address), asked.CaughtUp)
 	if err == nil {
-		err = n.raft.Barrier(applyTimeout).Error()
-	}
-	if isNotLeader(err) {
-		return attended{}, n.elsewhere()
+		err = n.await(n.raft.Barrier(applyTimeout))
 	}
 	return attended{n.raft.AppliedIndex(), voting}, err
 }
@@ -271,7 +282,7 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 // takeIn makes a node on the roster part of Raft. n.taking keeps this leader from
 // taking it off in the meantime.
 func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp bool) (voting bool, err error) {
-	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
+	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
 		return false, err
 	}
 	if node, ok := n.state.nodes.Roster().Numbered(from.Number); !ok || node.ID != from.ID {
@@ -282,10 +293,10 @@ func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp b
 	voting = i >= 0 && servers[i].Suffrage == raft.Voter
 	switch {
 	case !voting && caughtUp:
-		return true, n.raft.AddVoter(id, address, 0, applyTimeout).Error()
+		return true, n.await(n.raft.AddVoter(id, address, 0, applyTimeout))
 	case i < 0 || servers[i].Address != address:
 		// This keeps the vote of a node that has one.
-		return voting, n.raft.AddNonvoter(id, address, 0, applyTimeout).Error()
+		return voting, n.await(n.raft.AddNonvoter(id, address, 0, applyTimeout))
 	}
 	return voting, nil
 }
@@ -347,7 +358,7 @@ func (n *Node) admit(r *http.Request, asked joinRequest) (joinAnswer, error) {
 	if err := n.checkLoaded(); err != nil {
 		return joinAnswer{}, err
 	}
-	token, err := n.state.nodes.UsableToken(asked.Token, time.Now())
+	token, err := n.state.nodes.UsableToken(asked.Token, n.now())
 	if err != nil {
 		return joinAnswer{}, err
 	}
@@ -355,7 +366,7 @@ func (n *Node) admit(r *http.Request, asked joinRequest) (joinAnswer, error) {
 		return joinAnswer{}, problem.New(problem.Conflict, "", "the encryption key of the new node is not that of the cluster")
 	}
 	servers := n.servers()
-	if slices.ContainsFunc(servers, func(s raft.Server) bool { return string(s.ID) == asked.NodeID }) {
+	if n.hasServer(asked.NodeID) {
 		return joinAnswer{}, nodes.AlreadyExists(asked.NodeID)
 	}
 	client, _ := netip.ParseAddrPort(r.RemoteAddr)

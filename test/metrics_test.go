@@ -110,6 +110,7 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 		`cadastre_raft_state{state="leader"}`:            1,
 		`cadastre_raft_state{state="follower"}`:          0,
 		`cadastre_raft_has_leader`:                       1,
+		`cadastre_node_has_quorum`:                       1,
 		`cadastre_cluster_nodes`:                         1,
 		`cadastre_replicated_state_stopped`:              0,
 		`cadastre_events_lost_total{consumer="metrics"}`: 0,
@@ -197,11 +198,14 @@ func TestReplicatedChangesAreEventsOncePerNode(t *testing.T) {
 		t.Errorf("a DNS update counts as a query:\n%s", scraped)
 	}
 
-	node.Restart()
-	createRecordSet(t, node, zone.Id, recordSet("new."+zone.Name, "A", 60, "192.0.2.1"))
-	requireMetrics(t, node, map[string]float64{changes("record-set", "api", "applied"): 1})
-	if scraped := scrape(t, node); strings.Contains(scraped, `cadastre_changes_total{object="zone"`) || strings.Contains(scraped, "dns-update") {
-		t.Errorf("changes from before the restart are counted again:\n%s", scraped)
+	for end, stop := range map[string]func(){"a clean stop": node.Stop, "a crash": node.Kill} {
+		stop()
+		node.StartAgain()
+		createRecordSet(t, node, zone.Id, recordSet(strings.ReplaceAll(end, " ", "-")+"."+zone.Name, "A", 60, "192.0.2.1"))
+		requireMetrics(t, node, map[string]float64{changes("record-set", "api", "applied"): 1})
+		if scraped := scrape(t, node); strings.Contains(scraped, `cadastre_changes_total{object="zone"`) || strings.Contains(scraped, "dns-update") {
+			t.Errorf("changes from before %s are counted again:\n%s", end, scraped)
+		}
 	}
 }
 

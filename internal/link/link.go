@@ -51,12 +51,9 @@ type Link struct {
 	open        map[*Conn]bool
 }
 
-// New takes over the listener. Until the first Update nobody can connect.
-func New(listener net.Listener, log *slog.Logger) *Link {
-	return newLink(listener, log, time.Now)
-}
-
-func newLink(listener net.Listener, log *slog.Logger, now func() time.Time) *Link {
+// New takes over the listener. Until the first Update nobody can connect. The clock is
+// for certificates.
+func New(listener net.Listener, log *slog.Logger, now func() time.Time) *Link {
 	l := &Link{
 		listener: listener, log: log, now: now, open: map[*Conn]bool{},
 		raft: newQueue(listener.Addr()), requests: newQueue(listener.Addr()),

@@ -4,9 +4,12 @@
 version: 1
 environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
-  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython]
+  # iproute2 splits the network between nodes.
+  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2]
   vars:
     TMPDIR: /var/tmp
+    # The tests that split networks and fill disks fail without root instead of being skipped.
+    CADASTRE_TEST_AS_ROOT: "1"
     # Use the packaged Go; never download a toolchain go.mod might ask for.
     GOTOOLCHAIN: local
     GOPATH: /var/tmp/go
