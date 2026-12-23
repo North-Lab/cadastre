@@ -156,13 +156,7 @@ func malformedText(rr dns.RR) string {
 	rr = withEscapedNames(rr)
 	// A DELEG has its names in one list, with a comma between them.
 	eachName(rr, func(text string, _ bool) (string, error) { return strings.ReplaceAll(text, ",", `\044`), nil })
-	if service := serviceOf(rr); service != nil {
-		for i, parameter := range service.Value {
-			if alpn, ok := parameter.(*svcb.ALPN); ok && slices.Equal(alpn.Alpn, []string{""}) {
-				service.Value[i] = alpnOfOneEmptyID{alpn}
-			}
-		}
-	}
+	markEmptyALPN(rr)
 	return `\# (` + strings.TrimSpace("malformed "+textOf(rr)) + ")"
 }
 
@@ -173,6 +167,18 @@ type alpnOfOneEmptyID struct{ *svcb.ALPN }
 func (alpnOfOneEmptyID) Type() uint16 { return svcb.KeyAlpn }
 
 func (alpnOfOneEmptyID) String() string { return `""` }
+
+func markEmptyALPN(rr dns.RR) {
+	service := serviceOf(rr)
+	if service == nil {
+		return
+	}
+	for i, parameter := range service.Value {
+		if alpn, ok := parameter.(*svcb.ALPN); ok && slices.Equal(alpn.Alpn, []string{""}) {
+			service.Value[i] = alpnOfOneEmptyID{alpn}
+		}
+	}
+}
 
 // Hints returns the addresses that the parameters of an HTTPS or SVCB value have.
 func (d Data) Hints() []netip.Addr {

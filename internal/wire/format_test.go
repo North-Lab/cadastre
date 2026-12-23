@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -79,11 +80,12 @@ func TestReceivedDataIsWrittenInZoneFileSyntax(t *testing.T) {
 func TestNameIsWrittenInZoneFileSyntax(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[Name]string{
-		"Www.example.":        "Www.example.",
-		"*.example.":          "*.example.",
-		"HP Printer.example.": `HP\032Printer.example.`,
-		"\xe9.example.":       `\233.example.`,
-		".":                   ".",
+		"Www.example.":                  "Www.example.",
+		"*.example.":                    "*.example.",
+		"HP Printer.example.":           `HP\032Printer.example.`,
+		"\xe9.example.":                 `\233.example.`,
+		"a\r\n\u0085\x7f\xffb.example.": `a\013\010\194\133\127\255b.example.`,
+		".":                             ".",
 	} {
 		got := name.ZoneFileText()
 		if again, err := ParseName(got); got != want || err != nil || again != name {
@@ -94,12 +96,15 @@ func TestNameIsWrittenInZoneFileSyntax(t *testing.T) {
 
 func TestNameIsLoggedInZoneFileSyntax(t *testing.T) {
 	t.Parallel()
-	for _, name := range []Name{"www.example.", "a\r\n\u0085\x7f\xffb.example."} {
+	for name, want := range map[Name]string{
+		"www.example.":                  "www.example.",
+		"a\r\n\u0085\x7f\xffb.example.": `a\013\010\194\133\127\255b.example.`,
+	} {
 		var line bytes.Buffer
 		slog.New(slog.NewJSONHandler(&line, nil)).Info("", "name", name)
 		var logged struct{ Name string }
-		if err := json.Unmarshal(line.Bytes(), &logged); err != nil || logged.Name != name.ZoneFileText() {
-			t.Errorf("%q is logged as %s, %v", name, line.Bytes(), err)
+		if err := json.Unmarshal(line.Bytes(), &logged); err != nil || logged.Name != want {
+			t.Errorf("%q is logged as %s, want %s, %v", name, line.Bytes(), want, err)
 		}
 	}
 }
@@ -140,6 +145,9 @@ func TestMalformedValuesAreWrittenAsDifferentPrintableLines(t *testing.T) {
 	t.Parallel()
 	const unordered = "\x00\x03\x00\x02\x00\x35\x00\x01\x00\x03\x02h2"
 	service := func(name string) string { return "\x00\x01" + name + unordered }
+	withALPN := func(ids string) string {
+		return "\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01" + string([]byte{0, byte(len(ids))}) + ids
+	}
 	delegation := func(names string) string {
 		return "\x00\x03" + string([]byte{0, byte(len(names))}) + names + "\x00\x01\x00\x04\xc0\x00\x02\x01"
 	}
@@ -150,7 +158,7 @@ func TestMalformedValuesAreWrittenAsDifferentPrintableLines(t *testing.T) {
 		{dns.TypeHTTPS, []string{
 			service("\x01\r\x00"), service("\x01\n\x00"), service("\x01\x00\x00"), service("\x01\t\x00"), service("\x01\x7f\x00"),
 			service("\x01\x85\x00"), service("\x02\xc2\x85\x00"), service("\x04\\013\x00"), service("\x01 \x00"), service("\x00"),
-			"\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x00", "\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x01\x00", "\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x02\x00\x00",
+			withALPN(""), withALPN("\x00"), withALPN("\x00\x00"),
 		}},
 		{dns.TypeSVCB, []string{service("\x03a\nb\x00"), service("\x03a\rb\x00"), service("\x01a\x01b\x00")}},
 		{dns.TypeDELEG, []string{
@@ -195,21 +203,43 @@ func TestMailboxWithANULByteIsNotWrittenAsOneWithADot(t *testing.T) {
 
 func TestNamesWithControlCharactersAreWrittenAsPrintableLines(t *testing.T) {
 	t.Parallel()
-	const name = "a\x00\t\r\n\x1b\x7f\x85\xffb.example."
+	const label = "a\x00\t\r\n\x1b\x7f\x85\xffb"
+	const name, written = label + ".example.", `a\000\009\013\010\027\127\133\255b.example.`
+	onTheWire := raw(label, "example")
+	delegation := slices.Concat([]byte{0, 3, 0, byte(len(onTheWire))}, onTheWire)
+	// An empty record of these types has no names to replace.
+	received := map[uint16][]byte{
+		dns.TypeHIP:        slices.Concat([]byte{1, 0, 0, 2}, make([]byte, 3), onTheWire, onTheWire),
+		dns.TypeDELEG:      delegation,
+		dns.TypeDELEGPARAM: delegation,
+	}
 	for _, recordType := range slices.Sorted(maps.Keys(dns.TypeToRR)) {
 		rr := dns.TypeToRR[recordType]()
-		hasName := false
 		if help, ok := storedTypes[Type(recordType)]; ok {
 			rr = Must(ParseData(Type(recordType), help.example)).rr
+		} else if value, ok := received[recordType]; ok {
+			data, ok := receivedData(recordType, value)
+			if !ok {
+				t.Errorf("%s %x is refused", Type(recordType), value)
+				continue
+			}
+			rr = data.rr
 		}
+		canHaveName, hasName := false, false
+		eachField(reflect.ValueOf(rr), func(_ reflect.Value, tag string) {
+			canHaveName = canHaveName || slices.Contains([]string{"name", "cname", "mname", "infos"}, tag)
+		})
 		eachName(rr, func(string, bool) (string, error) { hasName = true; return name, nil })
 		if !hasName {
+			if canHaveName {
+				t.Errorf("%s has no name in this test, so it needs an example", Type(recordType))
+			}
 			continue
 		}
 		if text := (Data{rr: rr}).Canonical(); !isPrintable(text) {
 			t.Errorf("%s is written as %q", Type(recordType), text)
 		}
-		if text := malformedText(rr); !isPrintable(text) {
+		if text := malformedText(rr); !isPrintable(text) || !strings.Contains(text, written) {
 			t.Errorf("a malformed %s is written as %q", Type(recordType), text)
 		}
 	}

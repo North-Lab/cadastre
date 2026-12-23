@@ -320,6 +320,33 @@ func TestTransfersAtOnceAreLimited(t *testing.T) {
 	}
 }
 
+func TestFailedTransferIsLoggedWithPrintableNames(t *testing.T) {
+	t.Parallel()
+	tooLarge := zoneOf(t, 1, strings.Repeat(`"`+strings.Repeat("x", 255)+`" `, 255)+`"`+strings.Repeat("x", 200)+`"`)
+	var log bytes.Buffer
+	s := newServer(Handlers{Transfers: oneZone{transferKey, tooLarge}}, slog.New(slog.NewJSONHandler(&log, nil)))
+	request := SignForTest(message(1, 0, raw("zone\r\x7f"), []byte{0, 252, 0, 1}), "key\r\x7f.", transferKey)
+	respond := func() {
+		t.Helper()
+		if _, err := s.respond(request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	respond()
+	for range maxTransfers {
+		s.sending <- struct{}{}
+	}
+	respond()
+	for _, want := range []string{
+		`"msg":"a zone transfer failed","zone":"zone\\013\\127.","key":"key\\013\\127."`,
+		`"msg":"too many zone transfers are under way","client":"127.0.0.1","key":"key\\013\\127."`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log does not have %s: %s", want, log.String())
+		}
+	}
+}
+
 // changedKey finds that a key is not what it was when the signature was checked.
 type changedKey struct {
 	oneZone

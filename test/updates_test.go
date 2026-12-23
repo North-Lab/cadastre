@@ -149,6 +149,23 @@ func TestUpdateWithoutAGoodSignatureIsRefused(t *testing.T) {
 	}
 }
 
+func TestRefusedMessagesAreLoggedWithPrintableNames(t *testing.T) {
+	t.Parallel()
+	node, _, key := startWithTransferKey(t)
+	const zone = "a\r\x7f.example"
+	unknown := key
+	unknown.name = "b\r\x7f"
+	for _, by := range []signer{key, unknown} {
+		by.send(t, node, "tcp", updateOf(zone, addA("www."+zone, 1)))
+		request, mac := by.sign(transferRequest(zone, dnsmessage.TypeAXFR))
+		by.exchange(t, node, "tcp", request, mac)
+	}
+	for _, kind := range []string{"a DNS update", "a zone transfer"} {
+		node.RequireLogged(`"msg":"` + kind + ` was refused","client":"127.0.0.1","key":"external-dns.","zone":"a\\013\\127.example."`)
+		node.RequireLogged(`"msg":"` + kind + ` was refused for its signature or form","client":"127.0.0.1","key":"b\\013\\127."`)
+	}
+}
+
 func TestReplayedUpdateIsRefusedAlsoAfterARestart(t *testing.T) {
 	t.Parallel()
 	node, zone, key := startWithKey(t)

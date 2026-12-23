@@ -26,14 +26,14 @@ func TestNodeThatCannotReadItsKeysSaysThatItFailed(t *testing.T) {
 	}
 	defer node.Close()
 	var log bytes.Buffer
-	updater := update.New(nil, node, slog.New(slog.NewTextHandler(&log, nil)))
-	if _, code := updater.Key("dhcp."); code != wire.ServerFailure {
+	updater := update.New(nil, node, slog.New(slog.NewJSONHandler(&log, nil)))
+	if _, code := updater.Key("dhcp\r\x7f."); code != wire.ServerFailure {
 		t.Errorf("before the node is ready, the key gives %s", code)
 	}
 	if code := updater.Update(wire.Update{KeyName: "dhcp.", Signature: "aa", Zone: "home.example."}); code != wire.ServerFailure {
 		t.Errorf("before the node is ready, an update gives %s", code)
 	}
-	if !strings.Contains(log.String(), "a DNS update failed") {
+	if !strings.Contains(log.String(), `"msg":"a DNS update failed","key":"dhcp\\013\\127."`) {
 		t.Errorf("the log is %q", log.String())
 	}
 	if err := node.WaitUntilReady(t.Context()); err != nil {
