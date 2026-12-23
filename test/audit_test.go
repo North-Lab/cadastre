@@ -213,7 +213,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	if err != nil || network.JSON201 == nil {
 		t.Fatalf("creating a network: %v", err)
 	}
-	policy, err := admin.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}})
+	list := createBlocklist(t, node, "ads", "http://127.0.0.1:1/ads").Id
+	policy, err := admin.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}, BlocklistIds: &[]string{list}})
 	if err != nil || policy.JSON201 == nil {
 		t.Fatalf("creating a filtering policy: %v", err)
 	}
@@ -254,6 +255,7 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require("client-access")(admin.GetClientAccessWithResponse(ctx))
 	require("audit-retention")(admin.GetAuditRetentionWithResponse(ctx))
 	require(network.JSON201.Id)(admin.GetNetworkWithResponse(ctx, network.JSON201.Id))
+	require(list)(admin.GetBlocklistWithResponse(ctx, list))
 	require(policy.JSON201.Id)(admin.GetFilteringPolicyWithResponse(ctx, policy.JSON201.Id))
 	require(group.JSON201.Id)(admin.GetClientGroupWithResponse(ctx, group.JSON201.Id))
 	require("default-filtering-policy")(admin.GetDefaultFilteringPolicyWithResponse(ctx))
@@ -343,6 +345,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
 	requireStatus(t, "creating a network", http.StatusCreated, "")(tofu.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"}))
 	requireStatus(t, "creating a client group", http.StatusCreated, "")(tofu.CreateClientGroupWithResponse(ctx, client.ClientGroupSettings{Name: "tv"}))
+	requireStatus(t, "creating a blocklist", http.StatusCreated, "")(tofu.CreateBlocklistWithResponse(ctx, client.BlocklistSettings{Name: "ads", Url: "http://127.0.0.1:1/ads"}))
 	policy, err := tofu.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family"})
 	if err != nil || policy.JSON201 == nil {
 		t.Fatalf("creating a filtering policy: %v", err)
@@ -359,7 +362,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {

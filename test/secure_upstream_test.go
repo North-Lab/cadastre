@@ -390,8 +390,6 @@ func TestFailingUpstreamIsOutOfUseUntilItRecovers(t *testing.T) {
 			}
 			first.requireQueries(t, "while it was silent", asked)
 
-			// Its first check may still be on its way. If that got an answer, the log
-			// would never say that the upstream was out of use, nor that it is back.
 			node.RequireLogged("an upstream is out of use")
 			silent.Store(false)
 			start = time.Now()

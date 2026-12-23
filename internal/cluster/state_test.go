@@ -194,6 +194,25 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	}
 }
 
+func TestSnapshotKeepsBlocklistsThatNoPolicyHas(t *testing.T) {
+	t.Parallel()
+	state, restored := newState(), newState()
+	change := `{"filtering":{"operation":"create-blocklist","blocklist":{"id":"l","name":"ads","url":"https://lists.example/ads"}}}`
+	if applied := state.Apply(&raft.Log{Index: 1, Data: []byte(change)}).(result); applied.err != nil {
+		t.Fatal(applied.err)
+	}
+	written, err := json.Marshal(state.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Restore(io.NopCloser(bytes.NewReader(written))); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.filtering.Blocklists(); len(got) != 1 || got[0].URL != "https://lists.example/ads" {
+		t.Errorf("%s restores the blocklists %+v", written, got)
+	}
+}
+
 // The files in testdata are in the formats that nodes have written. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.
@@ -267,16 +286,23 @@ func replay(t *testing.T, log []byte) *replicatedState {
 	return state
 }
 
+// storedLists stands for what a node downloaded.
+type storedLists struct{}
+
+func (storedLists) Domains(id string) filtering.Domains {
+	return map[string]filtering.Domains{"l1": {"other.": true}}[id]
+}
+
 func checkStoredRules(t *testing.T, from string, store filtering.Reader) {
 	t.Helper()
 	for client, want := range map[string][3]filtering.Verdict{
 		"2001:db8::1":  {filtering.Blocked, filtering.Allowed, filtering.Blocked},
 		"192.0.2.9":    {filtering.Blocked, filtering.Allowed, filtering.Blocked},
 		"198.51.100.1": {filtering.Unlisted, filtering.Unlisted, filtering.Unlisted},
-		"10.0.0.1":     {filtering.Blocked, filtering.Blocked, filtering.Unlisted},
+		"10.0.0.1":     {filtering.Blocked, filtering.Blocked, filtering.Blocked},
 	} {
 		rules := store.RulesFor(netip.MustParseAddr(client))
-		if got := [3]filtering.Verdict{rules.Judge("x.ads.example."), rules.Judge("good.ads.example."), rules.Judge("other.")}; got != want {
+		if got := [3]filtering.Verdict{rules.Judge("x.ads.example.", storedLists{}), rules.Judge("good.ads.example.", storedLists{}), rules.Judge("other.", storedLists{})}; got != want {
 			t.Errorf("from the %s, %s gets %v, want %v", from, client, got, want)
 		}
 	}

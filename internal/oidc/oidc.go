@@ -50,9 +50,9 @@ func CheckClaims(ctx context.Context, issuer, clientID, idToken string) error {
 
 // Verify checks an ID token that came from the device-code flow. It asks for
 // the provider's keys every time: logins are rare, and a new key then works at
-// once.
-func Verify(ctx context.Context, issuer, clientID, idToken string) (Person, error) {
-	requests := &httpsOnly{}
+// once. The transport says how to reach the provider.
+func Verify(ctx context.Context, transport http.RoundTripper, issuer, clientID, idToken string) (Person, error) {
+	requests := &httpsOnly{transport: transport}
 	provider, err := discover(ctx, requests, issuer)
 	if err != nil {
 		return Person{}, err
@@ -102,7 +102,10 @@ func discover(ctx context.Context, requests *httpsOnly, issuer string) (*oidc.Pr
 
 // httpsOnly refuses the plain addresses that a provider's answer can name, and
 // remembers a request that failed.
-type httpsOnly struct{ failure atomic.Pointer[error] }
+type httpsOnly struct {
+	transport http.RoundTripper
+	failure   atomic.Pointer[error]
+}
 
 func (h *httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 	response, err := h.send(r)
@@ -119,13 +122,13 @@ func (h *httpsOnly) send(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme != "https" {
 		return nil, fmt.Errorf("%s is not https", r.URL.Redacted())
 	}
-	return http.DefaultTransport.RoundTrip(r)
+	return h.transport.RoundTrip(r)
 }
 
 // LogIn runs the device-code flow and returns the ID token. It calls show with
 // the address and the code, then waits until the person approves.
 func LogIn(ctx context.Context, issuer, clientID string, show func(address, code string)) (string, error) {
-	requests := &httpsOnly{}
+	requests := &httpsOnly{transport: http.DefaultTransport}
 	provider, err := discover(ctx, requests, issuer)
 	if err != nil {
 		return "", err
