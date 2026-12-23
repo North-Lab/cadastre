@@ -223,7 +223,10 @@ func (z *zone) checkHoldsNoOthers() error {
 	}
 	others := len(names)
 	slices.Sort(names)
-	return problem.New(problem.Conflict, "", fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", others, strings.Join(slices.Compact(names), ", ")))
+	return &problem.Problem{
+		Kind: problem.Conflict, Type: problem.ZoneHoldsOthers,
+		Reason: fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", others, strings.Join(slices.Compact(names), ", ")),
+	}
 }
 
 func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {

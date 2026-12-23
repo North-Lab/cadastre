@@ -102,14 +102,11 @@ func (r *upstreamResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	const summary = "The upstream was not changed"
-	if err := r.takeOver(ctx, plan); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	upstream, err := call[client.Upstream](r.api.ReplaceUpstream(ctx, plan.ID.ValueString(), plan.settings()))
+	upstream, err := changeOwned[client.Upstream](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceUpstream(ctx, plan.ID.ValueString(), plan.settings())
+	})
 	if err != nil {
-		report(&resp.Diagnostics, summary, hinted(err, takeoverHint))
+		report(&resp.Diagnostics, "The upstream was not changed", err)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, plan.Takeover))...)
@@ -121,17 +118,16 @@ func (r *upstreamResource) Delete(ctx context.Context, req resource.DeleteReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.takeOver(ctx, state)
-	if err == nil {
-		_, err = read(r.api.DeleteUpstream(ctx, state.ID.ValueString()))
-	}
-	if err != nil && !isMissing(err) {
-		report(&resp.Diagnostics, "The upstream was not deleted", hinted(err, takeoverHint))
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteUpstream(ctx, state.ID.ValueString())
+	})
+	if err != nil {
+		report(&resp.Diagnostics, "The upstream was not deleted", err)
 	}
 }
 
-func (r *upstreamResource) takeOver(ctx context.Context, m upstreamModel) error {
-	return takeOver(m.Takeover, func() (*http.Response, error) { return r.api.TakeOverUpstream(ctx, m.ID.ValueString()) })
+func (r *upstreamResource) takeOver(ctx context.Context, m upstreamModel) request {
+	return func() (*http.Response, error) { return r.api.TakeOverUpstream(ctx, m.ID.ValueString()) }
 }
 
 func (r *upstreamResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

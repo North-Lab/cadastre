@@ -197,9 +197,9 @@ A change or deletion by anyone else is refused with 409, and the message names t
 curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 ```
 
-`/takeover` after the address of a zone, an upstream or a token does the same for it. Taking a zone over leaves the record sets in it to their owners.
+`/takeover` after the address of a zone, an upstream or a token does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
 
-A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too.
+A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
 **[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it.
 

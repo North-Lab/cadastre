@@ -154,6 +154,31 @@ func TestOnlyTheOwnerChangesOrDeletesUntilATakeover(t *testing.T) {
 	requireStatus(t, "taking no token over", http.StatusNotFound, "")(other.TakeOverApiTokenWithResponse(ctx, "none"))
 }
 
+func TestRefusalsThatATakeoverOrForceSolvesHaveTheirOwnType(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, admin, other := t.Context(), node.AdminClient(), writer(t, node, "other")
+	settings := client.ZoneSettings{Name: "home.example"}
+	zone := createZone(t, node, settings).Id
+	requireStatus(t, "creating a record set", http.StatusCreated, "")(other.CreateRecordSetWithResponse(ctx, zone, recordSet("a.home.example", "A", 60, "192.0.2.1")))
+
+	const (
+		notOwner    = `"type":"urn:cadastre:problem:not-owner"`
+		holdsOthers = `"type":"urn:cadastre:problem:zone-holds-others"`
+	)
+	requireStatus(t, "changing another's zone", http.StatusConflict, notOwner)(other.ReplaceZoneWithResponse(ctx, zone, settings))
+	requireStatus(t, "deleting another's zone", http.StatusConflict, notOwner)(other.DeleteZoneWithResponse(ctx, zone, nil))
+	requireStatus(t, "deleting a zone with record sets of others", http.StatusConflict, holdsOthers)(admin.DeleteZoneWithResponse(ctx, zone, nil))
+
+	again, err := other.CreateZoneWithResponse(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.StatusCode() != http.StatusConflict || strings.Contains(string(again.Body), `"type"`) {
+		t.Errorf("creating another's zone again answered %d: %s, want a conflict without a type", again.StatusCode(), again.Body)
+	}
+}
+
 func TestOnlyTheOwnerChangesSettingsUntilATakeover(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))

@@ -235,14 +235,11 @@ func (r *zoneResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	const summary = "The zone was not changed"
-	if err := r.takeOver(ctx, plan); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	zone, err := call[client.Zone](r.api.ReplaceZone(ctx, plan.ID.ValueString(), settings))
+	zone, err := changeOwned[client.Zone](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceZone(ctx, plan.ID.ValueString(), settings)
+	})
 	if err != nil {
-		report(&resp.Diagnostics, summary, hinted(err, takeoverHint))
+		report(&resp.Diagnostics, "The zone was not changed", err)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{newZoneModel(ctx, zone, &resp.Diagnostics), plan.Takeover, plan.ForceDestroy})...)
@@ -254,17 +251,16 @@ func (r *zoneResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.takeOver(ctx, state)
-	if err == nil {
-		_, err = read(r.api.DeleteZone(ctx, state.ID.ValueString(), &client.DeleteZoneParams{Force: state.ForceDestroy.ValueBoolPointer()}))
-	}
-	if err != nil && !isMissing(err) {
-		report(&resp.Diagnostics, "The zone was not deleted", hinted(err, forceDestroyHint))
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteZone(ctx, state.ID.ValueString(), &client.DeleteZoneParams{Force: state.ForceDestroy.ValueBoolPointer()})
+	})
+	if err != nil {
+		report(&resp.Diagnostics, "The zone was not deleted", err)
 	}
 }
 
-func (r *zoneResource) takeOver(ctx context.Context, m zoneResourceModel) error {
-	return takeOver(m.Takeover, func() (*http.Response, error) { return r.api.TakeOverZone(ctx, m.ID.ValueString()) })
+func (r *zoneResource) takeOver(ctx context.Context, m zoneResourceModel) request {
+	return func() (*http.Response, error) { return r.api.TakeOverZone(ctx, m.ID.ValueString()) }
 }
 
 func (m zoneModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ZoneSettings {

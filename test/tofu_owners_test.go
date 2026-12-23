@@ -169,7 +169,8 @@ func TestTofuDeletesRecordSetsOfOthersOnlyByForce(t *testing.T) {
 	externalDNS := node.Client(harness.WithToken(createToken(t, node, "external-dns", "admin", inAnHour()).Value))
 	requireStatus(t, "creating a record set", http.StatusCreated, "")(
 		externalDNS.CreateRecordSetWithResponse(t.Context(), zone, recordSet("a.home.example", "A", 60, "192.0.2.1")))
-	if errs := tofu.Refused("destroy", "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `the API token "external-dns"`) || !strings.Contains(errs[0].Detail, "force_destroy") {
+	if errs := tofu.Refused("destroy", "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `the API token "external-dns"`) ||
+		!strings.Contains(errs[0].Detail, "force_destroy = true") || strings.Contains(errs[0].Detail, "takeover") {
 		t.Errorf("without force: %+v", errs)
 	}
 	tofu.Write(with("force_destroy = true", homeZone))

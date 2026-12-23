@@ -822,7 +822,7 @@ paths:
         - API tokens
   /v1/api-tokens/{token_id}/takeover:
     post:
-      description: Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
       operationId: take-over-api-token
       parameters:
         - in: path
@@ -1102,7 +1102,7 @@ paths:
         - Client access
   /v1/client-access/takeover:
     post:
-      description: Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
       operationId: take-over-client-access
       responses:
         "200":
@@ -1519,7 +1519,7 @@ paths:
         - Upstreams
   /v1/upstreams/{upstream_id}/takeover:
     post:
-      description: Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
       operationId: take-over-upstream
       parameters:
         - in: path
@@ -2269,7 +2269,7 @@ paths:
         - Zones
   /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover:
     post:
-      description: Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
       operationId: take-over-record-set
       parameters:
         - in: path
@@ -2339,7 +2339,7 @@ paths:
         - Zones
   /v1/zones/{zone_id}/takeover:
     post:
-      description: Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. The record sets in the zone keep their owners.
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners."
       operationId: take-over-zone
       parameters:
         - in: path

@@ -30,7 +30,7 @@ Today it is ready when a Raft barrier passes, which only a leader can do. That i
 
 A node on an older version can meet a committed change that it does not know. Skipping it would give the node other zones than the rest of the cluster, so its state stops there instead. It logs an error, applies nothing after that change, and takes no Raft snapshot, which would delete the change from its log before a newer version could read it.
 
-The node that wrote a change checked it first. So a committed change to a zone, a record set or an API token that fails those checks, such as one with an unknown record type or role, or an invalid value, is also one that this version cannot read. Making a check stricter would therefore stop every node that has an older change on disk which now fails it, so later versions must accept whatever an earlier one accepted.
+The node that wrote a change checked it first. So a committed change of any kind (to a zone, a record set, an API token or a setting, which is an upstream or client access) that fails those checks, such as one with an unknown record type or role, or an invalid value, is also one that this version cannot read. Making a check stricter would therefore stop every node that has an older change on disk which now fails it, so later versions must accept whatever an earlier one accepted.
 
 At a start, such a node never becomes ready, and `cadastre serve` stops with an error. A node that was already ready keeps answering DNS from its last known state, and refuses zone requests. A complete snapshot from its leader, or a version that knows the change, puts it right.
 

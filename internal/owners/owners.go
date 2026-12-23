@@ -42,5 +42,8 @@ func (o Owner) Check(object string, writer Owner) error {
 	if o == writer {
 		return nil
 	}
-	return problem.New(problem.Conflict, "", fmt.Sprintf("%s belongs to %s; only its owner can change or delete it, so take it over first", object, o))
+	return &problem.Problem{
+		Kind: problem.Conflict, Type: problem.NotOwner,
+		Reason: fmt.Sprintf("%s belongs to %s; only its owner can change or delete it, so take it over first", object, o),
+	}
 }

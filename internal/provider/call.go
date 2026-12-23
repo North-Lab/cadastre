@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 // refusal is an answer from the API that says why it did not do as asked.
@@ -123,6 +124,9 @@ func readWithStatus(success int, response *http.Response) ([]byte, error) {
 	// 404 must not look like an object that was deleted.
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "application/problem+json") || json.Unmarshal(body, &refused.problem) != nil {
 		return nil, notFromAPI(response)
+	}
+	if refused.problem.Type != nil {
+		refused.hint = hints[problem.Type(*refused.problem.Type)]
 	}
 	return nil, refused
 }

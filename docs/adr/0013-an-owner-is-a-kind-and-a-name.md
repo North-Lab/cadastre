@@ -19,9 +19,9 @@ ADR 0004 gives every object one owner. An owner is stored as a kind and a name, 
 
 **The kinds are an open set.** A node stores, shows and compares a kind that it does not know. The API's document lists no fixed values, so a new kind changes neither stored data nor the schema.
 
-**A takeover is a request of its own**, `POST` on the object's `/takeover`, and it changes only the owner. Any admin may do it: owners prevent accidents, and roles decide who may change things at all. A refusal is 409 and names the owner, because 403 already means that the role is too weak.
+**A takeover is a request of its own**, `POST` on the object's `/takeover`, and it changes only the owner. Any admin may do it: owners prevent accidents, and roles decide who may change things at all. A refusal is 409 and names the owner, because 403 already means that the role is too weak. Its problem has the `type` `urn:cadastre:problem:not-owner`, so that a client can tell it from other conflicts and offer a takeover. A creation that meets another's object does not have it, because a takeover would not make the creation work.
 
-**Deleting a zone with record sets of others** needs `force=true`, and the zone itself must be the sender's. Force is not a takeover.
+**Deleting a zone with record sets of others** needs `force=true`, and the zone itself must be the sender's. Force is not a takeover, so this refusal has a `type` of its own, `urn:cadastre:problem:zone-holds-others`.
 
 **Client access belongs to whoever sets it.** Its defaults have no owner, so anyone may replace them, and a reset brings them back without one. A takeover of the defaults is refused with 404, because there is nothing to own.
 

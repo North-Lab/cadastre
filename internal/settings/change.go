@@ -74,9 +74,13 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // object that already exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the
 // change.
+//
+// Whoever wrote the change checked it, so one that fails its Check has something
+// that only another version knows, such as a new form of address.
 func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
-	if err := c.checkForm(); err != nil {
-		return Change{}, err
+	if err := c.Check(); err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return Change{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,9 +151,6 @@ func (s *Store) replaceUpstream(writer owners.Owner, wanted Upstream) (Upstream,
 	if err := s.upstreams[i].checkWriter(writer); err != nil {
 		return Upstream{}, err
 	}
-	if err := wanted.Check(); err != nil {
-		return Upstream{}, err
-	}
 	if other := s.named(wanted.Name); other >= 0 && other != i {
 		return Upstream{}, s.nameTaken(other)
 	}
@@ -197,9 +198,6 @@ func (s *Store) nameTaken(by int) error {
 // createClientAccess refuses even the ranges that are already set, because
 // client access has no ID that tells the writer whether it set them.
 func (s *Store) createClientAccess(wanted ClientAccess) (ClientAccess, error) {
-	if err := wanted.Check(); err != nil {
-		return ClientAccess{}, err
-	}
 	if s.access != nil {
 		return ClientAccess{}, problem.New(problem.Conflict, "", fmt.Sprintf("client access is already set and belongs to %s, so the defaults no longer apply", s.access.Owner))
 	}

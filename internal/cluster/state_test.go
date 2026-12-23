@@ -209,16 +209,21 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 }
 
+func applyEntry(t *testing.T, state *replicatedState, entry logEntry) error {
+	t.Helper()
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Apply(&raft.Log{Index: 1, Data: encoded}).(result).err
+}
+
 func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 	t.Parallel()
 	state := newState()
 	apply := func(c zones.Change, from owners.Owner) error {
 		t.Helper()
-		entry, err := json.Marshal(logEntry{Writer: from, Zones: &c})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return state.Apply(&raft.Log{Index: 1, Data: entry}).(result).err
+		return applyEntry(t, state, logEntry{Writer: from, Zones: &c})
 	}
 	old := owners.Owner{}
 	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
@@ -235,6 +240,40 @@ func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 	}
 	if err := apply(deletion, writer); err != nil {
 		t.Errorf("after a takeover, deleting it gave %v", err)
+	}
+}
+
+// The defaults have no owner either, but anyone may replace those.
+func TestClientAccessFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	set := func(operation settings.Operation, ranges string) settings.Change {
+		return settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}
+	}
+	for name, change := range map[string]settings.Change{
+		"replacement": set(settings.ReplaceClientAccess, "198.51.100.0/24"),
+		"reset":       {Operation: settings.ResetClientAccess},
+	} {
+		state := newState()
+		apply := func(c settings.Change, from owners.Owner) error {
+			t.Helper()
+			return applyEntry(t, state, logEntry{Writer: from, Settings: &c})
+		}
+		if err := apply(set(settings.CreateClientAccess, "192.0.2.0/24"), owners.Owner{}); err != nil {
+			t.Fatal(err)
+		}
+		before := state.settings.Snapshot()
+		if err := apply(change, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+			t.Errorf("a %s without a takeover gave %v", name, err)
+		}
+		if after := state.settings.Snapshot(); !reflect.DeepEqual(after, before) {
+			t.Errorf("a refused %s left %+v, want %+v", name, after, before)
+		}
+		if err := apply(settings.Change{Operation: settings.TakeOverClientAccess}, writer); err != nil {
+			t.Fatal(err)
+		}
+		if err := apply(change, writer); err != nil {
+			t.Errorf("after a takeover, a %s gave %v", name, err)
+		}
 	}
 }
 

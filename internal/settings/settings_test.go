@@ -121,7 +121,10 @@ func TestInvalidSettingsAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		apply(t, store, upstream(settings.CreateUpstream, "1", "taken", "192.0.2.1"))
 		apply(t, store, upstream(settings.CreateUpstream, "other", "other", "192.0.2.3"))
 		before := store.Snapshot()
-		_, err := store.Apply(tool, test.change)
+		err := test.change.Check()
+		if err == nil {
+			_, err = store.Apply(tool, test.change)
+		}
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != test.kind || refused.Field != test.field || !strings.Contains(refused.Reason, test.reason) {
 			t.Errorf("%s: got %#v", name, err)

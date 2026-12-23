@@ -97,14 +97,11 @@ func (r *clientAccessResource) Update(ctx context.Context, req resource.UpdateRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	const summary = "Client access was not changed"
-	if err := r.takeOver(ctx, plan); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	access, err := call[client.ClientAccess](r.api.ReplaceClientAccess(ctx, wanted))
+	access, err := changeOwned[client.ClientAccess](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
+		return r.api.ReplaceClientAccess(ctx, wanted)
+	})
 	if err != nil {
-		report(&resp.Diagnostics, summary, hinted(err, takeoverHint))
+		report(&resp.Diagnostics, "Client access was not changed", err)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
@@ -130,22 +127,14 @@ func (r *clientAccessResource) Delete(ctx context.Context, req resource.DeleteRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.takeOver(ctx, state)
-	if err == nil {
-		_, err = read(r.api.ResetClientAccess(ctx))
-	}
+	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetClientAccess(ctx) })
 	if err != nil {
-		report(&resp.Diagnostics, "Client access was not reset to its defaults", hinted(err, takeoverHint))
+		report(&resp.Diagnostics, "Client access was not reset to its defaults", err)
 	}
 }
 
-// takeOver has nothing to do while the defaults apply, which belong to nobody.
-func (r *clientAccessResource) takeOver(ctx context.Context, m clientAccessModel) error {
-	err := takeOver(m.Takeover, func() (*http.Response, error) { return r.api.TakeOverClientAccess(ctx) })
-	if isMissing(err) {
-		return nil
-	}
-	return err
+func (r *clientAccessResource) takeOver(ctx context.Context) request {
+	return func() (*http.Response, error) { return r.api.TakeOverClientAccess(ctx) }
 }
 
 func (r *clientAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

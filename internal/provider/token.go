@@ -125,14 +125,11 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	const summary = "The token was not changed"
-	if err := r.takeOver(ctx, plan); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	token, err := call[client.APIToken](r.api.ReplaceApiToken(ctx, plan.ID.ValueString(), plan.settings()))
+	token, err := changeOwned[client.APIToken](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceApiToken(ctx, plan.ID.ValueString(), plan.settings())
+	})
 	if err != nil {
-		report(&resp.Diagnostics, summary, hinted(err, takeoverHint))
+		report(&resp.Diagnostics, "The token was not changed", err)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newTokenModel(token, plan.Value, plan.Takeover))...)
@@ -144,17 +141,16 @@ func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.takeOver(ctx, state)
-	if err == nil {
-		_, err = read(r.api.DeleteApiToken(ctx, state.ID.ValueString()))
-	}
-	if err != nil && !isMissing(err) {
-		report(&resp.Diagnostics, "The token was not revoked", hinted(err, takeoverHint))
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteApiToken(ctx, state.ID.ValueString())
+	})
+	if err != nil {
+		report(&resp.Diagnostics, "The token was not revoked", err)
 	}
 }
 
-func (r *tokenResource) takeOver(ctx context.Context, m tokenModel) error {
-	return takeOver(m.Takeover, func() (*http.Response, error) { return r.api.TakeOverApiToken(ctx, m.ID.ValueString()) })
+func (r *tokenResource) takeOver(ctx context.Context, m tokenModel) request {
+	return func() (*http.Response, error) { return r.api.TakeOverApiToken(ctx, m.ID.ValueString()) }
 }
 
 func (r *tokenResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

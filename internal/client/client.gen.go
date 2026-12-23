@@ -607,7 +607,7 @@ type ClientInterface interface {
 
 	// TakeOverApiToken Become an API token's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
 	TakeOverApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -658,7 +658,7 @@ type ClientInterface interface {
 
 	// TakeOverClientAccess Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
 	//
 	// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 	TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -724,7 +724,7 @@ type ClientInterface interface {
 
 	// TakeOverUpstream Become an upstream's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
 	TakeOverUpstream(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -830,14 +830,14 @@ type ClientInterface interface {
 
 	// TakeOverRecordSet Become a record set's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
 	TakeOverRecordSet(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TakeOverZone Become a zone's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. The record sets in the zone keep their owners.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
 	//
 	// Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
 	TakeOverZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -970,7 +970,7 @@ func (c *Client) ReplaceApiToken(ctx context.Context, tokenId string, body Repla
 
 // TakeOverApiToken Become an API token's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
 func (c *Client) TakeOverApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1091,7 +1091,7 @@ func (c *Client) ReplaceClientAccess(ctx context.Context, body ReplaceClientAcce
 
 // TakeOverClientAccess Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
 //
 // Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 func (c *Client) TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1257,7 +1257,7 @@ func (c *Client) ReplaceUpstream(ctx context.Context, upstreamId string, body Re
 
 // TakeOverUpstream Become an upstream's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
 func (c *Client) TakeOverUpstream(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1523,7 +1523,7 @@ func (c *Client) ReplaceRecordSet(ctx context.Context, zoneId string, recordSetI
 
 // TakeOverRecordSet Become a record set's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
 func (c *Client) TakeOverRecordSet(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1540,7 +1540,7 @@ func (c *Client) TakeOverRecordSet(ctx context.Context, zoneId string, recordSet
 
 // TakeOverZone Become a zone's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. The record sets in the zone keep their owners.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
 //
 // Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
 func (c *Client) TakeOverZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2837,7 +2837,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverApiTokenWithResponse Become an API token's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2894,7 +2894,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverClientAccessWithResponse Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2972,7 +2972,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverUpstreamWithResponse Become an upstream's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -3094,7 +3094,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverRecordSetWithResponse Become a record set's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -3103,7 +3103,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverZoneWithResponse Become a zone's owner
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. The record sets in the zone keep their owners.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5907,7 +5907,7 @@ func (c *ClientWithResponses) ReplaceApiTokenWithResponse(ctx context.Context, t
 
 // TakeOverApiTokenWithResponse Become an API token's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6006,7 +6006,7 @@ func (c *ClientWithResponses) ReplaceClientAccessWithResponse(ctx context.Contex
 
 // TakeOverClientAccessWithResponse Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6144,7 +6144,7 @@ func (c *ClientWithResponses) ReplaceUpstreamWithResponse(ctx context.Context, u
 
 // TakeOverUpstreamWithResponse Become an upstream's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6362,7 +6362,7 @@ func (c *ClientWithResponses) ReplaceRecordSetWithResponse(ctx context.Context, 
 
 // TakeOverRecordSetWithResponse Become a record set's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6377,7 +6377,7 @@ func (c *ClientWithResponses) TakeOverRecordSetWithResponse(ctx context.Context,
 
 // TakeOverZoneWithResponse Become a zone's owner
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing. The record sets in the zone keep their owners.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
 //
 // Returns a wrapper object for the known response body format(s).
 //

@@ -158,14 +158,11 @@ func (r *recordSetResource) Update(ctx context.Context, req resource.UpdateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	const summary = "The record set was not changed"
-	if err := r.takeOver(ctx, plan); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	set, err := call[client.RecordSet](r.api.ReplaceRecordSet(ctx, plan.ZoneID.ValueString(), plan.ID.ValueString(), settings))
+	set, err := changeOwned[client.RecordSet](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceRecordSet(ctx, plan.ZoneID.ValueString(), plan.ID.ValueString(), settings)
+	})
 	if err != nil {
-		config.reportAtField(&resp.Diagnostics, summary, hinted(err, takeoverHint))
+		config.reportAtField(&resp.Diagnostics, "The record set was not changed", err)
 		return
 	}
 	keepRecordSet(ctx, &resp.State, set, plan, &resp.Diagnostics)
@@ -185,19 +182,18 @@ func (r *recordSetResource) Delete(ctx context.Context, req resource.DeleteReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.takeOver(ctx, state)
-	if err == nil {
-		_, err = read(r.api.DeleteRecordSet(ctx, state.ZoneID.ValueString(), state.ID.ValueString()))
-	}
-	if err != nil && !isMissing(err) {
-		report(&resp.Diagnostics, "The record set was not deleted", hinted(err, takeoverHint))
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteRecordSet(ctx, state.ZoneID.ValueString(), state.ID.ValueString())
+	})
+	if err != nil {
+		report(&resp.Diagnostics, "The record set was not deleted", err)
 	}
 }
 
-func (r *recordSetResource) takeOver(ctx context.Context, m recordSetResourceModel) error {
-	return takeOver(m.Takeover, func() (*http.Response, error) {
+func (r *recordSetResource) takeOver(ctx context.Context, m recordSetResourceModel) request {
+	return func() (*http.Response, error) {
 		return r.api.TakeOverRecordSet(ctx, m.ZoneID.ValueString(), m.ID.ValueString())
-	})
+	}
 }
 
 func (m recordSetModel) settings(ctx context.Context, diags *diag.Diagnostics) client.RecordSetSettings {
