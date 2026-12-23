@@ -21,6 +21,9 @@ type answerer struct{ enabled bool }
 func (a answerer) Enabled() bool { return a.enabled }
 
 func (a answerer) Answer(wire.Query) wire.Response {
+	if !a.enabled {
+		return wire.Response{Code: wire.Refused, Reason: forward.NoUpstream}
+	}
 	return wire.Response{Code: fromUpstream, Reason: forward.FromUpstream}
 }
 

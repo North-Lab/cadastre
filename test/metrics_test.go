@@ -327,6 +327,7 @@ func TestMetricsTellWhyANodeGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	askFrom(t, node, "", "udp", clientQuery{name: "www.example."})
+	askFrom(t, node, "", "udp", clientQuery{name: "nas.local."})
 	ask(t, node, "udp", question{name: "www.example.", recordType: dnsmessage.TypeA, class: dnsmessage.ClassCHAOS})
 	malformed := clientQuery{name: "www.example."}.pack(t)
 	malformed[11] = 1 // An additional record that is not there.
@@ -337,6 +338,7 @@ func TestMetricsTellWhyANodeGivesNoAnswer(t *testing.T) {
 	askFrom(t, node, "", "udp", clientQuery{name: "www.example."})
 	requireMetrics(t, node, map[string]float64{
 		queries("REFUSED", "no-upstream"):    1,
+		queries("NXDOMAIN", "special-name"):  1,
 		queries("REFUSED", "unsupported"):    1,
 		queries("FORMERR", "malformed"):      2,
 		queries("REFUSED", "client-refused"): 1,
