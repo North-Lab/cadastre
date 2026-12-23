@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,9 +26,36 @@ func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.
 	return wire.Server{Address: netip.MustParseAddrPort(harness.StartUpstream(t, answer)), Protocol: wire.Plain}
 }
 
+// testSettings has the default servers and those of each rule, by its domain.
+type testSettings struct {
+	defaults func() []wire.Server
+	rules    map[wire.Name][]wire.Server
+	maxStale time.Duration
+}
+
+func (s testSettings) Route(name wire.Name) (wire.Name, []wire.Server) {
+	for domain, servers := range s.rules {
+		if _, ok := name.LabelsBelow(domain); ok {
+			return domain, servers
+		}
+	}
+	return "", s.defaults()
+}
+
+func (s testSettings) Servers() []wire.Server {
+	return slices.Concat(append(slices.Collect(maps.Values(s.rules)), s.defaults())...)
+}
+
+func (s testSettings) MaxStaleAge() time.Duration { return s.maxStale }
+
 func answererOf(t *testing.T, log io.Writer, servers ...wire.Server) *Answerer {
 	t.Helper()
-	return New(t.Context(), func() []wire.Server { return servers }, slog.New(slog.NewTextHandler(log, nil)))
+	return answererWith(t, log, testSettings{defaults: func() []wire.Server { return servers }})
+}
+
+func answererWith(t *testing.T, log io.Writer, settings testSettings) *Answerer {
+	t.Helper()
+	return New(t.Context(), settings, slog.New(slog.NewTextHandler(log, nil)))
 }
 
 // startFlaky starts an upstream that ignores checks and names that start with
@@ -150,6 +179,25 @@ func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
 	}
 }
 
+type panicking struct{ testSettings }
+
+func (panicking) Servers() []wire.Server { panic("a bug") }
+
+func TestPanicWhileAskingTheUpstreamsFailsOnlyThatQuestion(t *testing.T) {
+	t.Parallel()
+	server := startWorking(t)
+	var log harness.LogBuffer
+	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, slog.New(slog.NewTextHandler(&log, nil)))
+	if got := a.Answer(question("www.example.")); got.Code != wire.ServerFailure {
+		t.Errorf("answered %+v", got)
+	}
+	log.Require(t, "asking the upstreams failed")
+	log.Require(t, "a bug")
+	if len(a.waiting) != 0 {
+		t.Errorf("%d questions still count as waiting", len(a.waiting))
+	}
+}
+
 func TestOneProblemDoesNotHideAnotherInTheLog(t *testing.T) {
 	t.Parallel()
 	server := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
@@ -267,13 +315,13 @@ func TestUpstreamThatWasDeletedWhileOutOfUseStartsAfresh(t *testing.T) {
 	working := startWorking(t)
 	var deleted atomic.Bool
 	noticed := make(chan struct{}, 100)
-	a := New(t.Context(), func() []wire.Server {
+	a := answererWith(t, io.Discard, testSettings{defaults: func() []wire.Server {
 		if deleted.Load() {
 			noticed <- struct{}{}
 			return []wire.Server{working}
 		}
 		return []wire.Server{flaky, working}
-	}, slog.New(slog.DiscardHandler))
+	}})
 	a.attemptTimeout, a.upstreams.checkTimeout = 300*time.Millisecond, 300*time.Millisecond
 	requireAnswer(t, a, "lost.example.")
 	// With no questions meanwhile, only the check can notice the deletion.
@@ -395,14 +443,14 @@ func TestUnusableAnswerDoesNotTakeAnUpstreamOutOfUse(t *testing.T) {
 
 func TestLosingTheLastEncryptedUpstreamIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	const warning = "no encrypted upstream is left"
+	const warning = "no encrypted default upstream is left"
 	working := startWorking(t)
 	encrypted := working
 	encrypted.Protocol, encrypted.TLSName = wire.DoT, "dns.example"
 	var servers atomic.Pointer[[]wire.Server]
 	servers.Store(&[]wire.Server{working})
 	var log harness.LogBuffer
-	a := New(t.Context(), func() []wire.Server { return *servers.Load() }, slog.New(slog.NewTextHandler(&log, nil)))
+	a := answererWith(t, &log, testSettings{defaults: func() []wire.Server { return *servers.Load() }})
 	requireAnswer(t, a, "plain.example.")
 	servers.Store(&[]wire.Server{encrypted, working})
 	requireAnswer(t, a, "mixed.example.")

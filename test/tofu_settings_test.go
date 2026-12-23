@@ -156,9 +156,9 @@ func TestTofuManagesEncryptedUpstreams(t *testing.T) {
 		}
 		return strings.Join(all, "\n")
 	}
-	want := `{"address":"45.90.28.0","id":"","mix_with_encrypted":false,"name":"nextdns","path":"/abc123","protocol":"doh","tls_name":"dns.nextdns.io"}
-{"address":"9.9.9.9","id":"","mix_with_encrypted":false,"name":"quad9","protocol":"dot","tls_name":"dns.quad9.net"}
-{"address":"192.0.2.1","id":"","mix_with_encrypted":true,"name":"router","protocol":"plain"}`
+	want := `{"address":"45.90.28.0","id":"","mix_with_encrypted":false,"name":"nextdns","only_for_rules":false,"path":"/abc123","protocol":"doh","tls_name":"dns.nextdns.io"}
+{"address":"9.9.9.9","id":"","mix_with_encrypted":false,"name":"quad9","only_for_rules":false,"protocol":"dot","tls_name":"dns.quad9.net"}
+{"address":"192.0.2.1","id":"","mix_with_encrypted":true,"name":"router","only_for_rules":false,"protocol":"plain"}`
 	if got := describeAll(); got != want {
 		t.Errorf("the upstreams are\n%s\nwant\n%s", got, want)
 	}

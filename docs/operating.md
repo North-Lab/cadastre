@@ -224,6 +224,28 @@ A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TY
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
+## Create reverse records
+
+Set `reverse_records` on an A or AAAA record set, and Cadastre generates a PTR record for each of its addresses:
+
+```sh
+curl --user admin --json '{"name": "2.0.192.in-addr.arpa"}' $api/zones
+curl --user admin --json '{"name": "nas.home.example", "type": "A", "ttl": 300, "values": ["192.0.2.20"], "reverse_records": true}' $api/zones/ZONE_ID/record-sets
+dig @192.0.2.1 -x 192.0.2.20
+```
+
+The PTR records change with their addresses, in the same change, and disappear with them. A wildcard cannot have the setting, because it has no name of its own. `PUT` without the setting turns it off.
+
+**The reverse zone** can be at any label, such as `10.in-addr.arpa`, `2.0.192.in-addr.arpa` or `8.b.d.0.1.0.0.2.ip6.arpa`. The most specific one that you have gets the records. It can come later: the PTR records that waited for it appear when you create it.
+
+**Several names for one address** all get a PTR record, in alphabetical order, with the lowest of their TTLs. Programs that want one name usually take the first. Set `reverse_records` on only one of the record sets if that matters. After 100 names, the rest get none.
+
+**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317, and when a more specific zone answers for the name of the address record set. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one, but a [DNS update](#let-dns-software-change-records) cannot do that.
+
+**A wildcard PTR** is no conflict: the generated record beats it for its own address. As RFC 4592 says, any specific name also takes others out of the wildcard. With `*.10.in-addr.arpa`, a record for `10.0.0.5` leaves the rest of `10.0.0.0/16` without an answer. Put the wildcard in the last label, such as `*.0.0.10.in-addr.arpa`, to avoid that.
+
+**Generated record sets** are in the list of the reverse zone with `generated` set to true and without an owner. They cannot be changed, deleted or taken over: change the address record set instead. They do not stop you from deleting the reverse zone.
+
 ## Override part of a public domain
 
 A zone is authoritative unless you say otherwise: a name that it does not hold does not exist. An overlay zone asks the upstreams for such a name instead, so you can hold some names of a public domain at home and still reach the rest. It needs [an upstream](#forward-other-names); without one, the node refuses those names.
@@ -249,7 +271,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a network, a client group, a filtering policy, an API token, an update key or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, an API token, an update key or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -268,11 +290,11 @@ curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
-**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`.
+**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`, and for the setting for [stale answers](#answer-while-every-upstream-is-down), at `/v1/stale-answers/takeover`.
 
 **The [default filtering policy](#filter-by-client-group)** works the same way, with its takeover at `/v1/default-filtering-policy/takeover`. While there is none, anyone with the admin role can set it.
 
-**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
+**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it. [Generated record sets](#create-reverse-records) have none either, and cannot be taken over.
 
 ## Let DNS software change records
 
@@ -320,7 +342,7 @@ external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc
 
 | Answer | Why |
 |---|---|
-| `REFUSED` | The update is not signed, is outside the key's limits, would change another owner's record set, or has a value that a record set cannot have. Or the client is outside the list of [who may ask](#choose-who-may-ask). |
+| `REFUSED` | The update is not signed, is outside the key's limits, would change another owner's record set or a generated one, or has a value that a record set cannot have. Or the client is outside the list of [who may ask](#choose-who-may-ask). |
 | `NOTAUTH` with `BADKEY` | There is no key with that name, or it has another algorithm. |
 | `NOTAUTH` with `BADSIG` | The secret is another one. |
 | `NOTAUTH` with `BADTIME` | The clocks differ by more than the client allows, usually 5 minutes, or the node got the same message before. |
@@ -330,7 +352,7 @@ external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc
 
 **Use TCP** if the tool can. Over UDP, an update can have at most 1232 bytes. If the answer over UDP is lost and the client sends the same message again, it gets `BADTIME` although the first one worked.
 
-**What an update cannot do.** It cannot change the SOA record, or delete the last `NS` record of the zone's own name. As RFC 2136 says, adding a CNAME beside other records, or other records beside a CNAME, has no effect and is no error.
+**What an update cannot do.** It cannot change the SOA record, or delete the last `NS` record of the zone's own name. As RFC 2136 says, adding a CNAME beside other records, or other records beside a CNAME, has no effect and is no error. It cannot ask for [reverse records](#create-reverse-records), but one that changes a record set with them changes the PTR records too. An update that would change or delete a [generated record set](#create-reverse-records), or add a value to it, is refused.
 
 ## See who changed what
 
@@ -375,7 +397,7 @@ The history starts with the version of Cadastre that brought it. Earlier changes
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names.
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams).
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -392,17 +414,48 @@ An address is always an IP address, so that a node can start without DNS. It can
 
 **Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust, including the [identity provider's](#log-in-as-yourself), in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
 
-**Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
+**Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted default upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
 
-Deleting the last encrypted upstream, even for a moment to replace it, sends all questions to the plain ones that were left out. The node then logs `no encrypted upstream is left, so questions go over plain DNS`. To avoid that, delete the plain ones first, or create the new encrypted one before you delete the old one. In OpenTofu, `create_before_destroy` does that if the new one has another name.
+Deleting the last encrypted default upstream, even for a moment to replace it, sends all questions to the plain ones that were left out. The node then logs `no encrypted default upstream is left, so questions go over plain DNS`. To avoid that, delete the plain ones first, or create the new encrypted one before you delete the old one. In OpenTofu, `create_before_destroy` does that if the new one has another name.
 
 **Failover.** Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. One that gives no answer, cannot be connected to, or answers with an HTTP error is out of use at once, and later questions go straight to the others. The node checks it in the background, first at once and then at least every 5 seconds, by asking for the name servers of the root. Any DNS answer brings it back. So a single lost packet has hardly any effect, and an upstream that answers only with DNS errors stays in use. One that passes these checks but ignores three questions in a row stays out of use for longer each time, up to 30 seconds. When every upstream is out of use, the node still asks them all.
 
-When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
+When none answers, the client gets [a stale answer](#answer-while-every-upstream-is-down) or, within 5 seconds, SERVFAIL. The node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second, or after 30 seconds if it had a stale answer. At most 4096 questions wait for upstreams at once. More get a stale answer or SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
 
-**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
+**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. Answers past their TTL stay as long as they may be used as stale ones, or until the space is needed. A restart empties the cache. Changing the default upstreams does not, so restart the node if the old one gave wrong answers.
 
 **DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate, and ask them over `dot` or `doh`. Over plain DNS, anyone on the way can change both.
+
+## Send a domain to certain upstreams
+
+A forwarding rule sends a domain and everything below it to the upstreams that it names. This one sends the names of a tailnet to Tailscale's resolver, which the node reaches if Tailscale runs on its machine:
+
+```sh
+curl --user admin --json '{"name": "tailscale", "address": "100.100.100.100", "only_for_rules": true}' $api/upstreams
+curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}' $api/forwarding-rules
+```
+
+- **The most specific rule wins.** With a second rule for `lab.ts.net`, the first one does not cover `nas.lab.ts.net`.
+- **No other upstream is ever asked** for these names, even when none of the rule's own answers. The client then gets [a stale answer](#answer-while-every-upstream-is-down) or SERVFAIL.
+- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers. Set it when you create a private resolver, or that is asked public names until you do.
+- **A plain upstream** that a rule names is asked for the rule's domain even while there are encrypted upstreams. It does not need `mix_with_encrypted`.
+- **Several upstreams** in one rule are asked in the order of their names, with the same failover as the default ones.
+- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
+- **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
+
+A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+
+## Answer while every upstream is down
+
+When no upstream for a name answers, or all of them answer with errors, the node uses the last answer it had, even if its TTL has ended. Such a stale answer has a TTL of 30 seconds. While the upstreams still have a chance to answer, a client waits up to 1.8 seconds before it gets one. When an upstream is back, a fresh answer replaces the stale one within about 30 seconds.
+
+A stale answer can be up to 1 day past its TTL. To change that, set another number of seconds, up to 7 days (604800). `0` turns stale answers off:
+
+```sh
+curl --user admin -X PUT --json '{"max_age": 259200}' $api/stale-answers
+```
+
+`DELETE` on the same address brings the default back. Stale answers come from the cache, so a restart or a full cache loses them, and a name that was not asked before gets SERVFAIL.
 
 ## Choose who may ask
 
@@ -451,7 +504,7 @@ curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/defa
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, audit retention, networks, client groups, filtering policies, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -534,7 +587,19 @@ For any other type, set `type` and `values`, as in the API. Strings then need th
 
 A field is null when it cannot show the values, such as a TXT that is not UTF-8. `values` always has everything.
 
-**Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path` and `mix_with_encrypted`. **Client access** takes `allowed_ranges`, whose order has no meaning:
+**[Reverse records](#create-reverse-records)** come with `reverse_records = true` on an A or AAAA record set. OpenTofu does not manage the PTR records themselves: they are in no plan and cannot be imported. If something else is in the way of one, each plan and apply warns with the reason.
+
+```hcl
+resource "cadastre_record_set" "nas" {
+  zone_id         = cadastre_zone.home.id
+  name            = "nas.home.example"
+  ttl             = 300
+  a               = ["192.0.2.20"]
+  reverse_records = true
+}
+```
+
+**Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path`, `mix_with_encrypted` and `only_for_rules`. **Client access** takes `allowed_ranges`, whose order has no meaning:
 
 ```hcl
 resource "cadastre_upstream" "quad9" {
@@ -550,6 +615,27 @@ resource "cadastre_client_access" "lab" {
 ```
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
+
+**Forwarding rules** take `domain` and `upstream_ids`, whose order has no meaning. **Stale answers** take `max_age`, and there is only one of those too:
+
+```hcl
+resource "cadastre_upstream" "tailscale" {
+  name           = "tailscale"
+  address        = "100.100.100.100"
+  only_for_rules = true
+}
+
+resource "cadastre_forwarding_rule" "tailnet" {
+  domain       = "ts.net"
+  upstream_ids = [cadastre_upstream.tailscale.id]
+}
+
+resource "cadastre_stale_answers" "lab" {
+  max_age = 259200
+}
+```
+
+OpenTofu deletes an upstream before it changes a rule that named it, and the node refuses that. To do both in one apply, first apply `create_before_destroy = true` in the upstream's `lifecycle` block. Otherwise take the upstream out of the rule in one apply and delete it in the next.
 
 **Audit retention** takes `max_age_days` and `max_size_mib`, both required. There is only one of it too, and deleting its block brings the [first limits](#see-who-changed-what) back:
 
@@ -658,7 +744,7 @@ You need it once after importing what someone else made, after OpenTofu starts t
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 
-**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one.
+**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one. For a record set there are also `generated`, `reverse_records` and `reverse_conflicts`.
 
 **Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
 
@@ -666,6 +752,8 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_upstream.quad9 1-quad9
+tofu import cadastre_forwarding_rule.tailnet ts.net
+tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_network.lan lan
@@ -677,10 +765,10 @@ tofu import cadastre_update_key.external_dns external-dns
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy, token or update key, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, token or update key, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens, update keys, logins or the audit history. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

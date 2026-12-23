@@ -51,6 +51,10 @@ type NotOwned struct {
 	Refusal             owners.Refusal
 }
 
+// ChangedSet is a record set that an update left different. Before is nil if the
+// update made it, and After is nil if it is gone.
+type ChangedSet struct{ Before, After *RecordSet }
+
 func refuse(code wire.Code, reason string, about ...any) *Outcome {
 	return &Outcome{Code: code, Reason: fmt.Sprintf(reason, about...)}
 }
@@ -58,7 +62,7 @@ func refuse(code wire.Code, reason string, about ...any) *Outcome {
 // NewUpdate returns an update in the form that is stored, or why it cannot be
 // made in any state of the zones.
 func NewUpdate(from wire.Update, newID func() string) (Update, *Outcome) {
-	u := Update{Zone: from.Zone.Format()}
+	u := Update{Zone: from.Zone.ZoneFileText()}
 	for _, p := range from.Prerequisites {
 		wanted, refusal := newPrerequisite(p)
 		if refusal != nil {
@@ -85,7 +89,7 @@ func NewUpdate(from wire.Update, newID func() string) (Update, *Outcome) {
 }
 
 func newPrerequisite(from wire.Prerequisite) (Prerequisite, *Outcome) {
-	p := Prerequisite{Condition: from.Condition, Name: from.Name.Format()}
+	p := Prerequisite{Condition: from.Condition, Name: from.Name.ZoneFileText()}
 	if from.Type != wire.TypeANY {
 		p.Type = from.Type.String()
 	}
@@ -107,7 +111,7 @@ func newPrerequisite(from wire.Prerequisite) (Prerequisite, *Outcome) {
 
 // newStep leaves out the ID, which the steps for one record set share.
 func newStep(from wire.Step) (Step, *Outcome) {
-	s := Step{Action: from.Action, Name: from.Name.Format(), TTL: from.TTL}
+	s := Step{Action: from.Action, Name: from.Name.ZoneFileText(), TTL: from.TTL}
 	if from.Type != wire.TypeANY {
 		s.Type = from.Type.String()
 	}
@@ -245,80 +249,53 @@ type Limits interface {
 	AllowsType(recordType wire.Type) bool
 }
 
-// ApplyUpdate makes a writer's update, or refuses it and changes nothing. An
-// error means that this version cannot read the update.
-func (s *Store) ApplyUpdate(writer owners.Owner, limits Limits, u Update) (Outcome, error) {
+// ApplyUpdate makes a writer's update, or refuses it and changes nothing. The
+// changed sets are in the same order on every node, without those that are
+// generated because of them. An error means that this version cannot read the update.
+func (s *Store) ApplyUpdate(writer owners.Owner, limits Limits, u Update) (Outcome, []ChangedSet, error) {
 	parsed, err := parseUpdate(u)
 	if err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
-		return Outcome{}, errors.New(err.Error())
+		return Outcome{}, nil, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	z := s.byName[parsed.zone]
 	if z == nil {
-		return *refuse(wire.NotAuthoritative, "there is no zone %q", u.Zone), nil
+		return *refuse(wire.NotAuthoritative, "there is no zone %q", u.Zone), nil, nil
 	}
 	if !limits.AllowsZone(parsed.zone) {
-		return *refuse(wire.Refused, "the key may not change the zone %q", u.Zone), nil
+		return *refuse(wire.Refused, "the key may not change the zone %q", u.Zone), nil, nil
 	}
 	if refusal := z.checkPrerequisites(parsed.prerequisites); refusal != nil {
-		return *refusal, nil
+		return *refusal, nil, nil
 	}
-	e := &edit{zone: z, writer: writer, limits: limits, before: map[place]*recordSet{}}
-	for _, step := range parsed.steps {
-		if refusal := e.make(step); refusal != nil {
-			e.undo()
-			return *refusal, nil
-		}
-	}
-	if refusal := e.checkSizes(); refusal != nil {
+	names := s.reverseNamesOfSteps(z, parsed.steps)
+	lifted := s.lift(names)
+	e := &edit{zone: z, writer: writer, limits: limits, lifted: lifted, before: map[place]*recordSet{}}
+	if refusal := e.makeAll(parsed.steps); refusal != nil {
 		e.undo()
-		return *refusal, nil
+		s.settle(names, lifted)
+		return *refusal, nil, nil
 	}
 	e.restoreUnchanged()
-	if e.hasChanges() {
-		z.changed()
-	}
-	return Outcome{Code: wire.Success}, nil
-}
-
-// TouchedBy returns the zone of an update, and the IDs of the record sets that
-// the update can make, change or delete, each once and in the same order on every
-// node. It returns none if there is no such zone. An error means that this version
-// cannot read the update.
-func (s *Store) TouchedBy(u Update) (zoneID string, setIDs []string, err error) {
-	parsed, err := parseUpdate(u)
-	if err != nil {
-		// Only the text, because wrapping a *problem.Problem would make this a refusal.
-		return "", nil, errors.New(err.Error())
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	z := s.byName[parsed.zone]
-	if z == nil {
-		return "", nil, nil
-	}
-	seen := map[string]bool{}
-	touch := func(id string) {
-		if !seen[id] {
-			seen[id] = true
-			setIDs = append(setIDs, id)
+	for at, before := range e.before {
+		if before != nil {
+			s.reverse.unwant(before)
+		}
+		if after := z.at(at); after != nil {
+			s.reverse.want(after)
 		}
 	}
-	for _, step := range parsed.steps {
-		if held := z.heldAt(step.key); held != nil {
-			for _, recordType := range slices.Sorted(maps.Keys(held.sets)) {
-				if step.Action == wire.DeleteName || recordType == step.recordType {
-					touch(held.sets[recordType].ID)
-				}
-			}
-		}
-		if step.Action == wire.AddValue {
-			touch(step.ID)
-		}
+	changed := e.changedSets()
+	raised := s.settle(names, lifted)
+	if len(changed) > 0 {
+		raised[z] = true
 	}
-	return z.ID, setIDs, nil
+	for zone := range raised {
+		zone.changed()
+	}
+	return Outcome{Code: wire.Success}, changed, nil
 }
 
 func (z *zone) checkPrerequisites(prerequisites []parsedPrerequisite) *Outcome {
@@ -408,16 +385,34 @@ type edit struct {
 	zone   *zone
 	writer owners.Owner
 	limits Limits
+	// lifted has the generated record sets that the update found, by name.
+	lifted map[wire.Name]*recordSet
 	// before has every record set that the update touched as it was, or nil for
 	// one that did not exist. The sets in the zone that replace them are the
 	// edit's own to change.
 	before map[place]*recordSet
+	// touched has the keys of before in the order of the steps.
+	touched []place
+}
+
+func (e *edit) makeAll(steps []parsedStep) *Outcome {
+	for _, step := range steps {
+		if refusal := e.make(step); refusal != nil {
+			return refusal
+		}
+	}
+	return e.checkSizes()
 }
 
 func (e *edit) make(step parsedStep) *Outcome {
 	at := place{step.key, step.recordType}
 	if !e.limits.AllowsName(at.name) {
 		return refuse(wire.Refused, "the key may not change the name %q", step.Name)
+	}
+	if step.Action == wire.DeleteName || at.recordType == wire.TypePTR {
+		if set := e.lifted[at.name]; set != nil && set.ZoneID == e.zone.ID {
+			return refuse(wire.Refused, "%s", generatedRefusal(set))
+		}
 	}
 	if step.Action == wire.DeleteName {
 		return e.deleteName(at.name)
@@ -474,7 +469,7 @@ func (e *edit) create(at place, step parsedStep) *Outcome {
 	}
 	// A record set that the same update deleted comes back as the same object.
 	if before := e.before[at]; before != nil {
-		wanted.ID, wanted.Name = before.ID, before.Name
+		wanted.ID, wanted.Name, wanted.ReverseRecords = before.ID, before.Name, before.ReverseRecords
 	}
 	parsed, err := parseSet(wanted)
 	if err != nil {
@@ -488,7 +483,7 @@ func (e *edit) create(at place, step parsedStep) *Outcome {
 		return refuse(wire.ServerFailure, "the ID %q is taken", wanted.ID)
 	}
 	e.remember(at, nil)
-	e.zone.put(&recordSet{wanted, parsed})
+	e.zone.put(&recordSet{RecordSet: wanted, parsed: parsed})
 	return nil
 }
 
@@ -571,6 +566,7 @@ func (e *edit) remember(at place, set *recordSet) bool {
 		return false
 	}
 	e.before[at] = set
+	e.touched = append(e.touched, at)
 	return true
 }
 
@@ -604,13 +600,24 @@ func (e *edit) restoreUnchanged() {
 	}
 }
 
-func (e *edit) hasChanges() bool {
-	for at, before := range e.before {
-		if !sameContent(before, e.zone.at(at)) {
-			return true
+func (e *edit) changedSets() []ChangedSet {
+	var changed []ChangedSet
+	for _, at := range e.touched {
+		before, after := e.before[at], e.zone.at(at)
+		if !sameContent(before, after) {
+			changed = append(changed, ChangedSet{before.stored(), after.stored()})
 		}
 	}
-	return false
+	return changed
+}
+
+// stored returns a copy, or nil for nil.
+func (s *recordSet) stored() *RecordSet {
+	if s == nil {
+		return nil
+	}
+	set := s.RecordSet
+	return &set
 }
 
 // sameContent compares what one place had at two times. It had nothing if a set

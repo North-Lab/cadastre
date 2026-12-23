@@ -76,7 +76,7 @@ func TestNameIsWrittenInZoneFileSyntax(t *testing.T) {
 		"\xe9.example.":       `\233.example.`,
 		".":                   ".",
 	} {
-		got := name.Format()
+		got := name.ZoneFileText()
 		if again, err := ParseName(got); got != want || err != nil || again != name {
 			t.Errorf("%q is written as %s, want %s, and read as %q, %v", name, got, want, again, err)
 		}

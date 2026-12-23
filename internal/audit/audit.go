@@ -45,7 +45,9 @@ const (
 	Zone                   Kind = "zone"
 	RecordSet              Kind = "record-set"
 	Upstream               Kind = "upstream"
+	ForwardingRule         Kind = "forwarding-rule"
 	ClientAccess           Kind = "client-access"
+	StaleAnswers           Kind = "stale-answers"
 	Network                Kind = "network"
 	ClientGroup            Kind = "client-group"
 	FilteringPolicy        Kind = "filtering-policy"
@@ -71,7 +73,7 @@ func (o Object) is(text string) bool {
 	if o.ID == text || o.Name == text {
 		return true
 	}
-	if o.Kind != Zone && o.Kind != RecordSet {
+	if o.Kind != Zone && o.Kind != RecordSet && o.Kind != ForwardingRule {
 		return false
 	}
 	name, err := wire.ParseName(o.Name)

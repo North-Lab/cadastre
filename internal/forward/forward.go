@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -27,12 +28,30 @@ const (
 	// While upstreams are silent, questions pile up. Each takes a goroutine and
 	// maybe a socket, so there has to be a limit.
 	maxWaiting = 4096
+	// These are the values that RFC 8767, sections 4 and 5, recommends for the TTL
+	// of a stale answer, for how long a client waits before it gets one, and for
+	// how long a failed refresh is not tried again.
+	staleTTL     = 30
+	patience     = 1800 * time.Millisecond
+	recheckDelay = 30 * time.Second
 )
+
+// Settings say which upstreams to ask. They can change at any time.
+type Settings interface {
+	// Route returns the upstreams to ask for a name in their order, and the domain
+	// of the forwarding rule that chose them, or "" without one.
+	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
+	// Servers returns every upstream that Route can return.
+	Servers() []wire.Server
+	// MaxStaleAge is how long after its TTL an answer may still be used.
+	MaxStaleAge() time.Duration
+}
 
 // Answerer answers questions that no local zone answers.
 type Answerer struct {
 	// ctx ends when the node stops.
 	ctx            context.Context
+	settings       Settings
 	upstreams      *upstreams
 	log            *slog.Logger
 	cache          *cache
@@ -42,66 +61,137 @@ type Answerer struct {
 	noneAnswered   logs.Throttle
 	answerTimeout  time.Duration
 	attemptTimeout time.Duration
+	patience       time.Duration
+	recheckDelay   time.Duration
 }
 
-// New returns an Answerer that asks the servers in their order until ctx ends.
-func New(ctx context.Context, servers func() []wire.Server, log *slog.Logger) *Answerer {
+var failure = wire.Response{Code: wire.ServerFailure}
+
+// New returns an Answerer that asks upstreams until ctx ends.
+func New(ctx context.Context, settings Settings, log *slog.Logger) *Answerer {
 	return &Answerer{
-		ctx: ctx, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
-		answerTimeout: answerTimeout, attemptTimeout: attemptTimeout,
-		upstreams: &upstreams{ctx: ctx, servers: servers, log: log, checkTimeout: attemptTimeout, known: map[wire.Server]*upstream{}},
+		ctx: ctx, settings: settings, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
+		answerTimeout: answerTimeout, attemptTimeout: attemptTimeout, patience: patience, recheckDelay: recheckDelay,
+		upstreams: &upstreams{ctx: ctx, settings: settings, log: log, checkTimeout: attemptTimeout, known: map[wire.Server]*upstream{}},
 	}
 }
 
-// Enabled reports whether there is an upstream to ask.
-func (a *Answerer) Enabled() bool { return len(a.upstreams.servers()) > 0 }
+// Enabled reports whether there is an upstream to ask, for some names at least.
+func (a *Answerer) Enabled() bool { return len(a.settings.Servers()) > 0 }
 
-// Answer answers from the cache, or else asks the upstreams. Simultaneous
-// identical questions share one query.
+// Answer answers from the cache, or else asks the upstreams for the name.
+// Simultaneous identical questions share one query. When the upstreams fail or
+// take too long, it uses a stale answer (RFC 8767).
 func (a *Answerer) Answer(q wire.Query) wire.Response {
-	if response, ok := a.cached(q); ok {
+	domain, servers := a.settings.Route(q.Name)
+	if len(servers) == 0 {
+		return wire.Response{Code: wire.Refused}
+	}
+	r := route{domain, servers}
+	k := keyOf(q, r)
+	if response, ok := a.cached(k); ok {
 		return response
 	}
 	if !q.RecursionDesired {
 		return wire.Response{Code: wire.Refused}
 	}
-	failure := wire.Response{Code: wire.ServerFailure}
-	select {
-	case a.waiting <- struct{}{}:
-		defer func() { <-a.waiting }()
-	default:
-		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
-		return failure
+	old, hasOld := a.stale(k)
+	if !hasOld {
+		return a.refreshOr(failure, nil, k, r, q)
 	}
-	k := keyOf(q)
-	response, err, _ := a.flights.Do(k.String(), func() (any, error) {
-		// Another flight may have landed since this question looked.
-		if response, ok := a.cached(q); ok {
-			return response, nil
-		}
-		response, err := a.ask(q)
-		if err != nil {
-			a.cache.put(k, failure, failureSeconds)
-		}
-		return response, err
-	})
-	if err != nil {
-		a.warn(&a.noneAnswered, "no upstream answered", "error", err)
-		return failure
+	if old.held {
+		return old.response
 	}
-	return response.(wire.Response)
+	return a.refreshOr(old.response, time.After(a.patienceWith(r)), k, r, q)
 }
 
-func (a *Answerer) cached(q wire.Query) (wire.Response, bool) {
-	k := keyOf(q)
+// refreshOr returns what the upstreams say, or the fallback if they fail, are not
+// done when tooLate fires, or too many questions wait for them already.
+func (a *Answerer) refreshOr(fallback wire.Response, tooLate <-chan time.Time, k key, r route, q wire.Query) wire.Response {
+	select {
+	case a.waiting <- struct{}{}:
+	default:
+		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
+		return fallback
+	}
+	landed := make(chan singleflight.Result, 1)
+	go func() {
+		// The question to the upstreams counts as waiting until it ends, even when
+		// the client already has the fallback.
+		result := <-a.flights.DoChan(k.String(), func() (any, error) { return a.refresh(k, r, q) })
+		<-a.waiting
+		landed <- result
+	}()
+	select {
+	case result := <-landed:
+		if result.Err != nil {
+			return fallback
+		}
+		return result.Val.(wire.Response)
+	case <-tooLate:
+		return fallback
+	}
+}
+
+// patienceWith is how long to wait for a route's upstreams while there is a
+// stale answer. There is no point in waiting for upstreams that all failed
+// just now, while their checks go on.
+func (a *Answerer) patienceWith(r route) time.Duration {
+	if a.upstreams.allFailing(r) {
+		return 0
+	}
+	return a.patience
+}
+
+// refresh asks the upstreams and remembers what comes of it.
+func (a *Answerer) refresh(k key, r route, q wire.Query) (response wire.Response, err error) {
+	// This runs apart from the query, where a panic would end the whole node.
+	defer func() {
+		if problem := recover(); problem != nil {
+			err = fmt.Errorf("it panicked: %v", problem)
+			a.log.Error("asking the upstreams failed", "error", problem, "stack", string(debug.Stack()))
+		}
+	}()
+	// Another flight may have landed since this question looked.
+	if response, ok := a.cached(k); ok {
+		return response, nil
+	}
+	response, seconds, err := a.ask(r, q)
+	if err != nil {
+		a.warn(&a.noneAnswered, "no upstream answered", "error", err)
+		if old, ok := a.stale(k); ok {
+			a.cache.hold(old.key, a.recheckDelay)
+		} else {
+			a.cache.put(k, failure, failureSeconds)
+		}
+		return wire.Response{}, err
+	}
+	a.keep(k, response, seconds)
+	return response, nil
+}
+
+func (a *Answerer) cached(k key) (wire.Response, bool) {
 	if response, ok := a.cache.get(k); ok {
 		return response, true
 	}
 	return a.cache.get(k.forEveryType())
 }
 
-func (a *Answerer) keep(q wire.Query, response wire.Response, seconds uint32) {
-	k := keyOf(q)
+// stale returns the latest answer whose TTL has ended, if it may still be used.
+func (a *Answerer) stale(k key) (staleAnswer, bool) {
+	maxAge := a.settings.MaxStaleAge()
+	ofType, hasType := a.cache.stale(k, maxAge)
+	ofName, hasName := a.cache.stale(k.forEveryType(), maxAge)
+	if hasName && (!hasType || ofName.stored.After(ofType.stored)) {
+		return ofName, true
+	}
+	return ofType, hasType
+}
+
+// keep remembers an answer in place of any earlier one. The earlier one goes
+// even if the new one may not be kept, or it would come back as a stale answer.
+func (a *Answerer) keep(k key, response wire.Response, seconds uint32) {
+	a.cache.forget(k, k.forEveryType())
 	if response.Code == wire.NameError && len(response.Answer) == 0 {
 		k = k.forEveryType()
 	}
@@ -109,12 +199,13 @@ func (a *Answerer) keep(q wire.Query, response wire.Response, seconds uint32) {
 }
 
 // ask tries each upstream in use in turn. If none answers, it tries those that
-// are out of use, and then again those that were silent.
-func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
+// are out of use, and then again those that were silent. It also returns for how
+// many seconds the answer may be kept.
+func (a *Answerer) ask(r route, q wire.Query) (wire.Response, uint32, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, a.answerTimeout)
 	defer cancel()
 	failures := errors.New("asking every upstream failed")
-	round, rest := a.upstreams.current()
+	round, rest := a.upstreams.current(r)
 	if len(round) == 0 {
 		round, rest = rest, nil
 	}
@@ -123,12 +214,11 @@ func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
 		for i, u := range round {
 			response, seconds, err := a.exchange(ctx, a.share(ctx, len(round)-i+len(rest)), u, q)
 			if err == nil {
-				a.keep(q, response, seconds)
-				return response, nil
+				return response, seconds, nil
 			}
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", u.server, err))
 			if ctx.Err() != nil {
-				return wire.Response{}, failures
+				return wire.Response{}, 0, failures
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				silent = append(silent, u)
@@ -136,7 +226,7 @@ func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
 		}
 		round, rest = append(rest, silent...), nil
 	}
-	return wire.Response{}, failures
+	return wire.Response{}, 0, failures
 }
 
 // share gives each of the upstreams still to ask the same part of the time left.
@@ -159,6 +249,7 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 		return wire.Response{}, 0, err
 	}
 	u.ignored.Store(0)
+	u.failing.Store(false)
 	if response.Code != wire.Success && response.Code != wire.NameError {
 		return wire.Response{}, 0, fmt.Errorf("it answered %s", response.Code)
 	}

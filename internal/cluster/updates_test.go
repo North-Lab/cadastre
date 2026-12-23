@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -79,18 +80,69 @@ func TestUpdateCheckedWithAnOlderSecretIsRefused(t *testing.T) {
 	requireOutcome(t, "an update signed with a deleted key", node, update, wire.BadKey)
 }
 
+func applyText(t *testing.T, state *replicatedState, entry string) any {
+	t.Helper()
+	applied := state.Apply(&raft.Log{Index: 1, Data: []byte(entry)}).(result)
+	if applied.err != nil {
+		t.Fatal(applied.err)
+	}
+	return applied.change
+}
+
+// Another node can delete the key while the update is on its way to the log.
+func TestUpdateWhoseKeyIsGoneIsRefusedWithoutAnEntry(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	const update = `{"time":"2027-01-01T00:00:00Z","route":"dns-update","update":{"key_id":"gone","secret_version":1,"signature":"aa","received":1,"valid_until":301,"zone":"home.example","steps":[{"action":"delete-name","name":"a.home.example"}]}}`
+	if got := applyText(t, state, update).(zones.Outcome); got.Code != wire.BadKey {
+		t.Errorf("the update gave %+v", got)
+	}
+	if entries := state.audit.Snapshot().Entries; len(entries) != 0 {
+		t.Errorf("the history has %+v", entries)
+	}
+	if err := state.unreadable(); err != nil {
+		t.Errorf("the state stopped: %v", err)
+	}
+}
+
+func TestGeneratedRecordSetsHaveNoEntriesFromUpdates(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	const soa = `"soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}`
+	for _, entry := range []string{
+		`{"zones":{"operation":"create-zone","zone":{"id":"home","name":"home.example",` + soa + "}}}",
+		`{"zones":{"operation":"create-zone","zone":{"id":"net","name":"2.0.192.in-addr.arpa",` + soa + "}}}",
+		`{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example","2.0.192.in-addr.arpa"],"sealed_secret":"s"}}}`,
+		`{"writer":{"kind":"update-key","name":"k"},"zones":{"operation":"create-record-set","record_set":{"id":"www","zone_id":"home","name":"www.home.example","type":"A","ttl":60,"values":["192.0.2.1"],"reverse_records":true}}}`,
+	} {
+		applyText(t, state, entry)
+	}
+	for i, test := range []struct {
+		zone, step string
+		code       wire.Code
+	}{
+		{"home.example", `{"action":"add-value","name":"www.home.example","type":"A","ttl":60,"value":"192.0.2.2","id":"new"}`, wire.Success},
+		{"2.0.192.in-addr.arpa", `{"action":"delete-name","name":"2.2.0.192.in-addr.arpa"}`, wire.Refused},
+	} {
+		entry := fmt.Sprintf(`{"time":"2027-01-01T00:00:00Z","route":"dns-update","update":{"key_id":"k","secret_version":1,"signature":"a%d","received":1,"valid_until":301,"zone":%q,"steps":[%s]}}`, i, test.zone, test.step)
+		if got := applyText(t, state, entry).(zones.Outcome); got.Code != test.code {
+			t.Errorf("%s gave %+v", test.step, got)
+		}
+	}
+	if sets, err := state.zones.RecordSets("net"); err != nil || len(sets) != 2 || !sets[1].Generated {
+		t.Errorf("the reverse zone has %+v, %v, want two generated record sets", sets, err)
+	}
+	entries := state.audit.Snapshot().Entries
+	if len(entries) != 1 || entries[0].Object.ID != "www" || entries[0].Writer.Name != "k" || entries[0].Before == nil || entries[0].After == nil {
+		t.Errorf("the history has %+v, want only the change of the address record set", entries)
+	}
+}
+
 // Two copies of a message can both pass WasUsed before either is applied.
 func TestSecondCopyOfAnUpdateInTheLogChangesNothing(t *testing.T) {
 	t.Parallel()
 	state := newState()
-	apply := func(entry string) any {
-		t.Helper()
-		applied := state.Apply(&raft.Log{Index: 1, Data: []byte(entry)}).(result)
-		if applied.err != nil {
-			t.Fatal(applied.err)
-		}
-		return applied.change
-	}
+	apply := func(entry string) any { t.Helper(); return applyText(t, state, entry) }
 	update := func(signature, step string) string {
 		return `{"update":{"key_id":"k","secret_version":1,"signature":"` + signature + `","received":1,"valid_until":301,"zone":"home.example","steps":[` + step + `]}}`
 	}

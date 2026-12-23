@@ -30,7 +30,7 @@ func TestUpdateHasAnEntryForEachRecordSetItChanges(t *testing.T) {
 		ids[deref(entry.Object.Name)+" "+deref(entry.Object.Type)] = deref(entry.Object.Id)
 	}
 	set := func(name, recordType string, values ...any) fields {
-		return fields{"id": ids[name+". "+recordType], "zone_id": zone.Id, "name": name + ".", "type": recordType, "ttl": 300., "values": values, "owner": ownedBy("update-key", "external-dns")}
+		return fields{"id": ids[name+". "+recordType], "zone_id": zone.Id, "name": name + ".", "type": recordType, "ttl": 300., "values": values, "owner": ownedBy("update-key", "external-dns"), "reverse_records": false}
 	}
 	entry := func(before, after any) summary { return summary{"external-dns", "update-record-sets", before, after} }
 	check := func(when string) {

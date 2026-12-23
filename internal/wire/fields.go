@@ -46,15 +46,14 @@ func FormatName(text string) string {
 	if err != nil || !strings.HasSuffix(text, ".") {
 		return text
 	}
-	return name.Format()
+	return name.ZoneFileText()
 }
 
-// Format writes the name in zone-file syntax, which ParseName reads back.
-func (n Name) Format() string { return escapeName(string(n)) }
-
-func escapeName(name string) string {
+// ZoneFileText writes the name as one word in zone-file syntax, which ParseName
+// reads back.
+func (n Name) ZoneFileText() string {
 	var b strings.Builder
-	for _, c := range []byte(name) {
+	for _, c := range []byte(n) {
 		if c <= ' ' || c > '~' || strings.IndexByte(`"\();@$`, c) >= 0 {
 			fmt.Fprintf(&b, `\%03d`, c)
 		} else {
@@ -93,10 +92,10 @@ func (d Data) Format() (string, error) {
 	rr := d.rr.Clone()
 	eachName(rr, func(text string, isMailbox bool) (string, error) {
 		if !isMailbox {
-			return escapeName(text), nil
+			return Name(text).ZoneFileText(), nil
 		}
 		// The library has already escaped the dots, and a mailbox has no other backslash.
-		return strings.ReplaceAll(escapeName(strings.ReplaceAll(text, `\.`, "\x00")), `\000`, `\.`), nil
+		return strings.ReplaceAll(Name(strings.ReplaceAll(text, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`), nil
 	})
 	text := textOf(rr)
 	read, err := ParseData(d.Type(), text)

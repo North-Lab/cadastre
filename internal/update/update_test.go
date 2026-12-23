@@ -29,6 +29,9 @@ func TestNodeThatCannotReadItsKeysSaysThatItFailed(t *testing.T) {
 	if _, code := updater.Key("dhcp."); code != wire.ServerFailure {
 		t.Errorf("before the node is ready, the key gives %s", code)
 	}
+	if code := updater.Update(wire.Update{KeyName: "dhcp.", Signature: "aa", Zone: "home.example."}); code != wire.ServerFailure {
+		t.Errorf("before the node is ready, an update gives %s", code)
+	}
 	if !strings.Contains(log.String(), "a DNS update failed") {
 		t.Errorf("the log is %q", log.String())
 	}

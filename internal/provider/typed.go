@@ -120,7 +120,7 @@ func plainText(v attr.Value) string { return v.(types.String).ValueString() }
 
 func asWritten(text string, _ wire.Data) attr.Value { return types.StringValue(text) }
 
-func nameValue(n wire.Name) attr.Value { return types.StringValue(wire.FormatName(string(n))) }
+func nameValue(n wire.Name) attr.Value { return types.StringValue(n.ZoneFileText()) }
 
 func numberValue[N uint8 | uint16](n N) attr.Value { return types.Int32Value(int32(n)) }
 

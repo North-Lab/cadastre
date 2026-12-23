@@ -16,7 +16,7 @@ Each query goes through the same steps, and the first that produces an answer en
 1. **Is the client allowed?** Private, loopback, link-local and Tailscale (`100.64.0.0/10`) addresses by default. Others are refused.
 2. **Local zones**, the most specific first.
 3. **Filtering**, by the client group's policy.
-4. **Cache, then an upstream**, chosen by forwarding rule or default.
+4. **Cache, then an upstream**, chosen by forwarding rule or default (ADR 0018).
 
 Local zones come before filtering, so a blocklist can never break Joe's own names. A name that falls through an overlay zone is still filtered.
 
@@ -29,6 +29,15 @@ A zone is authoritative or an overlay. An overlay exists because the same domain
 A local CNAME or DNAME, in either kind of zone, is followed through the local zones and then upstream. An upstream's answer is final: CNAMEs in it are not looked up locally.
 
 There is one exception. When an upstream says that a name does not exist, but a local zone has that name or one below it, the answer becomes "no data", still with the public SOA and without the AD flag. A resolver may take "does not exist" to deny everything below the name too (RFC 8020), which would hide the local names. An error that comes with CNAMEs is about the name that they lead to, so it stays.
+
+## When no upstream answers
+
+An answer whose TTL has ended stays in the cache and is used while every upstream for the name fails, as RFC 8767 describes and with the times that it recommends: a TTL of 30 seconds, a wait of at most 1.8 seconds for the upstreams, and 30 seconds before a failed name is asked again. Only how long an answer may be used that way is a setting, because the other times suit any network. The default is 1 day.
+
+- **"Does not exist" and "no data" are used that way too.** Most devices ask for `A` and `AAAA` together, and an error for the missing `AAAA` would spoil the `A` that is still known.
+- **Nothing is waited for while every upstream for the name is out of use and ignored its last question.** They are asked and checked in the background, and waiting would only make every lookup slow for as long as the outage lasts.
+- **The AD flag is left out**, because the upstream's verdict held only for the TTL.
+- **An error from an upstream, such as SERVFAIL, counts as no answer**, which the RFC allows.
 
 ## Filtering
 

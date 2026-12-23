@@ -41,17 +41,25 @@ type ZoneList struct {
 }
 
 type RecordSetSettings struct {
-	Name   string   `json:"name" example:"www.home.example." doc:"The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard. It cannot be changed, except for its case."`
-	Type   string   `json:"type" example:"A" doc:"The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused."`
-	TTL    uint32   `json:"ttl" maximum:"2147483647" doc:"Seconds for which clients may remember the values."`
-	Values []string `json:"values" minItems:"1" nullable:"false" example:"[\"192.0.2.1\"]" doc:"Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes."`
+	Name           string   `json:"name" example:"www.home.example." doc:"The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard. It cannot be changed, except for its case."`
+	Type           string   `json:"type" example:"A" doc:"The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused."`
+	TTL            uint32   `json:"ttl" maximum:"2147483647" doc:"Seconds for which clients may remember the values."`
+	Values         []string `json:"values" minItems:"1" nullable:"false" example:"[\"192.0.2.1\"]" doc:"Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes."`
+	ReverseRecords bool     `json:"reverse_records" required:"false" default:"false" doc:"Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard."`
 }
 
 type RecordSet struct {
 	ID     string `json:"id" doc:"Never changes."`
 	ZoneID string `json:"zone_id"`
 	RecordSetSettings
-	Owner *Owner `json:"owner,omitempty" doc:"Who created the record set or took it over. Nobody else can change or delete it."`
+	Owner            *Owner            `json:"owner,omitempty" doc:"Who created the record set or took it over. Nobody else can change or delete it. A generated one has none."`
+	Generated        bool              `json:"generated,omitempty" doc:"Set for a PTR record set that Cadastre generates for record sets with reverse_records. It cannot be changed, deleted or taken over. Creating a record set in its place replaces it."`
+	ReverseConflicts []ReverseConflict `json:"reverse_conflicts,omitempty" nullable:"false" doc:"The addresses that have a reverse zone, but no generated PTR record, because something else is in the way."`
+}
+
+type ReverseConflict struct {
+	Address string `json:"address" doc:"As it is written in values."`
+	Reason  string `json:"reason"`
 }
 
 type RecordSetList struct {
@@ -199,7 +207,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return nil, toHTTP(err)
 		})
 
-	registerProtected(api, described(operation("take-over-record-set", http.MethodPost, recordSetTakeoverURL, "Become a record set's owner", http.StatusNotFound), takeoverText),
+	registerProtected(api, described(operation("take-over-record-set", http.MethodPost, recordSetTakeoverURL, "Become a record set's owner", http.StatusNotFound, http.StatusConflict), takeoverText),
 		func(ctx context.Context, in *RecordSetPath) (*body[RecordSet], error) {
 			applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: zones.TakeOverRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
 			if err != nil {
@@ -238,7 +246,7 @@ func changeZone(ctx context.Context, node *cluster.Node, operation zones.Operati
 
 func changeRecordSet(ctx context.Context, node *cluster.Node, operation zones.Operation, zoneID, id string, settings RecordSetSettings) (*body[RecordSet], error) {
 	applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
-		ID: id, ZoneID: zoneID, Name: settings.Name, Type: settings.Type, TTL: settings.TTL, Values: settings.Values,
+		ID: id, ZoneID: zoneID, Name: settings.Name, Type: settings.Type, TTL: settings.TTL, Values: settings.Values, ReverseRecords: settings.ReverseRecords,
 	}})
 	if err != nil {
 		return nil, toHTTP(err)
@@ -250,8 +258,15 @@ func fromZone(z zones.Zone) Zone {
 	return Zone{z.ID, ZoneSettings{z.Name, z.Overlay, fromSOA(z.SOA)}, fromOwner(z.Owner), z.Serial}
 }
 
-func fromRecordSet(set zones.RecordSet) RecordSet {
-	return RecordSet{set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values}, fromOwner(set.Owner)}
+func fromRecordSet(set zones.ShownRecordSet) RecordSet {
+	var conflicts []ReverseConflict
+	for _, c := range set.ReverseConflicts {
+		conflicts = append(conflicts, ReverseConflict(c))
+	}
+	return RecordSet{
+		set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values, set.ReverseRecords},
+		fromOwner(set.Owner), set.Generated, conflicts,
+	}
 }
 
 func (s SOA) toZones() zones.SOA {

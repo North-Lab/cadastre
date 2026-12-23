@@ -168,7 +168,7 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	handlers := wire.Handlers{
-		Query:   query.Handler(settings, zones, filter, forward.New(ctx, settings.Servers, log)),
+		Query:   query.Handler(settings, zones, filter, forward.New(ctx, settings, log)),
 		Updates: update.New(settings, node, log),
 	}
 	stopped := make(chan error, len(listeners))

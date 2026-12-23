@@ -44,16 +44,6 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	if entry.Time.IsZero() {
 		return s.applyChange(entry)
 	}
-	if entry.Update != nil {
-		// Without the key, the update is refused and has no entry.
-		key, err := s.updateKeys.Key(entry.Update.KeyID)
-		if err := unlessNotFound(err); err != nil {
-			return nil, err
-		}
-		if err == nil {
-			entry.Writer = key.Identity()
-		}
-	}
 	defer s.prune(entry.Time)
 	record := func(e audit.Entry) {
 		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, entry.action()
@@ -61,6 +51,14 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	}
 	if entry.Login != nil {
 		record(audit.Entry{Object: audit.Object{Kind: audit.Kind(entry.Writer.Kind), Name: entry.Writer.Name}})
+	}
+	if entry.Update != nil {
+		applied, err := s.applyUpdate(*entry.Update)
+		if err != nil {
+			return nil, err
+		}
+		entry.Writer = applied.writer
+		return applied.outcome, s.recordUpdate(applied, record)
 	}
 
 	touched, err := s.touchedBy(entry)
@@ -81,33 +79,50 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 		}
 		return change, err
 	}
-	if outcome, ok := change.(zones.Outcome); ok && outcome.NotOwned != nil {
-		blocking, err := s.held(recordSetObject(zones.RecordSet{ID: outcome.NotOwned.RecordSetID, ZoneID: outcome.NotOwned.ZoneID}))
-		if err != nil {
-			return nil, err
-		}
-		record(audit.Entry{Object: blocking.object, Refused: &outcome.NotOwned.Refusal})
-	}
 	for i, object := range touched {
-		was := before[i]
 		is, err := s.held(object)
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Equal(was.value, is.value) && was.secret == is.secret {
-			continue
-		}
-		if is.value != nil {
-			object = is.object
-		} else {
-			object = was.object
-		}
-		record(audit.Entry{
-			Object: object, Before: was.value, After: is.value,
-			SecretChanged: is.value != nil && was.secret != is.secret,
-		})
+		recordDifference(record, before[i], is)
 	}
 	return change, nil
+}
+
+func recordDifference(record func(audit.Entry), was, is held) {
+	if bytes.Equal(was.value, is.value) && was.secret == is.secret {
+		return
+	}
+	object := is.object
+	if is.value == nil {
+		object = was.object
+	}
+	record(audit.Entry{
+		Object: object, Before: was.value, After: is.value,
+		SecretChanged: is.value != nil && was.secret != is.secret,
+	})
+}
+
+func (s *replicatedState) recordUpdate(applied appliedUpdate, record func(audit.Entry)) error {
+	if notOwned := applied.outcome.NotOwned; notOwned != nil {
+		blocking, err := s.held(recordSetObject(zones.RecordSet{ID: notOwned.RecordSetID, ZoneID: notOwned.ZoneID}))
+		if err != nil {
+			return err
+		}
+		record(audit.Entry{Object: blocking.object, Refused: &notOwned.Refusal})
+	}
+	for _, set := range applied.changed {
+		was, err := heldRecordSet(set.Before)
+		if err != nil {
+			return err
+		}
+		is, err := heldRecordSet(set.After)
+		if err != nil {
+			return err
+		}
+		recordDifference(record, was, is)
+	}
+	return nil
 }
 
 func (s *replicatedState) prune(now time.Time) {
@@ -154,8 +169,8 @@ func (e logEntry) action() string {
 
 // touchedBy returns every object that the change can make different, in the
 // same order on every node. The first is the one that the change names. A login
-// touches none, and neither does a DNS update that names nothing that exists. Any
-// other change without one is an error, or it would be applied without an entry.
+// touches none. Any other change without one is an error, or it would be applied
+// without an entry. A DNS update says itself what it changed.
 func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 	switch {
 	case entry.Zones != nil:
@@ -170,8 +185,6 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return s.touchedWithTokens(*entry.Tokens)
 	case entry.UpdateKeys != nil:
 		return s.touchedWithUpdateKeys(*entry.UpdateKeys)
-	case entry.Update != nil:
-		return s.touchedByUpdate(*entry.Update)
 	case entry.Identity != nil:
 		return s.touchedInIdentity(*entry.Identity, entry.Time)
 	case entry.Login != nil:
@@ -205,7 +218,9 @@ func (s *replicatedState) touchedInZones(change zones.Change) ([]audit.Object, e
 			return nil, err
 		}
 		for _, set := range sets {
-			touched = append(touched, recordSetObject(set))
+			if !set.Generated {
+				touched = append(touched, recordSetObject(set.RecordSet))
+			}
 		}
 		return touched, nil
 	}
@@ -222,6 +237,12 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		if change.Upstream != nil {
 			return []audit.Object{upstreamObject(*change.Upstream)}, nil
 		}
+	case settings.CreateForwardingRule, settings.ReplaceForwardingRule, settings.DeleteForwardingRule, settings.TakeOverForwardingRule:
+		if change.ForwardingRule != nil {
+			return []audit.Object{ruleObject(*change.ForwardingRule)}, nil
+		}
+	case settings.CreateStaleAnswers, settings.ReplaceStaleAnswers, settings.ResetStaleAnswers, settings.TakeOverStaleAnswers:
+		return []audit.Object{staleAnswersObject}, nil
 	}
 	return nil, noTouched(change.Operation)
 }
@@ -262,15 +283,23 @@ func (s *replicatedState) touchedWithTokens(change tokens.Change) ([]audit.Objec
 	if change.Token == nil {
 		return nil, noTouched(change.Operation)
 	}
-	touched := []audit.Object{tokenObject(*change.Token)}
+	object := tokenObject(*change.Token)
+	if change.Operation != tokens.ReplaceToken {
+		return []audit.Object{object}, nil
+	}
 	existing, err := s.tokens.Token(change.Token.ID)
-	if err := unlessNotFound(err); err != nil {
-		return nil, err
+	return s.withOwned(object, existing.Identity(), change.Token.Identity(), err)
+}
+
+// withOwned returns the object that a replacement names. If that gives it another
+// identity, what the old one owns comes along, which can include the object
+// itself. The error is that of finding the object as it was.
+func (s *replicatedState) withOwned(object audit.Object, from, to owners.Owner, err error) ([]audit.Object, error) {
+	if err != nil || from == to {
+		return []audit.Object{object}, unlessNotFound(err)
 	}
-	if err != nil || change.Operation != tokens.ReplaceToken || existing.Name == change.Token.Name {
-		return touched, nil
-	}
-	return append(touched, slices.DeleteFunc(s.ownedBy(existing.Identity()), func(o audit.Object) bool { return o == touched[0] })...), nil
+	others := slices.DeleteFunc(s.ownedBy(from), func(o audit.Object) bool { return o == object })
+	return append([]audit.Object{object}, others...), nil
 }
 
 // touchedWithUpdateKeys includes what a key owns when it gets another name. A new
@@ -284,24 +313,12 @@ func (s *replicatedState) touchedWithUpdateKeys(change updatekeys.Change) ([]aud
 	if change.Key == nil {
 		return nil, noTouched(change.Operation)
 	}
-	touched := []audit.Object{updateKeyObject(*change.Key)}
+	object := updateKeyObject(*change.Key)
+	if change.Operation != updatekeys.ReplaceKey {
+		return []audit.Object{object}, nil
+	}
 	existing, err := s.updateKeys.Key(change.Key.ID)
-	if err := unlessNotFound(err); err != nil {
-		return nil, err
-	}
-	if err != nil || change.Operation != updatekeys.ReplaceKey || existing.Identity() == change.Key.Identity() {
-		return touched, nil
-	}
-	return append(touched, s.ownedBy(existing.Identity())...), nil
-}
-
-func (s *replicatedState) touchedByUpdate(u signedUpdate) ([]audit.Object, error) {
-	zoneID, setIDs, err := s.zones.TouchedBy(u.Update)
-	touched := make([]audit.Object, len(setIDs))
-	for i, id := range setIDs {
-		touched[i] = recordSetObject(zones.RecordSet{ID: id, ZoneID: zoneID})
-	}
-	return touched, err
+	return s.withOwned(object, existing.Identity(), change.Key.Identity(), err)
 }
 
 // touchedInIdentity includes the sessions that a change can end. One that has
@@ -344,14 +361,20 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, set := range sets {
 		owned = append(owned, recordSetObject(set))
 	}
-	upstreams, access, retention := s.settings.OwnedBy(owner)
-	for _, upstream := range upstreams {
+	ownedSettings := s.settings.OwnedBy(owner)
+	for _, upstream := range ownedSettings.Upstreams {
 		owned = append(owned, upstreamObject(upstream))
 	}
-	if access {
+	for _, rule := range ownedSettings.ForwardingRules {
+		owned = append(owned, ruleObject(rule))
+	}
+	if ownedSettings.ClientAccess {
 		owned = append(owned, clientAccessObject)
 	}
-	if retention {
+	if ownedSettings.StaleAnswers {
+		owned = append(owned, staleAnswersObject)
+	}
+	if ownedSettings.AuditRetention {
 		owned = append(owned, auditRetentionObject)
 	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
@@ -392,6 +415,10 @@ func upstreamObject(u settings.Upstream) audit.Object {
 	return audit.Object{Kind: audit.Upstream, ID: u.ID}
 }
 
+func ruleObject(r settings.ForwardingRule) audit.Object {
+	return audit.Object{Kind: audit.ForwardingRule, ID: r.ID}
+}
+
 func networkObject(n networks.Network) audit.Object {
 	return audit.Object{Kind: audit.Network, ID: n.ID}
 }
@@ -417,6 +444,7 @@ func sessionObject(s identity.Session) audit.Object {
 var (
 	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
+	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
 	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
@@ -435,17 +463,25 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		object.Name = zone.Name
 		value = zoneValue{Zone: zone, Overlay: zone.Overlay}
 	case audit.RecordSet:
-		var set zones.RecordSet
-		set, err = s.zones.RecordSet(object.ZoneID, object.ID)
-		object.Name, object.Type = set.Name, set.Type
-		value = set
+		set, err := s.zones.RecordSet(object.ZoneID, object.ID)
+		if err != nil {
+			return held{object: object}, unlessNotFound(err)
+		}
+		return heldRecordSet(&set.RecordSet)
 	case audit.Upstream:
 		var upstream settings.Upstream
 		upstream, err = s.settings.Upstream(object.ID)
 		object.Name = upstream.Name
-		value = upstreamValue{upstream, upstream.Protocol, upstream.MixWithEncrypted}
+		value = upstreamValue{upstream, upstream.Protocol, upstream.MixWithEncrypted, upstream.OnlyForRules}
+	case audit.ForwardingRule:
+		var rule settings.ForwardingRule
+		rule, err = s.settings.ForwardingRule(object.ID)
+		object.Name = rule.Domain
+		value = rule
 	case audit.ClientAccess:
 		value = clientAccessValue{object.ID, s.settings.ClientAccess()}
+	case audit.StaleAnswers:
+		value = staleAnswersValue{object.ID, s.settings.StaleAnswers()}
 	case audit.AuditRetention:
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
 	case audit.Network:
@@ -499,6 +535,17 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 	return held{object, encoded, secret}, err
 }
 
+// heldRecordSet takes nil for one that does not exist.
+func heldRecordSet(set *zones.RecordSet) (held, error) {
+	if set == nil {
+		return held{}, nil
+	}
+	object := recordSetObject(*set)
+	object.Name, object.Type = set.Name, set.Type
+	encoded, err := json.Marshal(recordSetValue{*set, set.ReverseRecords})
+	return held{object: object, value: encoded}, err
+}
+
 // zoneValue leaves out the serial number, which every change to a record set
 // raises without an entry for the zone. It always has the kind of zone, which
 // the state leaves out for an authoritative one.
@@ -508,16 +555,29 @@ type zoneValue struct {
 	Serial  *struct{} `json:"serial,omitempty"`
 }
 
+// recordSetValue always has the wish for reverse records, which the state leaves out
+// while it is off.
+type recordSetValue struct {
+	zones.RecordSet
+	ReverseRecords bool `json:"reverse_records"`
+}
+
 // upstreamValue always has what the state leaves out for a plain upstream.
 type upstreamValue struct {
 	settings.Upstream
 	Protocol         wire.Protocol `json:"protocol"`
 	MixWithEncrypted bool          `json:"mix_with_encrypted"`
+	OnlyForRules     bool          `json:"only_for_rules"`
 }
 
 type clientAccessValue struct {
 	ID string `json:"id"`
 	settings.ClientAccess
+}
+
+type staleAnswersValue struct {
+	ID string `json:"id"`
+	settings.StaleAnswers
 }
 
 // clientGroupValue always has both lists.

@@ -35,7 +35,7 @@ type namedAPI[Settings, Object, List any] struct {
 	list                  func(*client.Client, context.Context, ...client.RequestEditorFn) (*http.Response, error)
 	items                 func(List) []Object
 	keys                  func(Object) (id, name string)
-	// sameName is nil for names that must be equal.
+	// sameName is nil if a name has only one spelling.
 	sameName func(a, b string) bool
 }
 
@@ -47,9 +47,6 @@ type namedResource[Model namedModel[Settings, Object, Model], Settings any, Obje
 }
 
 func named[Model namedModel[Settings, Object, Model], Settings any, Object, List object](requests namedAPI[Settings, Object, List]) namedResource[Model, Settings, Object, List] {
-	if requests.sameName == nil {
-		requests.sameName = isEqual
-	}
 	return namedResource[Model, Settings, Object, List]{requests: requests}
 }
 

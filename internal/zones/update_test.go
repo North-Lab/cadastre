@@ -30,7 +30,7 @@ func TestUpdateWithManyValuesIsMadeQuickly(t *testing.T) {
 	}
 	start := time.Now()
 	for what, update := range []zones.Update{add, check} {
-		if got, err := store.ApplyUpdate(owners.Owner{Kind: owners.UpdateKey, Name: "k"}, noLimits{}, update); err != nil || got.Code != wire.Success {
+		if got, _, err := store.ApplyUpdate(owners.Owner{Kind: owners.UpdateKey, Name: "k"}, noLimits{}, update); err != nil || got.Code != wire.Success {
 			t.Errorf("update %d gave %+v, %v", what, got, err)
 		}
 	}

@@ -80,7 +80,7 @@ type logEntry struct {
 	Login      *login             `json:"login,omitempty"`
 }
 
-// result holds the change as it was applied, whose type depends on its kind.
+// result holds what the store of a change returned, whose type depends on its kind.
 type result struct {
 	change any
 	err    error
@@ -151,7 +151,8 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 	case entry.UpdateKeys != nil:
 		return s.applyToUpdateKeys(entry.Writer, *entry.UpdateKeys)
 	case entry.Update != nil:
-		return s.applyUpdate(*entry.Update)
+		applied, err := s.applyUpdate(*entry.Update)
+		return applied.outcome, err
 	case entry.Identity != nil:
 		return s.identity.Apply(entry.Writer, *entry.Identity)
 	case entry.Login != nil:
@@ -201,24 +202,32 @@ func (s *replicatedState) applyToUpdateKeys(writer owners.Owner, change updateke
 	return applied, err
 }
 
+type appliedUpdate struct {
+	outcome zones.Outcome
+	// writer is the key. It has no value if there is no such key.
+	writer  owners.Owner
+	changed []zones.ChangedSet
+}
+
 // applyUpdate returns a refusal as an outcome and not as an error. It remembers
 // the signature of a refused update too, because the same message could succeed
 // later.
-func (s *replicatedState) applyUpdate(u signedUpdate) (any, error) {
+func (s *replicatedState) applyUpdate(u signedUpdate) (appliedUpdate, error) {
 	if err := u.check(); err != nil {
-		return nil, err
+		return appliedUpdate{}, err
 	}
 	if !s.updateKeys.Use(u.Signature, u.Received, u.ValidUntil) {
-		return replayed, nil
+		return appliedUpdate{outcome: replayed}, nil
 	}
 	key, limits, err := s.updateKeys.Limits(u.KeyID)
 	if err != nil {
-		return zones.Outcome{Code: wire.BadKey, Reason: err.Error()}, nil
+		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadKey, Reason: err.Error()}}, nil
 	}
 	if u.SecretVersion != key.SecretVersion {
-		return zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}, nil
+		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}}, nil
 	}
-	return s.zones.ApplyUpdate(key.Identity(), limits, u.Update)
+	outcome, changed, err := s.zones.ApplyUpdate(key.Identity(), limits, u.Update)
+	return appliedUpdate{outcome, key.Identity(), changed}, err
 }
 
 // Snapshot fails once the state has stopped, because Raft would then delete the

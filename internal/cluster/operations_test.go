@@ -89,6 +89,12 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	upstream := func(operation settings.Operation, address string) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: address}}}
 	}
+	rule := func(operation settings.Operation, domain string) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, ForwardingRule: &settings.ForwardingRule{ID: "f", Domain: domain, UpstreamIDs: []string{"u"}}}}
+	}
+	stale := func(operation settings.Operation, maxAge uint32) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, StaleAnswers: &settings.StaleAnswers{MaxAge: maxAge}}}
+	}
 	clientAccess := func(operation settings.Operation, ranges string) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}}
 	}
@@ -145,6 +151,14 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{other, zone(zones.DeleteZone, 2), audit.Zone},
 		{origin, upstream(settings.CreateUpstream, "192.0.2.1"), audit.Upstream},
 		{origin, upstream(settings.ReplaceUpstream, "192.0.2.2"), audit.Upstream},
+		{origin, rule(settings.CreateForwardingRule, "ts.net"), audit.ForwardingRule},
+		{origin, rule(settings.ReplaceForwardingRule, "lab.example"), audit.ForwardingRule},
+		{other, rule(settings.TakeOverForwardingRule, "lab.example"), audit.ForwardingRule},
+		{other, rule(settings.DeleteForwardingRule, "lab.example"), audit.ForwardingRule},
+		{origin, stale(settings.CreateStaleAnswers, 1), audit.StaleAnswers},
+		{origin, stale(settings.ReplaceStaleAnswers, 2), audit.StaleAnswers},
+		{other, stale(settings.TakeOverStaleAnswers, 2), audit.StaleAnswers},
+		{other, stale(settings.ResetStaleAnswers, 2), audit.StaleAnswers},
 		{other, upstream(settings.TakeOverUpstream, "192.0.2.2"), audit.Upstream},
 		{other, upstream(settings.DeleteUpstream, "192.0.2.2"), audit.Upstream},
 		{origin, clientAccess(settings.CreateClientAccess, "192.0.2.0/24"), audit.ClientAccess},
@@ -283,6 +297,7 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"zone":                       `"zones":{"operation":"create-zone"}`,
 		"record set":                 `"zones":{"operation":"create-record-set"}`,
 		"upstream":                   `"settings":{"operation":"delete-upstream"}`,
+		"forwarding rule":            `"settings":{"operation":"delete-forwarding-rule"}`,
 		"token":                      `"api_tokens":{"operation":"delete-token"}`,
 	} {
 		state := newState()

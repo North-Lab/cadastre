@@ -6,6 +6,7 @@ package zones
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -40,40 +41,54 @@ type SOA struct {
 	TTL           uint32 `json:"ttl"`
 }
 
-// RecordSet is a record set as it was written, with its owner.
+// RecordSet is a record set as it was written, with its owner. The Raft log and
+// snapshots hold it in this form.
 type RecordSet struct {
-	ID     string       `json:"id"`
-	ZoneID string       `json:"zone_id"`
-	Name   string       `json:"name"`
-	Type   string       `json:"type"`
-	TTL    uint32       `json:"ttl"`
-	Values []string     `json:"values"`
-	Owner  owners.Owner `json:"owner,omitzero"`
+	ID     string   `json:"id"`
+	ZoneID string   `json:"zone_id"`
+	Name   string   `json:"name"`
+	Type   string   `json:"type"`
+	TTL    uint32   `json:"ttl"`
+	Values []string `json:"values"`
+	// ReverseRecords asks for a PTR record for each address.
+	ReverseRecords bool         `json:"reverse_records,omitempty"`
+	Owner          owners.Owner `json:"owner,omitzero"`
+}
+
+// ShownRecordSet is a record set as readers see it, with what the node works out
+// about it and never stores (ADR 0015).
+type ShownRecordSet struct {
+	RecordSet
+	// Generated is set for a PTR record set that other ones ask for. It has no owner.
+	Generated        bool
+	ReverseConflicts []ReverseConflict
 }
 
 func (s RecordSet) sameSettings(other RecordSet) bool {
-	return s.Name == other.Name && s.Type == other.Type && s.TTL == other.TTL && slices.Equal(s.Values, other.Values)
+	return s.Name == other.Name && s.Type == other.Type && s.TTL == other.TTL && s.ReverseRecords == other.ReverseRecords &&
+		slices.Equal(s.Values, other.Values)
 }
 
 // Reader is a Store without the means to change it.
 type Reader interface {
 	Zones() []Zone
 	Zone(id string) (Zone, error)
-	RecordSets(zoneID string) ([]RecordSet, error)
-	RecordSet(zoneID, id string) (RecordSet, error)
+	RecordSets(zoneID string) ([]ShownRecordSet, error)
+	RecordSet(zoneID, id string) (ShownRecordSet, error)
 	Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name)
 	HasNamesIn(domain wire.Name) bool
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.
 type Store struct {
-	mu     sync.RWMutex
-	byID   map[string]*zone
-	byName map[wire.Name]*zone
+	mu      sync.RWMutex
+	byID    map[string]*zone
+	byName  map[wire.Name]*zone
+	reverse reverseRecords
 }
 
 func NewStore() *Store {
-	return &Store{byID: map[string]*zone{}, byName: map[wire.Name]*zone{}}
+	return &Store{byID: map[string]*zone{}, byName: map[wire.Name]*zone{}, reverse: newReverseRecords()}
 }
 
 type zone struct {
@@ -85,7 +100,10 @@ type zone struct {
 
 type recordSet struct {
 	RecordSet
-	parsed parsedSet
+	parsed    parsedSet
+	generated bool
+	// sources are the record sets whose names a generated one has.
+	sources []*recordSet
 }
 
 func (s *Store) Zones() []Zone {
@@ -111,39 +129,49 @@ func (s *Store) Zone(id string) (Zone, error) {
 	return z.Zone, nil
 }
 
-func (s *Store) RecordSets(zoneID string) ([]RecordSet, error) {
+func (s *Store) RecordSets(zoneID string) ([]ShownRecordSet, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	z, err := s.zone(zoneID)
 	if err != nil {
 		return nil, err
 	}
-	return z.recordSets(), nil
+	var shown []ShownRecordSet
+	for _, set := range z.sortedSets() {
+		shown = append(shown, s.shown(set))
+	}
+	return shown, nil
 }
 
-func (z *zone) recordSets() []RecordSet {
-	sets := make([]RecordSet, 0, len(z.sets))
-	for _, set := range z.sets {
-		sets = append(sets, set.RecordSet)
-	}
-	slices.SortFunc(sets, func(a, b RecordSet) int {
+func (z *zone) sortedSets() []*recordSet {
+	return slices.SortedFunc(maps.Values(z.sets), func(a, b *recordSet) int {
 		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.Type, b.Type), strings.Compare(a.ID, b.ID))
 	})
+}
+
+// storedSets leaves out what is generated.
+func (z *zone) storedSets() []RecordSet {
+	sets := []RecordSet{}
+	for _, set := range z.sortedSets() {
+		if !set.generated {
+			sets = append(sets, set.RecordSet)
+		}
+	}
 	return sets
 }
 
-func (s *Store) RecordSet(zoneID, id string) (RecordSet, error) {
+func (s *Store) RecordSet(zoneID, id string) (ShownRecordSet, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	z, err := s.zone(zoneID)
 	if err != nil {
-		return RecordSet{}, err
+		return ShownRecordSet{}, err
 	}
 	set, err := z.set(id)
 	if err != nil {
-		return RecordSet{}, err
+		return ShownRecordSet{}, err
 	}
-	return set.RecordSet, nil
+	return s.shown(set), nil
 }
 
 func (s *Store) zone(id string) (*zone, error) {
@@ -174,7 +202,7 @@ func (s *Store) Snapshot() Snapshot {
 	defer s.mu.RUnlock()
 	snapshot := make(Snapshot, 0, len(s.byID))
 	for _, z := range s.byID {
-		snapshot = append(snapshot, ZoneSnapshot{z.Zone, z.recordSets()})
+		snapshot = append(snapshot, ZoneSnapshot{z.Zone, z.storedSets()})
 	}
 	slices.SortFunc(snapshot, func(a, b ZoneSnapshot) int { return strings.Compare(a.Zone.ID, b.Zone.ID) })
 	return snapshot
@@ -188,17 +216,21 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		if _, err := restored.createZone(from.Zone); err != nil {
 			return nil, fmt.Errorf("zone %s: %w", from.Zone.ID, err)
 		}
-		z := restored.byID[from.Zone.ID]
 		for _, set := range from.RecordSets {
 			if _, err := restored.createRecordSet(set); err != nil {
 				return nil, fmt.Errorf("record set %s: %w", set.ID, err)
 			}
 		}
-		z.Serial = from.Zone.Serial
+	}
+	names := nameSet{}
+	restored.reverse.addReverseNamesBelow(".", names)
+	restored.settle(names, nil)
+	for _, from := range snapshot {
+		restored.byID[from.Zone.ID].Serial = from.Zone.Serial
 	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.byID, s.byName = restored.byID, restored.byName
+		s.byID, s.byName, s.reverse = restored.byID, restored.byName, restored.reverse
 	}, nil
 }
