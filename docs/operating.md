@@ -64,7 +64,7 @@ Replace the certificate and key files. New connections use them at once, with no
 
 ## Use the API
 
-`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token).
+`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token) for each tool, and let people [log in as themselves](#log-in-as-yourself).
 
 ```sh
 curl --user admin https://dns-1.example.com:8443/v1/status
@@ -107,11 +107,47 @@ curl --user admin -X DELETE https://dns-1.example.com:8443/v1/api-tokens/TOKEN_I
 
 **Leaks.** Every token matches `cadastre_[A-Z2-7]{26}`, which you can give to a secret scanner.
 
+## Log in as yourself
+
+People log in with an identity provider that speaks OpenID Connect and offers the device-code flow, such as Pocket ID.
+
+1. Create a client for Cadastre at the provider. Make it a public client, which has no secret, and allow the device-code flow. It needs no callback URL for Cadastre.
+2. Tell Cadastre about it, and which of the provider's groups get which role:
+
+   ```sh
+   curl --user admin --json '{"issuer": "https://id.example.com", "client_id": "CLIENT_ID", "admin_groups": ["dns_admins"], "read_only_groups": ["family"]}' https://dns-1.example.com:8443/v1/identity-provider
+   ```
+
+3. Log in. The command prints an address and a code, and waits until you approve the login in a browser on any device:
+
+   ```sh
+   export CADASTRE_URL=https://dns-1.example.com:8443
+   cadastre login
+   cadastre status
+   ```
+
+`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+
+| `cadastre login` flag | Environment variable | Meaning |
+|---|---|---|
+| `-url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. |
+| `-ca-certificate-file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust for the API. Without it, the command trusts what the system trusts. |
+
+**The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address with the resolver of the machine that it runs on.
+
+**Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, and a session whose groups have no role left can only log out. A change of someone's groups at the provider applies only at their next login.
+
+**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions, but Cadastre keeps only the 10 newest of each person. To end everyone's, delete the identity provider and create it again, which only its [owner](#owners) can do. Another `issuer` or `client_id` ends them too.
+
+**Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it. What you create [belongs to you](#owners) by that subject and the issuer, so it stays yours when your name or address changes. If the issuer changes, you are someone else to Cadastre, and need a takeover for what you made before.
+
+**When the provider is down,** nobody can log in with it. Sessions that exist, API tokens, the emergency admin and DNS do not need it.
+
 ## Failed logins
 
 The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens and logins with the identity provider are not affected. Logins whose ID token has a forged signature are counted by themselves, and wait in the same way.
 
 Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
 
@@ -207,12 +243,13 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a forwarding rule or an API token owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
 | `api-token` | The token's name | Whoever uses a token of that name, now or later |
 | `emergency-admin` | `admin` | The emergency admin |
+| `person` | The identity provider's issuer, a `#`, and its stable subject for the person, such as `https://id.example.com#SUBJECT` | Someone who [logged in](#log-in-as-yourself), in any of their sessions |
 
 A change or deletion by anyone else is refused with 409, and the message names the owner. To go ahead, take the object over first. That is a separate request, which changes only the owner:
 
@@ -220,13 +257,56 @@ A change or deletion by anyone else is refused with 409, and the message names t
 curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 ```
 
-`/takeover` after the address of a zone, an upstream, a forwarding rule or a token does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
+`/takeover` after the address of any other object does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
-**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The setting for [stale answers](#answer-while-every-upstream-is-down) works the same way, with its takeover at `/v1/stale-answers/takeover`.
+**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`, and for the setting for [stale answers](#answer-while-every-upstream-is-down), at `/v1/stale-answers/takeover`.
+
+**The [default filtering policy](#filter-by-client-group)** works the same way, with its takeover at `/v1/default-filtering-policy/takeover`. While there is none, anyone with the admin role can set it.
 
 **Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
+
+## See who changed what
+
+The audit history has an entry for every change: who made it, when, from which address, and the object before and after. Any token can read it, also a read-only one. To find out why a name stopped working:
+
+```sh
+curl --user admin "$api/audit-history?object=www.home.example"
+```
+
+The latest entry comes first. These filters can be combined:
+
+| Filter | Chooses |
+|---|---|
+| `object` | An object by its ID or name. A DNS name can have any spelling, and finds the record sets of every type. Use the ID to follow an object through a new name. |
+| `writer`, `writer_kind` | A writer by the name and `kind` of an [owner](#owners). |
+| `since`, `until` | Times in RFC 3339 form, such as `2027-01-31T00:00:00Z`. An entry from exactly `since` is included, one from exactly `until` is not. |
+| `limit` | The most entries in one answer: 100, or up to 1000 if you ask. |
+| `before` | The next page: send the `next` of the previous answer. The last page has no `next`. |
+
+`action` is what the request asked for, which can be about another object than the entry's. Deleting a zone also makes a `delete-zone` entry for each record set in it. Renaming a token also makes a `replace-token` entry for each object it owns, because their owner has another name. A request that changes nothing makes no entry. The `serial` of a zone is in no entry.
+
+These have entries too:
+
+- **Takeovers.** `before` and `after` show both owners.
+- **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
+- **Logins of the emergency admin**, as `log-in`. Every request with the password is a login, so each node records the first one from an address and then at most one an hour. Wrong passwords have no entry. If a node cannot record a login, for example without a leader, it lets the emergency admin in and logs a warning.
+- **Logins of people**, as `create-session`, and their logouts, as `delete-session`. A session that a change of the identity provider or an 11th login ends has an entry with that action. One that expires has none.
+
+Secrets are in no entry. `secret_changed` says that an object got a new one. A `before` or `after` larger than 384 KiB, which only a very long filtering policy or padded values reach, is left out, and `omitted` says so.
+
+**Limits.** An entry is removed after 90 days, or earlier when all entries together take more than 32 MiB, the oldest first. Every node holds them in memory. To choose other limits, from 1 to 3650 days and from 1 to 256 MiB:
+
+```sh
+curl --user admin -X PUT --json '{"max_age_days": 365, "max_size_mib": 64}' $api/audit-retention
+```
+
+A lower limit removes entries at once and for good. `DELETE` on the same address brings the first limits back. Like client access, the limits [belong](#owners) to whoever sets them.
+
+Keep the clocks of the nodes right. A node gives each change the time of its own clock. If that is far ahead, older entries look too old and are removed. If it is more than the 90 days behind, the entry itself looks too old and is not shown. The node logs `the clock of this node is behind, or that of the node that made an earlier change was ahead` when its time is more than a minute before the latest entry's.
+
+The history starts with the version of Cadastre that brought it. Earlier changes have no entries.
 
 ## Forward other names
 
@@ -245,7 +325,7 @@ curl --user admin --json '{"name": "2-cloudflare", "address": "1.1.1.1", "protoc
 
 An address is always an IP address, so that a node can start without DNS. It can have a port, such as `192.0.2.1:5353`. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
 
-**Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
+**Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust, including the [identity provider's](#log-in-as-yourself), in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
 
 **Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted default upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
 
@@ -300,9 +380,44 @@ curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.
 
 Devices often ask over IPv6 from a public address. If yours do, add your network's prefix. `DELETE` on the same address brings the first list back.
 
+## Filter by client group
+
+A filtering policy says which names to block, a client group says who gets that policy, and a network is an address range with a name, which groups can use:
+
+```sh
+curl --user admin --json '{"name": "lan", "address_range": "192.168.1.0/24"}' $api/networks
+curl --user admin --json '{"name": "family", "block": ["ads.example.net"], "allow": ["good.ads.example.net"]}' $api/filtering-policies
+curl --user admin --json '{"name": "everyone", "network_ids": ["NETWORK_ID"], "filtering_policy_id": "POLICY_ID"}' $api/client-groups
+curl --user admin --json '{"name": "workstation", "address_ranges": ["192.168.1.20/32"]}' $api/client-groups
+```
+
+Here everyone on the network has the policy `family`, except the workstation, for which nothing is filtered.
+
+**Which group.** A group has the clients of its networks and of its own `address_ranges`. A client in several groups gets the one with the most specific range, so `192.168.1.20/32` wins over `192.168.1.0/24`. Two groups cannot have the same range: a change that would do that is refused with 409. To move a range to another group, take it out of the first one before you add it to the other. A device that also asks over IPv6 needs its IPv6 range in the same group.
+
+**No group.** A group without a `filtering_policy_id` is never filtered. Neither are clients in no group, until you set a default policy for them:
+
+```sh
+curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/default-filtering-policy
+```
+
+`DELETE` on the same address removes the default again.
+
+**Entries.** Each entry in `block` and `allow` covers a domain and everything below it, so write `example.com` and not `*.example.com`. An allow entry always wins, even over a more specific block entry. The entry `.` covers every name, so a policy that blocks it lets through only what it allows.
+
+**CNAMEs.** When the name asked for has no entry, every CNAME target in the upstream's answer is checked too, and a blocked one blocks the whole answer. Allowing the name asked for also allows whatever its CNAMEs lead to. Allowing a target allows only that target, so a blocked one behind it still blocks the answer.
+
+**The answer** for a blocked name is `0.0.0.0` for `A`, `::` for `AAAA`, and "no data" for other types. With `"blocked_answer": "nxdomain"` in the policy, the name does not exist instead. When your zones or the policy's allow entries have names below the blocked one, it answers "no data" even then, because "does not exist" would deny those too. Clients may remember that a name is blocked for 10 seconds, so a new allow entry works almost at once. A new block entry works when the client forgets the public answer.
+
+**Your own zones are never filtered**, and neither is what a CNAME in them leads to. A name that falls through [an overlay zone](#override-part-of-a-public-domain) is filtered like any public name.
+
+**In use.** A network that a group has cannot be deleted, and neither can a policy that a group has or that is the default. Networks, groups, policies and the default each have [an owner](#owners).
+
+**Tailscale.** A subnet router forwards queries from the tailnet with its own LAN address, unless you turned that off (`--snat-subnet-routes=false`). Cadastre then sees all those devices as that one address: they share the policy of the router's group, and no group can tell them apart. Clients that reach a node over the tailnet directly, because the node runs Tailscale itself, keep their own addresses from `100.64.0.0/10`, and can have groups of their own.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access and API tokens. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -423,6 +538,54 @@ resource "cadastre_stale_answers" "lab" {
 
 OpenTofu deletes an upstream before it changes a rule that named it, and the node refuses that. To do both in one apply, first apply `create_before_destroy = true` in the upstream's `lifecycle` block. Otherwise take the upstream out of the rule in one apply and delete it in the next.
 
+**Audit retention** takes `max_age_days` and `max_size_mib`, both required. There is only one of it too, and deleting its block brings the [first limits](#see-who-changed-what) back:
+
+```hcl
+resource "cadastre_audit_retention" "lab" {
+  max_age_days = 365
+  max_size_mib = 64
+}
+```
+
+**[Filtering](#filter-by-client-group)** has four resources. The order of `network_ids`, `address_ranges`, `block` and `allow` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
+
+```hcl
+resource "cadastre_network" "lan" {
+  name          = "lan"
+  address_range = "192.168.1.0/24"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cadastre_filtering_policy" "family" {
+  name           = "family"
+  block          = ["ads.example.net"]
+  allow          = ["good.ads.example.net"]
+  blocked_answer = "nxdomain"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cadastre_client_group" "everyone" {
+  name                = "everyone"
+  network_ids         = [cadastre_network.lan.id]
+  address_ranges      = ["2001:db8:1::/64"]
+  filtering_policy_id = cadastre_filtering_policy.family.id
+}
+
+resource "cadastre_default_filtering_policy" "this" {
+  filtering_policy_id = cadastre_filtering_policy.family.id
+}
+```
+
+There is only one default policy, so use one block for it. Deleting that block leaves clients in no group unfiltered.
+
+`create_before_destroy` lets one apply take a network or a policy out of a group and delete it. Without it, OpenTofu deletes first, which is refused while the group has it. To move a range from one group to another, apply its removal first, because OpenTofu may otherwise change the other group first, which is refused.
+
 **API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
 
 ```hcl
@@ -434,6 +597,19 @@ resource "cadastre_api_token" "dashboard" {
 ```
 
 OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
+
+**The identity provider** takes `issuer` and `client_id`, and `admin_groups` or `read_only_groups` or both. [Log in as yourself](#log-in-as-yourself) explains them:
+
+```hcl
+resource "cadastre_identity_provider" "pocket_id" {
+  issuer           = "https://id.example.com"
+  client_id        = "CLIENT_ID"
+  admin_groups     = ["dns_admins"]
+  read_only_groups = ["family"]
+}
+```
+
+There is only one, so use one block for it. Deleting it, or changing `issuer` or `client_id`, ends every session.
 
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
 
@@ -461,13 +637,19 @@ tofu import cadastre_upstream.quad9 1-quad9
 tofu import cadastre_forwarding_rule.tailnet ts.net
 tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
+tofu import cadastre_audit_retention.lab audit-retention
+tofu import cadastre_network.lan lan
+tofu import cadastre_client_group.everyone everyone
+tofu import cadastre_filtering_policy.family family
+tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
+tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream or token, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy or token, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones, tokens or any setting. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

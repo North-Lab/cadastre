@@ -40,9 +40,12 @@ func (r *refusal) withHint(reason string) string {
 
 // object is what the API answers with. isComplete needs a case for each.
 type object interface {
-	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess |
-		client.ForwardingRule | client.StaleAnswers |
-		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList | client.ForwardingRuleList
+	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess | client.AuditRetention |
+		client.ForwardingRule | client.ForwardingRuleList | client.StaleAnswers |
+		client.Network | client.ClientGroup | client.FilteringPolicy | client.DefaultFilteringPolicy |
+		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList |
+		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList |
+		client.IdentityProvider
 }
 
 // isComplete tells the API's objects from other JSON, which decodes too.
@@ -64,10 +67,28 @@ func isComplete[T object](result T) bool {
 		return result.ForwardingRules != nil
 	case client.StaleAnswers:
 		return result.Id != ""
+	case client.AuditRetention:
+		return result.Id != ""
+	case client.Network:
+		return result.Id != ""
+	case client.NetworkList:
+		return result.Networks != nil
+	case client.ClientGroup:
+		return result.Id != ""
+	case client.ClientGroupList:
+		return result.ClientGroups != nil
+	case client.FilteringPolicy:
+		return result.Id != ""
+	case client.FilteringPolicyList:
+		return result.FilteringPolicies != nil
+	case client.DefaultFilteringPolicy:
+		return result.Id != ""
 	case client.APIToken:
 		return result.Id != ""
 	case client.CreatedAPIToken:
 		return result.Id != "" && result.Value != ""
+	case client.IdentityProvider:
+		return result.Id != ""
 	case client.APITokenList:
 		return result.Tokens != nil
 	case client.ZoneList:

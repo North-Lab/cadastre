@@ -1,20 +1,19 @@
 // Package settings holds which upstreams a cluster asks for names it does not
-// hold, how long it may use their answers, and which clients may ask it
-// anything. It is part of the replicated state, so the same changes in the same
-// order give the same settings on every node.
+// hold, how long it may use their answers, which clients may ask it anything,
+// and how much audit history it keeps. It is part of the replicated state, so the
+// same changes in the same order give the same settings on every node.
 package settings
 
 import (
-	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
+	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
-	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -34,12 +33,38 @@ type Upstream struct {
 	Owner owners.Owner `json:"owner,omitzero"`
 }
 
+// ClientAccessID is the ID of the only client access there is.
+const ClientAccessID = "client-access"
+
+func (Upstream) Kind() string              { return "upstream" }
+func (u Upstream) Keys() (id, name string) { return u.ID, u.Name }
+func (u Upstream) OwnedBy() owners.Owner   { return u.Owner }
+
+func (u Upstream) SameSettings(o Upstream) bool {
+	o.ID, o.Name, o.Owner = u.ID, u.Name, u.Owner
+	return u == o
+}
+
+func (u Upstream) WithOwner(owner owners.Owner) Upstream {
+	u.Owner = owner
+	return u
+}
+
 // ClientAccess is which clients may ask, as it was written.
 type ClientAccess struct {
 	AllowedRanges []string `json:"allowed_ranges"`
 	// Owner is zero while the defaults apply, which anyone may replace.
 	Owner owners.Owner `json:"owner,omitzero"`
 }
+
+func (a ClientAccess) owner() owners.Owner { return a.Owner }
+
+func (a ClientAccess) ownedBy(owner owners.Owner) ClientAccess {
+	a.Owner = owner
+	return a
+}
+
+func defaultClientAccess() ClientAccess { return ClientAccess{AllowedRanges: defaultAllowedRanges()} }
 
 // defaultAllowedRanges are the private, loopback, link-local and Tailscale
 // addresses (ADR 0007).
@@ -60,6 +85,7 @@ type Reader interface {
 	ForwardingRule(id string) (ForwardingRule, error)
 	ClientAccess() ClientAccess
 	StaleAnswers() StaleAnswers
+	AuditRetention() AuditRetention
 	Route(name wire.Name) (rule string, servers []wire.Server)
 	Servers() []wire.Server
 	MaxStaleAge() time.Duration
@@ -70,20 +96,26 @@ type Reader interface {
 type Store struct {
 	mu sync.RWMutex
 	// upstreams are in the order of their names.
-	upstreams []Upstream
+	upstreams objects.Collection[Upstream]
 	// rules are in the order of their domains.
-	rules  []ForwardingRule
+	rules  objects.Collection[ForwardingRule]
 	routes routes
-	// access is nil while the defaults apply.
-	access  *ClientAccess
-	allowed []netip.Prefix
-	// stale is nil while the default applies.
-	stale *StaleAnswers
+	access singleton[ClientAccess]
+	// allowed are the ranges of access. Only changeAccess changes them.
+	allowed   []netip.Prefix
+	stale     singleton[StaleAnswers]
+	retention singleton[AuditRetention]
 }
 
 func NewStore() *Store {
-	s := &Store{}
-	s.resetClientAccess()
+	s := &Store{
+		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
+		stale:     singleton[StaleAnswers]{name: "the setting for stale answers", defaults: defaultStaleAnswers},
+		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
+	}
+	if err := s.changeAccess(func(*singleton[ClientAccess]) error { return nil }); err != nil {
+		panic(err)
+	}
 	return s
 }
 
@@ -96,33 +128,18 @@ func (s *Store) Upstreams() []Upstream {
 func (s *Store) Upstream(id string) (Upstream, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	i, err := s.find(id)
-	if err != nil {
-		return Upstream{}, err
-	}
-	return s.upstreams[i], nil
-}
-
-func (s *Store) find(id string) (int, error) {
-	i := slices.IndexFunc(s.upstreams, func(u Upstream) bool { return u.ID == id })
-	if i < 0 {
-		return 0, problem.New(problem.NotFound, "", fmt.Sprintf("there is no upstream with the ID %q", id))
-	}
-	return i, nil
+	return s.upstreams.Get(id)
 }
 
 func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.access == nil {
-		return ClientAccess{AllowedRanges: defaultAllowedRanges()}
-	}
-	return *s.access
+	return s.access.get()
 }
 
 // Allows reports whether a client with this address may ask.
 func (s *Store) Allows(client netip.Addr) bool {
-	client = client.Unmap().WithZone("")
+	client = addresses.OfClient(client)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.ContainsFunc(s.allowed, func(p netip.Prefix) bool { return p.Contains(client) })
@@ -133,12 +150,13 @@ type Snapshot struct {
 	ForwardingRules []ForwardingRule `json:"forwarding_rules,omitempty"`
 	ClientAccess    *ClientAccess    `json:"client_access,omitempty"`
 	StaleAnswers    *StaleAnswers    `json:"stale_answers,omitempty"`
+	AuditRetention  *AuditRetention  `json:"audit_retention,omitempty"`
 }
 
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), slices.Clone(s.rules), s.access, s.stale}
+	return Snapshot{append([]Upstream{}, s.upstreams...), slices.Clone(s.rules), s.access.set, s.stale.set, s.retention.set}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -146,39 +164,48 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, u := range snapshot.Upstreams {
-		if _, err := restored.createUpstream(u); err != nil {
+		if err := u.Check(); err != nil {
+			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
+		}
+		if _, err := restored.createUpstream(u.Owner, u); err != nil {
 			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
 		}
 	}
-	for _, r := range snapshot.ForwardingRules {
-		if _, err := restored.createRule(r); err != nil {
+	rules, err := objects.Collect(snapshot.ForwardingRules)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		if err := restored.checkUpstreamsExist(r); err != nil {
 			return nil, fmt.Errorf("forwarding rule %s: %w", r.ID, err)
 		}
 	}
+	restored.setRules(rules)
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.createAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}
 	if snapshot.StaleAnswers != nil {
-		if err := snapshot.StaleAnswers.Check(); err != nil {
+		if _, err := restored.stale.create(*snapshot.StaleAnswers); err != nil {
 			return nil, fmt.Errorf("stale answers: %w", err)
 		}
-		restored.stale = snapshot.StaleAnswers
+	}
+	if snapshot.AuditRetention != nil {
+		if _, err := restored.retention.create(*snapshot.AuditRetention); err != nil {
+			return nil, fmt.Errorf("audit retention: %w", err)
+		}
 	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.upstreams, s.rules, s.routes = restored.upstreams, restored.rules, restored.routes
 		s.access, s.allowed = restored.access, restored.allowed
-		s.stale = restored.stale
+		s.stale, s.retention = restored.stale, restored.retention
 	}, nil
 }
 
-func (s *Store) setUpstreams(upstreams []Upstream) {
-	slices.SortFunc(upstreams, func(a, b Upstream) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
-	})
+func (s *Store) setUpstreams(upstreams objects.Collection[Upstream]) {
 	s.upstreams = upstreams
 	s.setRoutes()
 }

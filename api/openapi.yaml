@@ -67,6 +67,161 @@ components:
         - role
         - expires_at
       type: object
+    AuditEntry:
+      additionalProperties: false
+      properties:
+        action:
+          description: "What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session."
+          examples:
+            - replace-record-set
+          type: string
+        after:
+          additionalProperties: {}
+          description: The object after the change, in the same form. Absent for a deleted object.
+          type: object
+        before:
+          additionalProperties: {}
+          description: The object before the change, with the fields that the API gives it except secrets and a zone's serial. A session is without its role, which follows from the identity provider's settings. Absent for a new object.
+          type: object
+        client:
+          description: The address that sent the request.
+          examples:
+            - 192.0.2.10
+          type: string
+        id:
+          description: Higher than the ID of every earlier entry.
+          format: int64
+          minimum: 0
+          type: integer
+        object:
+          $ref: "#/components/schemas/AuditObject"
+          description: What the entry is about.
+        omitted:
+          description: Whether before, after or both are absent because they are larger than 384 KiB.
+          type: boolean
+        refused:
+          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
+          type: string
+        route:
+          description: "The way the request came in: api. Later versions have more routes."
+          examples:
+            - api
+          type: string
+        secret_changed:
+          description: Whether the object got a new secret, which no entry shows.
+          type: boolean
+        time:
+          description: When the node that took the request passed it on, by that node's clock.
+          format: date-time
+          type: string
+        writer:
+          $ref: "#/components/schemas/Owner"
+          description: Who sent the request.
+      required:
+        - id
+        - time
+        - writer
+        - route
+        - action
+        - object
+      type: object
+    AuditHistory:
+      additionalProperties: false
+      properties:
+        entries:
+          description: The latest first.
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+          type: array
+        next:
+          description: Send it as before to get the entries that follow. Absent when there are none.
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+        - entries
+      type: object
+    AuditObject:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+          examples:
+            - record-set
+          type: string
+        name:
+          description: The name that the object had after the change, or before its deletion.
+          examples:
+            - www.home.example.
+          type: string
+        type:
+          description: The type of a record set.
+          examples:
+            - A
+          type: string
+        zone_id:
+          description: The zone of a record set.
+          type: string
+      required:
+        - kind
+      type: object
+    AuditRetention:
+      additionalProperties: false
+      properties:
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - audit-retention
+          type: string
+        max_age_days:
+          description: Days after which an entry is removed.
+          examples:
+            - 90
+          format: int32
+          maximum: 3650
+          minimum: 1
+          type: integer
+        max_size_mib:
+          description: The most space that all entries together take, in MiB. The oldest are removed to make room. Every node holds them in memory.
+          examples:
+            - 32
+          format: int32
+          maximum: 256
+          minimum: 1
+          type: integer
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the limits or took them over. Nobody else can change or reset them. The defaults have no owner, and anyone can replace them.
+      required:
+        - id
+        - max_age_days
+        - max_size_mib
+      type: object
+    AuditRetentionSettings:
+      additionalProperties: false
+      properties:
+        max_age_days:
+          description: Days after which an entry is removed.
+          examples:
+            - 90
+          format: int32
+          maximum: 3650
+          minimum: 1
+          type: integer
+        max_size_mib:
+          description: The most space that all entries together take, in MiB. The oldest are removed to make room. Every node holds them in memory.
+          examples:
+            - 32
+          format: int32
+          maximum: 256
+          minimum: 1
+          type: integer
+      required:
+        - max_age_days
+        - max_size_mib
+      type: object
     ClientAccess:
       additionalProperties: false
       properties:
@@ -104,6 +259,85 @@ components:
       required:
         - allowed_ranges
       type: object
+    ClientGroup:
+      additionalProperties: false
+      properties:
+        address_ranges:
+          description: More address ranges whose clients are in the group, such as 192.0.2.7/32 for one device. A client in several groups gets the one with the most specific range, so no two groups can have the same range.
+          examples:
+            - - 192.168.1.20/32
+          items:
+            type: string
+          type: array
+        filtering_policy_id:
+          description: The ID of the group's filtering policy. Without one, nothing is filtered for the group, whatever the default filtering policy is.
+          minLength: 1
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: What people call the client group. No other client group has it.
+          examples:
+            - tv
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        network_ids:
+          description: The IDs of the networks whose clients are in the group.
+          items:
+            type: string
+          type: array
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the client group or took it over. Nobody else can change or delete it.
+      required:
+        - id
+        - name
+      type: object
+    ClientGroupList:
+      additionalProperties: false
+      properties:
+        client_groups:
+          items:
+            $ref: "#/components/schemas/ClientGroup"
+          type: array
+      required:
+        - client_groups
+      type: object
+    ClientGroupSettings:
+      additionalProperties: false
+      properties:
+        address_ranges:
+          description: More address ranges whose clients are in the group, such as 192.0.2.7/32 for one device. A client in several groups gets the one with the most specific range, so no two groups can have the same range.
+          examples:
+            - - 192.168.1.20/32
+          items:
+            type: string
+          type: array
+        filtering_policy_id:
+          description: The ID of the group's filtering policy. Without one, nothing is filtered for the group, whatever the default filtering policy is.
+          minLength: 1
+          type: string
+        name:
+          description: What people call the client group. No other client group has it.
+          examples:
+            - tv
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        network_ids:
+          description: The IDs of the networks whose clients are in the group.
+          items:
+            type: string
+          type: array
+      required:
+        - name
+      type: object
     CreatedAPIToken:
       additionalProperties: false
       properties:
@@ -139,6 +373,57 @@ components:
         - name
         - role
         - expires_at
+      type: object
+    CreatedSession:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the session no longer works.
+          format: date-time
+          type: string
+        role:
+          enum:
+            - admin
+            - read-only
+          type: string
+        subject:
+          description: The identity provider's stable ID for the person.
+          type: string
+        value:
+          description: The secret to send as a bearer token. No other request shows it, and Cadastre keeps only its hash.
+          type: string
+      required:
+        - value
+        - subject
+        - role
+        - expires_at
+      type: object
+    DefaultFilteringPolicy:
+      additionalProperties: false
+      properties:
+        filtering_policy_id:
+          description: The ID of the filtering policy for clients in no client group. Absent while nothing is filtered for them.
+          type: string
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - default-filtering-policy
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the default or took it over. Nobody else can change or reset it. While there is none, anyone can set it.
+      required:
+        - id
+      type: object
+    DefaultFilteringPolicySettings:
+      additionalProperties: false
+      properties:
+        filtering_policy_id:
+          description: The ID of the filtering policy for clients in no client group.
+          minLength: 1
+          type: string
+      required:
+        - filtering_policy_id
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -191,6 +476,95 @@ components:
             - https://example.com/errors/example
           format: uri
           type: string
+      type: object
+    FilteringPolicy:
+      additionalProperties: false
+      properties:
+        allow:
+          description: Domains never to block. Each covers the domain and everything below it, and wins over every block entry.
+          examples:
+            - - good.ads.example.com
+          items:
+            type: string
+          type: array
+        block:
+          description: Domains to block. Each covers the domain and everything below it.
+          examples:
+            - - ads.example.com
+          items:
+            type: string
+          type: array
+        blocked_answer:
+          default: zero-address
+          description: "What a blocked name answers: zero-address is 0.0.0.0 or ::, and no data for other types. With nxdomain the name does not exist."
+          enum:
+            - zero-address
+            - nxdomain
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: What people call the filtering policy. No other filtering policy has it.
+          examples:
+            - family
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the filtering policy or took it over. Nobody else can change or delete it.
+      required:
+        - id
+        - name
+      type: object
+    FilteringPolicyList:
+      additionalProperties: false
+      properties:
+        filtering_policies:
+          items:
+            $ref: "#/components/schemas/FilteringPolicy"
+          type: array
+      required:
+        - filtering_policies
+      type: object
+    FilteringPolicySettings:
+      additionalProperties: false
+      properties:
+        allow:
+          description: Domains never to block. Each covers the domain and everything below it, and wins over every block entry.
+          examples:
+            - - good.ads.example.com
+          items:
+            type: string
+          type: array
+        block:
+          description: Domains to block. Each covers the domain and everything below it.
+          examples:
+            - - ads.example.com
+          items:
+            type: string
+          type: array
+        blocked_answer:
+          default: zero-address
+          description: "What a blocked name answers: zero-address is 0.0.0.0 or ::, and no data for other types. With nxdomain the name does not exist."
+          enum:
+            - zero-address
+            - nxdomain
+          type: string
+        name:
+          description: What people call the filtering policy. No other filtering policy has it.
+          examples:
+            - family
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+      required:
+        - name
       type: object
     ForwardingRule:
       additionalProperties: false
@@ -257,6 +631,150 @@ components:
       required:
         - status
       type: object
+    IdentityProvider:
+      additionalProperties: false
+      properties:
+        admin_groups:
+          description: The provider's groups whose members can do everything. This role wins for someone who has both.
+          examples:
+            - - dns_admins
+          items:
+            type: string
+          type: array
+        client_id:
+          description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."
+          minLength: 1
+          type: string
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - identity-provider
+          type: string
+        issuer:
+          description: The provider's issuer, exactly as its discovery document writes it. Another issuer ends every session.
+          examples:
+            - https://id.example.com
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the identity provider or took it over. Nobody else can change or remove it.
+        read_only_groups:
+          description: The provider's groups whose members can change nothing.
+          items:
+            type: string
+          type: array
+      required:
+        - id
+        - issuer
+        - client_id
+      type: object
+    IdentityProviderSettings:
+      additionalProperties: false
+      properties:
+        admin_groups:
+          description: The provider's groups whose members can do everything. This role wins for someone who has both.
+          examples:
+            - - dns_admins
+          items:
+            type: string
+          type: array
+        client_id:
+          description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."
+          minLength: 1
+          type: string
+        issuer:
+          description: The provider's issuer, exactly as its discovery document writes it. Another issuer ends every session.
+          examples:
+            - https://id.example.com
+          type: string
+        read_only_groups:
+          description: The provider's groups whose members can change nothing.
+          items:
+            type: string
+          type: array
+      required:
+        - issuer
+        - client_id
+      type: object
+    Login:
+      additionalProperties: false
+      properties:
+        client_id:
+          type: string
+        issuer:
+          type: string
+      required:
+        - issuer
+        - client_id
+      type: object
+    Network:
+      additionalProperties: false
+      properties:
+        address_range:
+          description: The network's addresses, such as 192.0.2.0/24 or 2001:db8::/64.
+          examples:
+            - 192.168.1.0/24
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: What people call the network. No other network has it.
+          examples:
+            - lan
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the network or took it over. Nobody else can change or delete it.
+      required:
+        - id
+        - name
+        - address_range
+      type: object
+    NetworkList:
+      additionalProperties: false
+      properties:
+        networks:
+          items:
+            $ref: "#/components/schemas/Network"
+          type: array
+      required:
+        - networks
+      type: object
+    NetworkSettings:
+      additionalProperties: false
+      properties:
+        address_range:
+          description: The network's addresses, such as 192.0.2.0/24 or 2001:db8::/64.
+          examples:
+            - 192.168.1.0/24
+          type: string
+        name:
+          description: What people call the network. No other network has it.
+          examples:
+            - lan
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+      required:
+        - name
+        - address_range
+      type: object
+    NewSession:
+      additionalProperties: false
+      properties:
+        id_token:
+          description: The ID token that the identity provider gave at the end of the device-code flow.
+          type: string
+      required:
+        - id_token
+      type: object
     NodeStatus:
       additionalProperties: false
       properties:
@@ -269,12 +787,12 @@ components:
       additionalProperties: false
       properties:
         kind:
-          description: "What the owner is: emergency-admin or api-token. Later versions have more kinds."
+          description: "What the owner is: emergency-admin, api-token or person. Later versions have more kinds."
           examples:
             - api-token
           type: string
         name:
-          description: Which one of its kind, such as the name of the API token.
+          description: "Which one of its kind, such as the name of the API token. For a person it is the identity provider's issuer, a #, and its stable subject for them."
           examples:
             - opentofu
           type: string
@@ -417,6 +935,26 @@ components:
           maximum: 2147483647
           minimum: 0
           type: integer
+      type: object
+    Session:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the session no longer works.
+          format: date-time
+          type: string
+        role:
+          enum:
+            - admin
+            - read-only
+          type: string
+        subject:
+          description: The identity provider's stable ID for the person.
+          type: string
+      required:
+        - subject
+        - role
+        - expires_at
       type: object
     StaleAnswers:
       additionalProperties: false
@@ -670,6 +1208,10 @@ components:
       description: The emergency admin, whose user name is `admin`.
       scheme: basic
       type: http
+    session:
+      description: The session of someone who logged in with the identity provider. A read-only one gets 403 for any change except logging out.
+      scheme: bearer
+      type: http
 info:
   title: Cadastre
   version: "1"
@@ -692,6 +1234,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -713,6 +1261,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every API token
       tags:
         - API tokens
@@ -777,6 +1326,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create an API token
       tags:
         - API tokens
@@ -844,6 +1394,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Revoke an API token
       tags:
         - API tokens
@@ -868,6 +1419,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -901,6 +1458,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One API token
       tags:
         - API tokens
@@ -977,6 +1535,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace an API token's settings
       tags:
         - API tokens
@@ -1042,9 +1601,408 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become an API token's owner
       tags:
         - API tokens
+  /v1/audit-history:
+    get:
+      description: One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+      operationId: list-audit-history
+      parameters:
+        - description: Only entries about the object with this ID or name. A DNS name can have any spelling, and finds the record sets of every type.
+          explode: false
+          in: query
+          name: object
+          schema:
+            description: Only entries about the object with this ID or name. A DNS name can have any spelling, and finds the record sets of every type.
+            examples:
+              - www.home.example
+            type: string
+        - description: Only entries of the writer with this name.
+          explode: false
+          in: query
+          name: writer
+          schema:
+            description: Only entries of the writer with this name.
+            examples:
+              - opentofu
+            type: string
+        - description: Only entries of this kind of writer.
+          explode: false
+          in: query
+          name: writer_kind
+          schema:
+            description: Only entries of this kind of writer.
+            examples:
+              - api-token
+            type: string
+        - description: Only entries from this time on.
+          explode: false
+          in: query
+          name: since
+          schema:
+            description: Only entries from this time on.
+            format: date-time
+            type: string
+        - description: Only entries from before this time.
+          explode: false
+          in: query
+          name: until
+          schema:
+            description: Only entries from before this time.
+            format: date-time
+            type: string
+        - description: Only entries with a lower ID. Send the next of the previous answer to get the next page.
+          explode: false
+          in: query
+          name: before
+          schema:
+            description: Only entries with a lower ID. Send the next of the previous answer to get the next page.
+            format: int64
+            minimum: 1
+            type: integer
+        - description: The most entries to return.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: The most entries to return.
+            format: int64
+            maximum: 1000
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditHistory"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Who changed what
+      tags:
+        - Audit history
+  /v1/audit-retention:
+    delete:
+      description: By default, entries are kept for 90 days and take at most 32 MiB.
+      operationId: reset-audit-retention
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Keep the default amount of audit history again
+      tags:
+        - Audit history
+    get:
+      operationId: get-audit-retention
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: How much audit history is kept
+      tags:
+        - Audit history
+    post:
+      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+      operationId: create-audit-retention
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditRetentionSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set how much audit history is kept, unless it is already set
+      tags:
+        - Audit history
+    put:
+      description: A lower limit removes entries at once.
+      operationId: replace-audit-retention
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditRetentionSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace how much audit history is kept
+      tags:
+        - Audit history
+  /v1/audit-retention/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      operationId: take-over-audit-retention
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the owner of audit retention
+      tags:
+        - Audit history
   /v1/client-access:
     delete:
       description: By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.
@@ -1091,6 +2049,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Allow the default clients again
       tags:
         - Client access
@@ -1109,6 +2068,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -1130,6 +2095,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Which clients may ask
       tags:
         - Client access
@@ -1194,6 +2160,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Set which clients may ask, unless it is already set
       tags:
         - Client access
@@ -1257,6 +2224,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace which clients may ask
       tags:
         - Client access
@@ -1310,18 +2278,19 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become the owner of client access
       tags:
         - Client access
-  /v1/forwarding-rules:
+  /v1/client-groups:
     get:
-      operationId: list-forwarding-rules
+      operationId: list-client-groups
       responses:
         "200":
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ForwardingRuleList"
+                $ref: "#/components/schemas/ClientGroupList"
           description: OK
         "401":
           content:
@@ -1329,6 +2298,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -1350,6 +2325,1068 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
+      summary: Every client group
+      tags:
+        - Client groups
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-client-group
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClientGroupSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientGroup"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientGroup"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Create a client group
+      tags:
+        - Client groups
+  /v1/client-groups/{client_group_id}:
+    delete:
+      operationId: delete-client-group
+      parameters:
+        - in: path
+          name: client_group_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Delete a client group
+      tags:
+        - Client groups
+    get:
+      operationId: get-client-group
+      parameters:
+        - in: path
+          name: client_group_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientGroup"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: One client group
+      tags:
+        - Client groups
+    put:
+      operationId: replace-client-group
+      parameters:
+        - in: path
+          name: client_group_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClientGroupSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientGroup"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace a client group's settings
+      tags:
+        - Client groups
+  /v1/client-groups/{client_group_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-client-group
+      parameters:
+        - in: path
+          name: client_group_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientGroup"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a client group's owner
+      tags:
+        - Client groups
+  /v1/default-filtering-policy:
+    delete:
+      operationId: reset-default-filtering-policy
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Filter nothing for clients in no client group
+      tags:
+        - Filtering policies
+    get:
+      operationId: get-default-filtering-policy
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultFilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The filtering policy for clients in no client group
+      tags:
+        - Filtering policies
+    post:
+      description: It is a conflict if anything has set it already, even to the same policy.
+      operationId: create-default-filtering-policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DefaultFilteringPolicySettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultFilteringPolicy"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set the filtering policy for clients in no client group, unless it is already set
+      tags:
+        - Filtering policies
+    put:
+      operationId: replace-default-filtering-policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DefaultFilteringPolicySettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultFilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace the filtering policy for clients in no client group
+      tags:
+        - Filtering policies
+  /v1/default-filtering-policy/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while there is no default."
+      operationId: take-over-default-filtering-policy
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultFilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the owner of the default filtering policy
+      tags:
+        - Filtering policies
+  /v1/filtering-policies:
+    get:
+      operationId: list-filtering-policies
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicyList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Every filtering policy
+      tags:
+        - Filtering policies
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-filtering-policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FilteringPolicySettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicy"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicy"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Create a filtering policy
+      tags:
+        - Filtering policies
+  /v1/filtering-policies/{filtering_policy_id}:
+    delete:
+      description: It is a conflict while a client group has the policy, or while it is the default.
+      operationId: delete-filtering-policy
+      parameters:
+        - in: path
+          name: filtering_policy_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Delete a filtering policy
+      tags:
+        - Filtering policies
+    get:
+      operationId: get-filtering-policy
+      parameters:
+        - in: path
+          name: filtering_policy_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: One filtering policy
+      tags:
+        - Filtering policies
+    put:
+      operationId: replace-filtering-policy
+      parameters:
+        - in: path
+          name: filtering_policy_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FilteringPolicySettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace a filtering policy's settings
+      tags:
+        - Filtering policies
+  /v1/filtering-policies/{filtering_policy_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-filtering-policy
+      parameters:
+        - in: path
+          name: filtering_policy_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilteringPolicy"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a filtering policy's owner
+      tags:
+        - Filtering policies
+  /v1/forwarding-rules:
+    get:
+      operationId: list-forwarding-rules
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRuleList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
       summary: Every forwarding rule, in the order of their domains
       tags:
         - Forwarding rules
@@ -1420,6 +3457,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create a forwarding rule
       tags:
         - Forwarding rules
@@ -1486,6 +3524,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete a forwarding rule
       tags:
         - Forwarding rules
@@ -1510,6 +3549,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -1543,6 +3588,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One forwarding rule
       tags:
         - Forwarding rules
@@ -1618,6 +3664,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace a forwarding rule's settings
       tags:
         - Forwarding rules
@@ -1683,6 +3730,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become a forwarding rule's owner
       tags:
         - Forwarding rules
@@ -1704,6 +3752,891 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Whether the node is working
+  /v1/identity-provider:
+    delete:
+      description: Ends every session. API tokens and the emergency admin still work.
+      operationId: delete-identity-provider
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Remove the identity provider
+      tags:
+        - Logging in
+    get:
+      operationId: get-identity-provider
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The identity provider
+      tags:
+        - Logging in
+    post:
+      description: It is a conflict if there is one already, even with the same settings. The node does not ask the provider anything until someone logs in.
+      operationId: create-identity-provider
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityProviderSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set the identity provider, unless there is one
+      tags:
+        - Logging in
+    put:
+      description: A change of the groups applies to every session at once. Another issuer or client ends every session.
+      operationId: replace-identity-provider
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityProviderSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace the identity provider's settings
+      tags:
+        - Logging in
+  /v1/identity-provider/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-identity-provider
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the identity provider's owner
+      tags:
+        - Logging in
+  /v1/login:
+    get:
+      operationId: get-login
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Login"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: What a client needs to log someone in
+      tags:
+        - Logging in
+  /v1/networks:
+    get:
+      operationId: list-networks
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Every network
+      tags:
+        - Networks
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-network
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NetworkSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Create a network
+      tags:
+        - Networks
+  /v1/networks/{network_id}:
+    delete:
+      description: It is a conflict while a client group has the network.
+      operationId: delete-network
+      parameters:
+        - in: path
+          name: network_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Delete a network
+      tags:
+        - Networks
+    get:
+      operationId: get-network
+      parameters:
+        - in: path
+          name: network_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: One network
+      tags:
+        - Networks
+    put:
+      operationId: replace-network
+      parameters:
+        - in: path
+          name: network_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NetworkSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace a network's settings
+      tags:
+        - Networks
+  /v1/networks/{network_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-network
+      parameters:
+        - in: path
+          name: network_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a network's owner
+      tags:
+        - Networks
+  /v1/session:
+    delete:
+      description: Ends the session that the request uses. It stops working at once.
+      operationId: delete-session
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Log out
+      tags:
+        - Logging in
+    get:
+      description: The emergency admin and API tokens have none.
+      operationId: get-session
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The session that the request uses
+      tags:
+        - Logging in
+    post:
+      description: Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.
+      operationId: create-session
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewSession"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedSession"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Log in
+      tags:
+        - Logging in
   /v1/stale-answers:
     delete:
       description: By default, an answer may be used for 1 day after its TTL.
@@ -1750,6 +4683,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Go back to the default age
       tags:
         - Stale answers
@@ -1768,6 +4702,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -1789,6 +4729,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: How long an answer may be used after its TTL
       tags:
         - Stale answers
@@ -1853,6 +4794,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Set how long an answer may be used after its TTL, unless that is already set
       tags:
         - Stale answers
@@ -1916,6 +4858,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace how long an answer may be used after its TTL
       tags:
         - Stale answers
@@ -1969,6 +4912,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become the owner of the setting for stale answers
       tags:
         - Stale answers
@@ -1988,6 +4932,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -2009,6 +4959,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: The cluster as this node sees it
   /v1/upstreams:
     get:
@@ -2026,6 +4977,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -2047,6 +5004,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every upstream, in the order of their names
       tags:
         - Upstreams
@@ -2117,6 +5075,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create an upstream
       tags:
         - Upstreams
@@ -2184,6 +5143,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete an upstream
       tags:
         - Upstreams
@@ -2208,6 +5168,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -2241,6 +5207,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One upstream
       tags:
         - Upstreams
@@ -2316,6 +5283,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace an upstream's settings
       tags:
         - Upstreams
@@ -2381,6 +5349,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become an upstream's owner
       tags:
         - Upstreams
@@ -2417,6 +5386,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "429":
           content:
             application/problem+json:
@@ -2438,6 +5413,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every zone
       tags:
         - Zones
@@ -2508,6 +5484,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create a zone
       tags:
         - Zones
@@ -2581,6 +5558,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete a zone and its record sets
       tags:
         - Zones
@@ -2605,6 +5583,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -2638,6 +5622,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One zone
       tags:
         - Zones
@@ -2713,6 +5698,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace a zone's settings
       tags:
         - Zones
@@ -2738,6 +5724,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -2771,6 +5763,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every record set in a zone
       tags:
         - Zones
@@ -2853,6 +5846,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create a record set
       tags:
         - Zones
@@ -2924,6 +5918,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete a record set
       tags:
         - Zones
@@ -2953,6 +5948,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
         "404":
           content:
             application/problem+json:
@@ -2986,6 +5987,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One record set
       tags:
         - Zones
@@ -3066,6 +6068,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace a record set's TTL and values
       tags:
         - Zones
@@ -3136,6 +6139,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become a record set's owner
       tags:
         - Zones
@@ -3201,6 +6205,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Become a zone's owner
       tags:
         - Zones

@@ -12,8 +12,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-const clientAccessID = "client-access"
-
 type UpstreamSettings struct {
 	Name             string        `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"quad9" doc:"What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names."`
 	Address          string        `json:"address" example:"9.9.9.9" doc:"The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh."`
@@ -59,15 +57,9 @@ func registerSettings(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, newOperation("list-upstreams", http.MethodGet, upstreamsURL, "Every upstream, in the order of their names", "Upstreams"),
 		func(context.Context, *struct{}) (*body[UpstreamList], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			list := UpstreamList{Upstreams: []Upstream{}}
-			for _, u := range store.Upstreams() {
-				list.Upstreams = append(list.Upstreams, fromUpstream(u))
-			}
-			return &body[UpstreamList]{list}, nil
+			return readFrom(node.Settings, func(store settings.Reader) (UpstreamList, error) {
+				return UpstreamList{convert(store.Upstreams(), fromUpstream)}, nil
+			})
 		})
 
 	registerProtected(api, creation[Upstream](api, newOperation("create-upstream", http.MethodPost, upstreamsURL, "Create an upstream", "Upstreams", http.StatusConflict)),
@@ -82,15 +74,10 @@ func registerSettings(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, newOperation("get-upstream", http.MethodGet, upstreamURL, "One upstream", "Upstreams", http.StatusNotFound),
 		func(_ context.Context, in *UpstreamPath) (*body[Upstream], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			u, err := store.Upstream(in.UpstreamID)
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[Upstream]{fromUpstream(u)}, nil
+			return readFrom(node.Settings, func(store settings.Reader) (Upstream, error) {
+				upstream, err := store.Upstream(in.UpstreamID)
+				return fromUpstream(upstream), err
+			})
 		})
 
 	registerProtected(api, newOperation("replace-upstream", http.MethodPut, upstreamURL, "Replace an upstream's settings", "Upstreams", http.StatusNotFound, http.StatusConflict),
@@ -104,26 +91,19 @@ func registerSettings(api huma.API, node *cluster.Node) {
 	registerProtected(api, described(newOperation("delete-upstream", http.MethodDelete, upstreamURL, "Delete an upstream", "Upstreams", http.StatusNotFound, http.StatusConflict),
 		"It is a conflict while a forwarding rule names the upstream, with the `type` `"+string(problem.UpstreamInRule)+"`."),
 		func(ctx context.Context, in *UpstreamPath) (*struct{}, error) {
-			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
-			return nil, toHTTP(err)
+			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
 		})
 
 	registerProtected(api, described(newOperation("take-over-upstream", http.MethodPost, upstreamTakeoverURL, "Become an upstream's owner", "Upstreams", http.StatusNotFound), takeoverText),
 		func(ctx context.Context, in *UpstreamPath) (*body[Upstream], error) {
-			applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.TakeOverUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[Upstream]{fromUpstream(*applied.Upstream)}, nil
+			return changeUpstream(ctx, node, settings.TakeOverUpstream, in.UpstreamID, UpstreamSettings{})
 		})
 
 	registerProtected(api, newOperation("get-client-access", http.MethodGet, clientAccessURL, "Which clients may ask", "Client access"),
 		func(context.Context, *struct{}) (*body[ClientAccess], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[ClientAccess]{fromClientAccess(store.ClientAccess())}, nil
+			return readFrom(node.Settings, func(store settings.Reader) (ClientAccess, error) {
+				return fromClientAccess(store.ClientAccess()), nil
+			})
 		})
 
 	create := newOperation("create-client-access", http.MethodPost, clientAccessURL, "Set which clients may ask, unless it is already set", "Client access", http.StatusConflict)
@@ -143,40 +123,28 @@ func registerSettings(api huma.API, node *cluster.Node) {
 	reset.Description = "By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask."
 	registerProtected(api, reset,
 		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.ResetClientAccess})
-			return nil, toHTTP(err)
+			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: settings.ResetClientAccess})
 		})
 
 	registerProtected(api, described(newOperation("take-over-client-access", http.MethodPost, clientAccessTakeoverURL, "Become the owner of client access", "Client access", http.StatusNotFound), takeoverText+" It is not found while the defaults apply, because they have no owner."),
 		func(ctx context.Context, _ *struct{}) (*body[ClientAccess], error) {
-			applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.TakeOverClientAccess})
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[ClientAccess]{fromClientAccess(*applied.ClientAccess)}, nil
+			return applyToClientAccess(ctx, node, settings.Change{Operation: settings.TakeOverClientAccess})
 		})
 }
 
 func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted UpstreamSettings) (*body[Upstream], error) {
-	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: operation, Upstream: &settings.Upstream{
+	return changeWith(ctx, node.ChangeSettings, settings.Change{Operation: operation, Upstream: &settings.Upstream{
 		ID: id, Name: wanted.Name, Address: wanted.Address,
 		Protocol: wanted.Protocol, TLSName: wanted.TLSName, Path: wanted.Path, MixWithEncrypted: wanted.MixWithEncrypted, OnlyForRules: wanted.OnlyForRules,
-	}})
-	if err != nil {
-		return nil, toHTTP(err)
-	}
-	return &body[Upstream]{fromUpstream(*applied.Upstream)}, nil
+	}}, func(c settings.Change) Upstream { return fromUpstream(*c.Upstream) })
 }
 
 func changeClientAccess(ctx context.Context, node *cluster.Node, operation settings.Operation, wanted ClientAccessSettings) (*body[ClientAccess], error) {
-	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{
-		Operation:    operation,
-		ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges},
-	})
-	if err != nil {
-		return nil, toHTTP(err)
-	}
-	return &body[ClientAccess]{fromClientAccess(*applied.ClientAccess)}, nil
+	return applyToClientAccess(ctx, node, settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges}})
+}
+
+func applyToClientAccess(ctx context.Context, node *cluster.Node, change settings.Change) (*body[ClientAccess], error) {
+	return changeWith(ctx, node.ChangeSettings, change, func(c settings.Change) ClientAccess { return fromClientAccess(*c.ClientAccess) })
 }
 
 func fromUpstream(u settings.Upstream) Upstream {
@@ -187,5 +155,5 @@ func fromUpstream(u settings.Upstream) Upstream {
 }
 
 func fromClientAccess(a settings.ClientAccess) ClientAccess {
-	return ClientAccess{clientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
+	return ClientAccess{settings.ClientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
 }

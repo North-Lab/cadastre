@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -14,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/tokens"
 )
@@ -34,15 +33,14 @@ func (r *tokenResource) Metadata(_ context.Context, _ resource.MetadataRequest, 
 }
 
 func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	keep := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	resp.Schema = schema.Schema{
 		Description: "An API token. Deleting it revokes it at once.",
 		Attributes: map[string]schema.Attribute{
-			"id":         schema.StringAttribute{Computed: true, Description: "The token's ID in Cadastre, which never changes.", PlanModifiers: keep},
+			"id":         idAttribute("The token's ID in Cadastre, which never changes."),
 			"name":       schema.StringAttribute{Required: true, Description: "What uses the token. No other token can have the same name."},
 			"role":       schema.StringAttribute{Required: true, Description: "admin, which can do everything, or read-only, which can change nothing."},
 			"expires_at": schema.StringAttribute{Required: true, Description: "The time from which the token no longer works, in RFC 3339 form, such as 2027-01-31T00:00:00Z."},
-			"value":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The secret itself, which OpenTofu keeps in its state. It is null after an import, because Cadastre keeps only its hash.", PlanModifiers: keep},
+			"value":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The secret itself, which OpenTofu keeps in its state. It is null after an import, because Cadastre keeps only its hash.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"takeover":   takeoverAttribute(),
 		},
 	}
@@ -62,7 +60,7 @@ func (r *tokenResource) ValidateConfig(ctx context.Context, req resource.Validat
 		return
 	}
 	reportInvalid(&resp.Diagnostics, tokens.Token{
-		Name: config.Name.ValueString(), Role: tokens.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
+		Name: config.Name.ValueString(), Role: access.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
 	}.Check())
 }
 
@@ -167,14 +165,7 @@ func findTokenByIDOrName(ctx context.Context, api *client.Client, text string) (
 	if err != nil {
 		return client.APIToken{}, err
 	}
-	i := slices.IndexFunc(list.Tokens, func(t client.APIToken) bool { return t.Id == text })
-	if i < 0 {
-		i = slices.IndexFunc(list.Tokens, func(t client.APIToken) bool { return t.Name == text })
-	}
-	if i < 0 {
-		return client.APIToken{}, fmt.Errorf("there is no token with the name or ID %q", text)
-	}
-	return list.Tokens[i], nil
+	return findByIDOrName(list.Tokens, "token", text, func(t client.APIToken) (id, name string) { return t.Id, t.Name }, nil)
 }
 
 func (m tokenModel) settings() client.APITokenSettings {

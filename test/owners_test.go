@@ -215,17 +215,35 @@ func TestOnlyTheOwnerChangesSettingsUntilATakeover(t *testing.T) {
 	refused("replacing client access")(other.ReplaceClientAccessWithResponse(ctx, access))
 	refused("resetting client access")(other.ResetClientAccessWithResponse(ctx))
 
+	limits := client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}
+	requireOwner(t, "the default audit retention", auditRetention(t, node).Owner, nil)
+	requireStatus(t, "taking the default limits over", http.StatusNotFound, "defaults")(owner.TakeOverAuditRetentionWithResponse(ctx))
+	requireStatus(t, "replacing the default limits", http.StatusOK, "")(owner.ReplaceAuditRetentionWithResponse(ctx, limits))
+	requireOwner(t, "audit retention", auditRetention(t, node).Owner, tokenOwner("opentofu"))
+	lower := client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}
+	refused("creating audit retention")(other.CreateAuditRetentionWithResponse(ctx, lower))
+	refused("replacing audit retention")(other.ReplaceAuditRetentionWithResponse(ctx, lower))
+	refused("resetting audit retention")(other.ResetAuditRetentionWithResponse(ctx))
+	if got := auditRetention(t, node); got.MaxAgeDays != 30 || got.MaxSizeMib != 8 {
+		t.Errorf("after refused changes audit retention is %s", describe(got))
+	}
+
 	requireStatus(t, "taking the upstream over", http.StatusOK, `"script"`)(other.TakeOverUpstreamWithResponse(ctx, upstream))
 	requireStatus(t, "taking client access over", http.StatusOK, `"script"`)(other.TakeOverClientAccessWithResponse(ctx))
+	requireStatus(t, "taking audit retention over", http.StatusOK, `"script"`)(other.TakeOverAuditRetentionWithResponse(ctx))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, otherToken.Id,
 		client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}))
 	requireOwner(t, "the upstream after a rename", listUpstreams(t, node)[0].Owner, tokenOwner("renamed"))
 	requireOwner(t, "client access after a rename", readAccess(), tokenOwner("renamed"))
+	requireOwner(t, "audit retention after a rename", auditRetention(t, node).Owner, tokenOwner("renamed"))
 
 	requireStatus(t, "replacing the upstream after that", http.StatusOK, `"renamed"`)(other.ReplaceUpstreamWithResponse(ctx, upstream, quad9))
 	requireStatus(t, "deleting the upstream after that", http.StatusNoContent, "")(other.DeleteUpstreamWithResponse(ctx, upstream))
 	requireStatus(t, "resetting client access after that", http.StatusNoContent, "")(other.ResetClientAccessWithResponse(ctx))
 	requireOwner(t, "client access after a reset", readAccess(), nil)
+	requireStatus(t, "replacing audit retention after that", http.StatusOK, `"renamed"`)(other.ReplaceAuditRetentionWithResponse(ctx, lower))
+	requireStatus(t, "resetting audit retention after that", http.StatusNoContent, "")(other.ResetAuditRetentionWithResponse(ctx))
+	requireOwner(t, "audit retention after a reset", auditRetention(t, node).Owner, nil)
 	requireStatus(t, "taking no upstream over", http.StatusNotFound, "")(other.TakeOverUpstreamWithResponse(ctx, "none"))
 }
 
@@ -292,4 +310,96 @@ func TestZoneWithRecordSetsOfOthersIsDeletedOnlyByForce(t *testing.T) {
 	if zones := listZones(t, node); len(zones) != 0 {
 		t.Errorf("after forcing the deletion the zones are %+v", zones)
 	}
+}
+
+func personOwner(issuer, subject string) *client.Owner {
+	return &client.Owner{Kind: "person", Name: issuer + "#" + subject}
+}
+
+func TestPersonOwnsByIssuerAndSubjectOnly(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	ctx := t.Context()
+	login := func(at *harness.IdentityProvider, subject, name, email string) *client.ClientWithResponses {
+		t.Helper()
+		session := mustStartSession(t, node, at.Token(claims{
+			"sub": subject, "name": name, "preferred_username": name, "email": email, "groups": []string{"dns_admins"},
+		}))
+		return node.Client(harness.WithToken(session.Value))
+	}
+	settings := client.ZoneSettings{Name: "home.example"}
+	created, err := login(provider, "id-1", "Joe", "joe@home.example").CreateZoneWithResponse(ctx, settings)
+	if err != nil || created.JSON201 == nil {
+		t.Fatalf("creating the zone: %v", err)
+	}
+	zone, first := created.JSON201.Id, personOwner(provider.URL, "id-1")
+	requireOwner(t, "the zone", created.JSON201.Owner, first)
+	node.Restart()
+	requireOwner(t, "the zone after a restart", listZones(t, node)[0].Owner, first)
+
+	requireStatus(t, "a change by the same person with another name and address", http.StatusOK, "")(
+		login(provider, "id-1", "Joseph", "joseph@home.example").ReplaceZoneWithResponse(ctx, zone, settings))
+	refused := `the person "` + first.Name + `"`
+	second := login(provider, "id-2", "Joe", "joe@home.example")
+	requireStatus(t, "a change by someone else with the same name and address", http.StatusConflict, refused)(second.ReplaceZoneWithResponse(ctx, zone, settings))
+
+	elsewhere := harness.NewIdentityProvider(t)
+	replaceIdentityProvider(t, node, mapping(elsewhere))
+	namesake := login(elsewhere, "id-1", "Joe", "joe@home.example")
+	requireStatus(t, "a change by the same subject at another issuer", http.StatusConflict, refused)(namesake.ReplaceZoneWithResponse(ctx, zone, settings))
+	taken, err := namesake.TakeOverZoneWithResponse(ctx, zone)
+	if err != nil || taken.JSON200 == nil {
+		t.Fatalf("taking the zone over: %v", err)
+	}
+	requireOwner(t, "the zone after a takeover", taken.JSON200.Owner, personOwner(elsewhere.URL, "id-1"))
+}
+
+func TestOnlyTheOwnerChangesTheIdentityProviderUntilATakeover(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	ctx, admin := t.Context(), node.AdminClient()
+	otherToken := createToken(t, node, "script", "admin", inAnHour())
+	other := node.Client(harness.WithToken(otherToken.Value))
+	session := mustStartSession(t, node, provider.Token(claims{"sub": "id-1", "groups": []string{"dns_admins"}}))
+	person := node.Client(harness.WithToken(session.Value))
+	settings := mapping(provider)
+	ended := settings
+	ended.ClientId = "another"
+
+	const notOwner = `"type":"urn:cadastre:problem:not-owner"`
+	for _, reason := range []string{"the emergency admin", notOwner} {
+		requireStatus(t, "replacing it", http.StatusConflict, reason)(other.ReplaceIdentityProviderWithResponse(ctx, ended))
+		requireStatus(t, "removing it", http.StatusConflict, reason)(other.DeleteIdentityProviderWithResponse(ctx))
+	}
+	again, err := other.CreateIdentityProviderWithResponse(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(again.Body); again.StatusCode() != http.StatusConflict || !strings.Contains(body, "the emergency admin") || strings.Contains(body, `"type"`) {
+		t.Errorf("setting it again answered %d: %s, want a conflict without a type", again.StatusCode(), body)
+	}
+
+	taken, err := other.TakeOverIdentityProviderWithResponse(ctx)
+	if err != nil || taken.JSON200 == nil {
+		t.Fatalf("taking it over: %v", err)
+	}
+	want := client.IdentityProvider{
+		Id: "identity-provider", Issuer: settings.Issuer, ClientId: settings.ClientId,
+		AdminGroups: settings.AdminGroups, ReadOnlyGroups: settings.ReadOnlyGroups, Owner: tokenOwner("script"),
+	}
+	if describe(*taken.JSON200) != describe(want) {
+		t.Errorf("after a takeover it is %s, want %s", describe(*taken.JSON200), describe(want))
+	}
+	if code := statusCodeWith(t, node, session.Value); code != http.StatusOK {
+		t.Errorf("after refused changes and a takeover a session gets %d", code)
+	}
+	requireStatus(t, "the former owner's change", http.StatusConflict, `the API token "script"`)(admin.ReplaceIdentityProviderWithResponse(ctx, settings))
+	requireStatus(t, "renaming the token", http.StatusOK, "")(admin.ReplaceApiTokenWithResponse(ctx, otherToken.Id,
+		client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}))
+	requireOwner(t, "it after a rename", readIdentityProvider(t, node).Owner, tokenOwner("renamed"))
+	requireStatus(t, "the new owner's change", http.StatusOK, `"renamed"`)(other.ReplaceIdentityProviderWithResponse(ctx, settings))
+
+	requireStatus(t, "a person's takeover", http.StatusOK, provider.URL+"#id-1")(person.TakeOverIdentityProviderWithResponse(ctx))
+	requireStatus(t, "removing it after that", http.StatusNoContent, "")(person.DeleteIdentityProviderWithResponse(ctx))
+	requireStatus(t, "taking none over", http.StatusNotFound, "no identity provider")(other.TakeOverIdentityProviderWithResponse(ctx))
 }

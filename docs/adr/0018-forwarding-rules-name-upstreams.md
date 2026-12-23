@@ -1,6 +1,6 @@
 ---
 type: adr
-id: cadastre/adr/0014-forwarding-rules-name-upstreams
+id: cadastre/adr/0018-forwarding-rules-name-upstreams
 project: cadastre
 date: 2026-12-23
 status: accepted

@@ -8,9 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -18,15 +23,29 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
+var errUnknownChange = errors.New("unknown kind of change")
+
 // replicatedState stops at the first committed change that it cannot read, such
 // as one from a newer version. Going on without it would give this node other
 // zones than the rest of the cluster.
 type replicatedState struct {
-	zones    *zones.Store
-	settings *settings.Store
-	tokens   *tokens.Store
-	log      *slog.Logger
-	fault    atomic.Pointer[error]
+	zones     *zones.Store
+	settings  *settings.Store
+	networks  *networks.Store
+	filtering *filtering.Store
+	tokens    *tokens.Store
+	identity  *identity.Store
+	audit     *audit.Store
+	log       *slog.Logger
+	fault     atomic.Pointer[error]
+}
+
+func newReplicatedState(log *slog.Logger) *replicatedState {
+	groups := networks.NewStore()
+	return &replicatedState{
+		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
+		tokens: tokens.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
+	}
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -38,13 +57,21 @@ func (s *replicatedState) unreadable() error {
 }
 
 // logEntry is one change to the replicated state, and who makes it. Exactly one
-// of the other fields is set. An entry from before there were owners has no
-// writer, and so changes only objects without an owner.
+// of the last seven fields is set. An entry from before there were owners has no
+// writer, and so changes only objects without an owner. One from before there
+// was an audit history has no time.
 type logEntry struct {
-	Writer   owners.Owner     `json:"writer,omitzero"`
-	Zones    *zones.Change    `json:"zones,omitempty"`
-	Settings *settings.Change `json:"settings,omitempty"`
-	Tokens   *tokens.Change   `json:"api_tokens,omitempty"`
+	audit.Origin
+	// Time is from the clock of the node that wrote the entry, because every node
+	// must give the audit entry the same one.
+	Time      time.Time         `json:"time,omitzero"`
+	Zones     *zones.Change     `json:"zones,omitempty"`
+	Settings  *settings.Change  `json:"settings,omitempty"`
+	Networks  *networks.Change  `json:"networks,omitempty"`
+	Filtering *filtering.Change `json:"filtering,omitempty"`
+	Tokens    *tokens.Change    `json:"api_tokens,omitempty"`
+	Identity  *identity.Change  `json:"identity,omitempty"`
+	Login     *login            `json:"login,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -54,9 +81,13 @@ type result struct {
 }
 
 type snapshot struct {
-	Zones    zones.Snapshot    `json:"zones"`
-	Settings settings.Snapshot `json:"settings"`
-	Tokens   tokens.Snapshot   `json:"api_tokens"`
+	Zones     zones.Snapshot     `json:"zones"`
+	Settings  settings.Snapshot  `json:"settings"`
+	Networks  networks.Snapshot  `json:"networks,omitzero"`
+	Filtering filtering.Snapshot `json:"filtering,omitzero"`
+	Tokens    tokens.Snapshot    `json:"api_tokens"`
+	Identity  identity.Snapshot  `json:"identity,omitzero"`
+	Audit     audit.Snapshot     `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -95,15 +126,27 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
+	return s.applyAndRecord(entry)
+}
+
+func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 	switch {
 	case entry.Zones != nil:
 		return s.zones.Apply(entry.Writer, *entry.Zones)
 	case entry.Settings != nil:
 		return s.settings.Apply(entry.Writer, *entry.Settings)
+	case entry.Networks != nil:
+		return s.networks.Apply(entry.Writer, *entry.Networks, s.filtering.CheckPolicy)
+	case entry.Filtering != nil:
+		return s.filtering.Apply(entry.Writer, *entry.Filtering)
 	case entry.Tokens != nil:
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
+	case entry.Identity != nil:
+		return s.identity.Apply(entry.Writer, *entry.Identity)
+	case entry.Login != nil:
+		return nil, nil
 	default:
-		return nil, errors.New("unknown kind of change")
+		return nil, errUnknownChange
 	}
 }
 
@@ -121,7 +164,10 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 	from, to := before.Identity(), applied.Token.Identity()
 	s.zones.RenameOwner(from, to)
 	s.settings.RenameOwner(from, to)
+	s.networks.RenameOwner(from, to)
+	s.filtering.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
+	s.identity.RenameOwner(from, to)
 	renamed, err := s.tokens.Token(applied.Token.ID)
 	applied.Token = &renamed
 	return applied, err
@@ -133,7 +179,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -146,13 +192,20 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	// hold a state that was never committed.
 	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
+	replaceNetworks, networksErr := s.networks.PrepareRestore(saved.Networks)
+	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering, saved.Networks.ClientGroups)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
-	if err := errors.Join(zonesErr, settingsErr, tokensErr); err != nil {
+	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
+	replaceNetworks()
+	replaceFiltering()
 	replaceTokens()
+	replaceIdentity()
+	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
 	return nil
 }

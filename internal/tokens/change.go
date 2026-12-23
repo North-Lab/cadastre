@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
@@ -85,8 +87,8 @@ func parse(t Token) (*token, error) {
 		return invalid("name", "the name has a character that cannot be printed")
 	case strings.TrimSpace(t.Name) != t.Name:
 		return invalid("name", "the name starts or ends with a space")
-	case t.Role != Admin && t.Role != ReadOnly:
-		return invalid("role", fmt.Sprintf("the role is %q, and must be %s or %s", t.Role, Admin, ReadOnly))
+	case t.Role != access.Admin && t.Role != access.ReadOnly:
+		return invalid("role", fmt.Sprintf("the role is %q, and must be %s or %s", t.Role, access.Admin, access.ReadOnly))
 	}
 	expiry, err := parseExpiry(t.ExpiresAt)
 	if err != nil {
@@ -193,6 +195,11 @@ func (s *Store) takeOver(writer owners.Owner, id string) (Token, error) {
 	}
 	existing.Owner = writer
 	return existing.Token, nil
+}
+
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) []Token {
+	return slices.DeleteFunc(s.Tokens(), func(t Token) bool { return t.Owner != owner })
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

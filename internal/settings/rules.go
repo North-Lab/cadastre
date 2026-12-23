@@ -1,12 +1,12 @@
 package settings
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -21,7 +21,19 @@ type ForwardingRule struct {
 	Owner       owners.Owner `json:"owner,omitzero"`
 }
 
-func (r ForwardingRule) ownedBy(owner owners.Owner) ForwardingRule {
+func (ForwardingRule) Kind() string { return "forwarding rule" }
+
+// Keys has the domain in one spelling as the name, so that no two rules have the
+// same one.
+func (r ForwardingRule) Keys() (id, name string) { return r.ID, string(r.key()) }
+func (ForwardingRule) NameField() string         { return "domain" }
+func (r ForwardingRule) OwnedBy() owners.Owner   { return r.Owner }
+
+func (r ForwardingRule) SameSettings(o ForwardingRule) bool {
+	return r.Domain == o.Domain && slices.Equal(r.UpstreamIDs, o.UpstreamIDs)
+}
+
+func (r ForwardingRule) WithOwner(owner owners.Owner) ForwardingRule {
 	r.Owner = owner
 	return r
 }
@@ -63,10 +75,6 @@ func (r ForwardingRule) key() wire.Name {
 	return domain.Key()
 }
 
-func (r ForwardingRule) checkWriter(writer owners.Owner) error {
-	return r.Owner.Check("the forwarding rule", writer)
-}
-
 // ForwardingRules returns the rules in the order of their domains.
 func (s *Store) ForwardingRules() []ForwardingRule {
 	s.mu.RLock()
@@ -77,96 +85,31 @@ func (s *Store) ForwardingRules() []ForwardingRule {
 func (s *Store) ForwardingRule(id string) (ForwardingRule, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	i, err := s.findRule(id)
+	return s.rules.Get(id)
+}
+
+func (s *Store) changeRules(changed objects.Collection[ForwardingRule], rule ForwardingRule, err error) (ForwardingRule, error) {
+	if err == nil {
+		err = s.checkUpstreamsExist(rule)
+	}
 	if err != nil {
 		return ForwardingRule{}, err
 	}
-	return s.rules[i], nil
-}
-
-func (s *Store) findRule(id string) (int, error) {
-	i := slices.IndexFunc(s.rules, func(r ForwardingRule) bool { return r.ID == id })
-	if i < 0 {
-		return 0, problem.New(problem.NotFound, "", fmt.Sprintf("there is no forwarding rule with the ID %q", id))
-	}
-	return i, nil
-}
-
-func (s *Store) createRule(wanted ForwardingRule) (ForwardingRule, error) {
-	if err := wanted.Check(); err != nil {
-		return ForwardingRule{}, err
-	}
-	if i := s.ruleFor(wanted.key()); i >= 0 {
-		existing := s.rules[i]
-		if existing.Owner == wanted.Owner && existing.Domain == wanted.Domain && slices.Equal(existing.UpstreamIDs, wanted.UpstreamIDs) {
-			return existing, nil
-		}
-		return ForwardingRule{}, s.domainTaken(i)
-	}
-	if _, err := s.findRule(wanted.ID); err == nil {
-		return ForwardingRule{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
-	}
-	if err := s.checkUpstreamsExist(wanted); err != nil {
-		return ForwardingRule{}, err
-	}
-	s.setRules(append(slices.Clone(s.rules), wanted))
-	return wanted, nil
-}
-
-func (s *Store) replaceRule(writer owners.Owner, wanted ForwardingRule) (ForwardingRule, error) {
-	i, err := s.findRule(wanted.ID)
-	if err != nil {
-		return ForwardingRule{}, err
-	}
-	if err := s.rules[i].checkWriter(writer); err != nil {
-		return ForwardingRule{}, err
-	}
-	if other := s.ruleFor(wanted.key()); other >= 0 && other != i {
-		return ForwardingRule{}, s.domainTaken(other)
-	}
-	if err := s.checkUpstreamsExist(wanted); err != nil {
-		return ForwardingRule{}, err
-	}
-	wanted = wanted.ownedBy(writer)
-	rules := slices.Clone(s.rules)
-	rules[i] = wanted
-	s.setRules(rules)
-	return wanted, nil
-}
-
-func (s *Store) takeOverRule(writer owners.Owner, id string) (ForwardingRule, error) {
-	i, err := s.findRule(id)
-	if err != nil {
-		return ForwardingRule{}, err
-	}
-	s.rules = slices.Clone(s.rules)
-	s.rules[i].Owner = writer
-	return s.rules[i], nil
+	s.setRules(changed)
+	return rule, nil
 }
 
 func (s *Store) deleteRule(writer owners.Owner, id string) error {
-	i, err := s.findRule(id)
+	changed, err := s.rules.Delete(writer, id)
 	if err != nil {
 		return err
 	}
-	if err := s.rules[i].checkWriter(writer); err != nil {
-		return err
-	}
-	s.setRules(slices.Delete(slices.Clone(s.rules), i, i+1))
+	s.setRules(changed)
 	return nil
 }
-
-func (s *Store) ruleFor(domain wire.Name) int {
-	return slices.IndexFunc(s.rules, func(r ForwardingRule) bool { return r.key() == domain })
-}
-
-func (s *Store) domainTaken(by int) error {
-	return problem.New(problem.Conflict, "domain", fmt.Sprintf("another forwarding rule has this domain, with the ID %q, and belongs to %s", s.rules[by].ID, s.rules[by].Owner))
-}
-
 func (s *Store) checkUpstreamsExist(r ForwardingRule) error {
 	for i, id := range r.UpstreamIDs {
-		if _, err := s.find(id); err != nil {
+		if _, err := s.upstreams.Get(id); err != nil {
 			return invalid(fmt.Sprintf("upstream_ids[%d]", i), err)
 		}
 	}
@@ -191,10 +134,7 @@ func (s *Store) checkInNoRule(upstreamID string) error {
 	}
 }
 
-func (s *Store) setRules(rules []ForwardingRule) {
-	slices.SortFunc(rules, func(a, b ForwardingRule) int {
-		return cmp.Or(strings.Compare(string(a.key()), string(b.key())), strings.Compare(a.ID, b.ID))
-	})
+func (s *Store) setRules(rules objects.Collection[ForwardingRule]) {
 	s.rules = rules
 	s.setRoutes()
 }

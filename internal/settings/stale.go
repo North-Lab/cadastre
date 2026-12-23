@@ -5,8 +5,10 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/owners"
-	"github.com/North-Lab/cadastre/internal/problem"
 )
+
+// StaleAnswersID is the ID of the only setting for stale answers there is.
+const StaleAnswersID = "stale-answers"
 
 const (
 	// RFC 8767, section 5, suggests 1 to 3 days.
@@ -22,6 +24,10 @@ type StaleAnswers struct {
 	// Owner is zero while the default applies, which anyone may replace.
 	Owner owners.Owner `json:"owner,omitzero"`
 }
+
+func defaultStaleAnswers() StaleAnswers { return StaleAnswers{MaxAge: defaultMaxStaleAge} }
+
+func (a StaleAnswers) owner() owners.Owner { return a.Owner }
 
 func (a StaleAnswers) ownedBy(owner owners.Owner) StaleAnswers {
 	a.Owner = owner
@@ -39,48 +45,9 @@ func (a StaleAnswers) Check() error {
 func (s *Store) StaleAnswers() StaleAnswers {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.stale == nil {
-		return StaleAnswers{MaxAge: defaultMaxStaleAge}
-	}
-	return *s.stale
+	return s.stale.get()
 }
 
 func (s *Store) MaxStaleAge() time.Duration {
 	return time.Duration(s.StaleAnswers().MaxAge) * time.Second
-}
-
-// createStaleAnswers refuses even the age that is already set, as
-// createClientAccess does.
-func (s *Store) createStaleAnswers(wanted StaleAnswers) (StaleAnswers, error) {
-	if s.stale != nil {
-		return StaleAnswers{}, problem.New(problem.Conflict, "", fmt.Sprintf("the setting for stale answers is already set and belongs to %s, so the default no longer applies", s.stale.Owner))
-	}
-	s.stale = &wanted
-	return wanted, nil
-}
-
-func (s *Store) replaceStaleAnswers(writer owners.Owner, wanted StaleAnswers) (StaleAnswers, error) {
-	if err := s.checkStaleAnswersWriter(writer); err != nil {
-		return StaleAnswers{}, err
-	}
-	wanted = wanted.ownedBy(writer)
-	s.stale = &wanted
-	return wanted, nil
-}
-
-// checkStaleAnswersWriter lets anyone replace the default, which has no owner.
-func (s *Store) checkStaleAnswersWriter(writer owners.Owner) error {
-	if s.stale == nil {
-		return nil
-	}
-	return s.stale.Owner.Check("the setting for stale answers", writer)
-}
-
-func (s *Store) takeOverStaleAnswers(writer owners.Owner) (StaleAnswers, error) {
-	if s.stale == nil {
-		return StaleAnswers{}, problem.New(problem.NotFound, "", "the setting for stale answers has its default, which belongs to nobody; set it to own it")
-	}
-	taken := s.stale.ownedBy(writer)
-	s.stale = &taken
-	return taken, nil
 }

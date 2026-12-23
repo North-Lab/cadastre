@@ -5,23 +5,15 @@ package tokens
 import (
 	"cmp"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
-)
-
-type Role string
-
-const (
-	Admin    Role = "admin"
-	ReadOnly Role = "read-only"
 )
 
 // valuePrefix lets secret scanners find a leaked token, so it cannot change.
@@ -30,18 +22,11 @@ const valuePrefix = "cadastre_"
 // NewValue returns a new secret with 130 random bits.
 func NewValue() string { return valuePrefix + rand.Text() }
 
-// Hash needs no salt and no slow function, because nobody can guess a value
-// that NewValue made.
-func Hash(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
-}
-
 // Token is a token as it was written, with the hash of its value and its owner.
 type Token struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
-	Role      Role         `json:"role"`
+	Role      access.Role  `json:"role"`
 	ExpiresAt string       `json:"expires_at"`
 	Hash      string       `json:"hash,omitempty"`
 	Owner     owners.Owner `json:"owner,omitzero"`
@@ -76,7 +61,7 @@ func NewStore() *Store {
 
 // Authenticate finds the token with this value, unless it has expired.
 func (s *Store) Authenticate(value string, now time.Time) (Token, bool) {
-	hash := Hash(value)
+	hash := access.Hash(value)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	found, ok := s.byHash[hash]

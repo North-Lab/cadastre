@@ -67,12 +67,28 @@ _Avoid_: split-horizon
 ### Changing things
 
 **Owner**:
-The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** is known by its name, so a new one with the same name is the same Owner.
+The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** is known by its name, so a new one with the same name is the same Owner. A person is known by the **Identity provider**'s issuer and its stable subject for them, so the same subject at another issuer is another Owner.
 _Avoid_: source, manager, creator
 
 **Takeover**:
 An explicit, audited act that makes a different writer an object's **Owner**.
 _Avoid_: override, force
+
+**Audit history**:
+Who changed what in the **Replicated state**, when, by which **Route**, and what it was before.
+_Avoid_: audit log, changelog, event log
+
+**Route**:
+The way a change reached Cadastre, such as the API or a DNS update.
+_Avoid_: channel, source, path
+
+**Audit entry**:
+One thing that happened to one object, as the **Audit history** keeps it. It is never changed, and never holds a secret.
+_Avoid_: event, log line
+
+**Audit retention**:
+How long, and in how much space, the **Cluster** keeps its **Audit history**.
+_Avoid_: expiry, rotation
 
 **Update key**:
 A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
@@ -89,6 +105,14 @@ _Avoid_: permission, scope
 **Emergency admin**:
 The one local administrator, defined in the **Bootstrap file**, who can log in when the identity provider cannot be reached.
 _Avoid_: root, break-glass, superuser
+
+**Identity provider**:
+The outside system that confirms who a person is and which groups they are in, such as Pocket ID. A person is known by the provider's issuer and its stable subject for them, together.
+_Avoid_: IdP, SSO, OIDC server
+
+**Session**:
+One person's login, which carries the **Role** of their groups and ends by itself after a few hours.
+_Avoid_: login token, access token, cookie
 
 **Integration**:
 A part of Cadastre that keeps objects in step with an outside system and is their **Owner**.
@@ -133,7 +157,7 @@ A named set of clients, identified today by the **Networks** or address ranges t
 _Avoid_: tenant, device group
 
 **Filtering policy**:
-What a **Client group** is refused: its **Blocklists**, its own block and allow entries, and the answer given for a blocked name.
+What a **Client group** is refused, or the clients in none if it is the default one: its **Blocklists**, its own block and allow entries, and the answer given for a blocked name.
 _Avoid_: profile, ruleset
 
 **Blocklist**:

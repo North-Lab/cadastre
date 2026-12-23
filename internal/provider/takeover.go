@@ -2,6 +2,7 @@ package provider
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -76,4 +77,20 @@ func hintedImport(err error, find func() error) error {
 		refused.hint = importHint
 	}
 	return err
+}
+
+// hintedSingletonImport does the same for an object that there is only one of,
+// for which every conflict means that it exists.
+func hintedSingletonImport(err error, id string) error {
+	if !isConflict(err) {
+		return err
+	}
+	return fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, id)
+}
+
+func checkSettingID(id, wanted string) error {
+	if wanted != id {
+		return fmt.Errorf("there is only one, with the ID %s, not %q", id, wanted)
+	}
+	return nil
 }

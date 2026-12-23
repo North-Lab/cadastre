@@ -14,6 +14,7 @@ type Kind string
 const (
 	EmergencyAdmin Kind = "emergency-admin"
 	APIToken       Kind = "api-token"
+	Person         Kind = "person"
 )
 
 // Owner is stored with every object, and with every change as its writer. The
@@ -21,6 +22,13 @@ const (
 type Owner struct {
 	Kind Kind   `json:"kind"`
 	Name string `json:"name"`
+}
+
+// OfPerson names someone by the issuer of their identity provider and its stable
+// subject for them. An issuer cannot have a "#", so the first one ends it, and no
+// two people have the same name.
+func OfPerson(issuer, subject string) Owner {
+	return Owner{Kind: Person, Name: issuer + "#" + subject}
 }
 
 func (o Owner) String() string {
@@ -42,8 +50,6 @@ func (o Owner) Check(object string, writer Owner) error {
 	if o == writer {
 		return nil
 	}
-	return &problem.Problem{
-		Kind: problem.Conflict, Type: problem.NotOwner,
-		Reason: fmt.Sprintf("%s belongs to %s; only its owner can change or delete it, so take it over first", object, o),
-	}
+	return Refuse(Refusal{problem.NotOwner, []Owner{o}},
+		fmt.Sprintf("%s belongs to %s; only its owner can change or delete it, so take it over first", object, o))
 }

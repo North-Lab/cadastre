@@ -36,24 +36,23 @@ func registerForwardingRules(api huma.API, node *cluster.Node) {
 		ruleURL     = rulesURL + "/{forwarding_rule_id}"
 		takeoverURL = ruleURL + "/takeover"
 	)
+	change := func(ctx context.Context, operation settings.Operation, id string, wanted ForwardingRuleSettings) (*body[ForwardingRule], error) {
+		return changeWith(ctx, node.ChangeSettings, settings.Change{Operation: operation, ForwardingRule: &settings.ForwardingRule{
+			ID: id, Domain: wanted.Domain, UpstreamIDs: wanted.UpstreamIDs,
+		}}, func(c settings.Change) ForwardingRule { return fromForwardingRule(*c.ForwardingRule) })
+	}
 
 	registerProtected(api, newOperation("list-forwarding-rules", http.MethodGet, rulesURL, "Every forwarding rule, in the order of their domains", tag),
 		func(context.Context, *struct{}) (*body[ForwardingRuleList], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			list := ForwardingRuleList{ForwardingRules: []ForwardingRule{}}
-			for _, r := range store.ForwardingRules() {
-				list.ForwardingRules = append(list.ForwardingRules, fromForwardingRule(r))
-			}
-			return &body[ForwardingRuleList]{list}, nil
+			return readFrom(node.Settings, func(store settings.Reader) (ForwardingRuleList, error) {
+				return ForwardingRuleList{convert(store.ForwardingRules(), fromForwardingRule)}, nil
+			})
 		})
 
 	registerProtected(api, creation[ForwardingRule](api, newOperation("create-forwarding-rule", http.MethodPost, rulesURL, "Create a forwarding rule", tag, http.StatusConflict)),
 		func(ctx context.Context, in *body[ForwardingRuleSettings]) (*created[ForwardingRule], error) {
 			id := newID()
-			rule, err := changeForwardingRule(ctx, node, settings.CreateForwardingRule, id, in.Body)
+			rule, err := change(ctx, settings.CreateForwardingRule, id, in.Body)
 			if err != nil {
 				return nil, err
 			}
@@ -62,15 +61,10 @@ func registerForwardingRules(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, newOperation("get-forwarding-rule", http.MethodGet, ruleURL, "One forwarding rule", tag, http.StatusNotFound),
 		func(_ context.Context, in *ForwardingRulePath) (*body[ForwardingRule], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			r, err := store.ForwardingRule(in.ForwardingRuleID)
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[ForwardingRule]{fromForwardingRule(r)}, nil
+			return readFrom(node.Settings, func(store settings.Reader) (ForwardingRule, error) {
+				rule, err := store.ForwardingRule(in.ForwardingRuleID)
+				return fromForwardingRule(rule), err
+			})
 		})
 
 	registerProtected(api, newOperation("replace-forwarding-rule", http.MethodPut, ruleURL, "Replace a forwarding rule's settings", tag, http.StatusNotFound, http.StatusConflict),
@@ -78,34 +72,18 @@ func registerForwardingRules(api huma.API, node *cluster.Node) {
 			ForwardingRulePath
 			Body ForwardingRuleSettings
 		}) (*body[ForwardingRule], error) {
-			return changeForwardingRule(ctx, node, settings.ReplaceForwardingRule, in.ForwardingRuleID, in.Body)
+			return change(ctx, settings.ReplaceForwardingRule, in.ForwardingRuleID, in.Body)
 		})
 
 	registerProtected(api, newOperation("delete-forwarding-rule", http.MethodDelete, ruleURL, "Delete a forwarding rule", tag, http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, in *ForwardingRulePath) (*struct{}, error) {
-			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.DeleteForwardingRule, ForwardingRule: &settings.ForwardingRule{ID: in.ForwardingRuleID}})
-			return nil, toHTTP(err)
+			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: settings.DeleteForwardingRule, ForwardingRule: &settings.ForwardingRule{ID: in.ForwardingRuleID}})
 		})
 
 	registerProtected(api, described(newOperation("take-over-forwarding-rule", http.MethodPost, takeoverURL, "Become a forwarding rule's owner", tag, http.StatusNotFound), takeoverText),
 		func(ctx context.Context, in *ForwardingRulePath) (*body[ForwardingRule], error) {
-			applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.TakeOverForwardingRule, ForwardingRule: &settings.ForwardingRule{ID: in.ForwardingRuleID}})
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[ForwardingRule]{fromForwardingRule(*applied.ForwardingRule)}, nil
+			return change(ctx, settings.TakeOverForwardingRule, in.ForwardingRuleID, ForwardingRuleSettings{})
 		})
-}
-
-func changeForwardingRule(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted ForwardingRuleSettings) (*body[ForwardingRule], error) {
-	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{
-		Operation:      operation,
-		ForwardingRule: &settings.ForwardingRule{ID: id, Domain: wanted.Domain, UpstreamIDs: wanted.UpstreamIDs},
-	})
-	if err != nil {
-		return nil, toHTTP(err)
-	}
-	return &body[ForwardingRule]{fromForwardingRule(*applied.ForwardingRule)}, nil
 }
 
 func fromForwardingRule(r settings.ForwardingRule) ForwardingRule {

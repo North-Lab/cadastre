@@ -2,13 +2,10 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -34,11 +31,7 @@ func (r *staleAnswersResource) Schema(_ context.Context, _ resource.SchemaReques
 	resp.Schema = schema.Schema{
 		Description: "How long expired answers may be used while no upstream answers. There is only one, and deleting it brings back the default, which is 1 day.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "Always " + staleAnswersID + ".",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"id":       idAttribute("Always " + staleAnswersID + "."),
 			"max_age":  schema.Int32Attribute{Required: true, Description: "For how many seconds after its TTL has ended an answer may still be used, up to 604800, which is 7 days. 0 means never."},
 			"takeover": takeoverAttribute(),
 		},
@@ -71,11 +64,8 @@ func (r *staleAnswersResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 	stale, err := call[client.StaleAnswers](r.api.CreateStaleAnswers(ctx, plan.settings()))
-	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, staleAnswersID)
-	}
 	if err != nil {
-		report(&resp.Diagnostics, "The setting for stale answers was not created", err)
+		report(&resp.Diagnostics, "The setting for stale answers was not created", hintedSingletonImport(err, staleAnswersID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newStaleAnswersModel(stale, plan.Takeover))...)
@@ -129,8 +119,8 @@ func (r *staleAnswersResource) takeOver(ctx context.Context) request {
 
 func (r *staleAnswersResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "The setting for stale answers was not imported"
-	if req.ID != staleAnswersID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", staleAnswersID, req.ID))
+	if err := checkSettingID(staleAnswersID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	stale, err := call[client.StaleAnswers](r.api.GetStaleAnswers(ctx))

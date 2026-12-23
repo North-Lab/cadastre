@@ -97,7 +97,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer func() { err = errors.Join(err, node.Close()) }()
 
 	server := &http.Server{
-		Handler:           api.New(api.Options{Node: node, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
+		Handler:           api.New(api.Options{Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -152,10 +152,14 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	if err != nil {
 		return err
 	}
+	filter, err := node.Filtering()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	answer := query.Handler(settings, zones, forward.New(ctx, settings, log))
+	answer := query.Handler(settings, zones, filter, forward.New(ctx, settings, log))
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())
