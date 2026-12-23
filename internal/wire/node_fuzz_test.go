@@ -128,8 +128,7 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 	synctest.Test(t, func(t *testing.T) {
 		fromClient, toServer := net.Pipe()
 		toClient, fromServer := net.Pipe()
-		listener := &oneConnection{accepted: make(chan net.Conn, 1), closed: make(chan struct{})}
-		listener.accepted <- serverSide{Conn: fromClient, out: fromServer}
+		listener := wire.NewOneConnection(serverSide{Conn: fromClient, out: fromServer})
 		unanswered, served := make(chan struct{}, maxQueries), make(chan error, 1)
 		go func() {
 			served <- wire.ServeTCPForTest(listener, handlers, log, func() { unanswered <- struct{}{} })
@@ -149,7 +148,7 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 			}
 			answers = append(answers, answer)
 		}
-		close(listener.closed)
+		listener.End()
 		if err := <-served; err != nil {
 			t.Error(err)
 		}
@@ -187,21 +186,3 @@ func (c serverSide) Close() error { c.out.Close(); return c.Conn.Close() }
 func (c serverSide) RemoteAddr() net.Addr {
 	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort("192.168.1.1:1053"))
 }
-
-type oneConnection struct {
-	accepted chan net.Conn
-	closed   chan struct{}
-}
-
-func (l *oneConnection) Accept() (net.Conn, error) {
-	select {
-	case connection := <-l.accepted:
-		return connection, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *oneConnection) Close() error { return nil }
-
-func (l *oneConnection) Addr() net.Addr { return &net.TCPAddr{} }

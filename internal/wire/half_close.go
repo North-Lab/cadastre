@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -15,6 +16,9 @@ const (
 	replyTimeout = 5 * time.Second
 	// replyWriteTimeout is for a client that does not read what it asked for.
 	replyWriteTimeout = 4 * time.Second
+	// maxUnanswered is how many queries of one connection can be in progress. Each can
+	// hold a query and a reply of 64 KiB.
+	maxUnanswered = 16
 )
 
 // halfCloseListener accepts connections on which answers may still be due when
@@ -28,23 +32,39 @@ func (l halfCloseListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &halfCloseConn{Conn: connection, replied: make(chan struct{}, 1)}, nil
+	return newHalfCloseConn(connection), nil
+}
+
+func newHalfCloseConn(connection net.Conn) *halfCloseConn {
+	return &halfCloseConn{
+		Conn: connection, from: bufio.NewReader(connection), replied: make(chan struct{}, 1),
+		writing: make(turns, 1), transferring: make(turns, 1),
+	}
 }
 
 type halfCloseConn struct {
 	net.Conn
+	from    *bufio.Reader
 	queries frameCounter
 	replied chan struct{}
 
 	// writing makes each reply's deadline its own.
-	writing sync.Mutex
+	writing turns
 	// transferring lets a client have one zone transfer at a time.
-	transferring sync.Mutex
+	transferring turns
 
 	mu        sync.Mutex
 	replies   int
 	transfers int
 }
+
+// turns is a lock that goes to whoever has waited longest. With a sync.Mutex, a zone
+// transfer could send many messages before another reply gets its turn.
+type turns chan struct{}
+
+func (t turns) take() { t <- struct{}{} }
+
+func (t turns) leave() { <-t }
 
 // SetDeadline leaves writes alone. The library calls it before it waits for the
 // next query, when the reply to an earlier one can still be on its way.
@@ -63,9 +83,9 @@ func (c *halfCloseConn) startTransfer() (end func()) {
 		c.transfers += n
 	}
 	count(1)
-	c.transferring.Lock()
+	c.transferring.take()
 	return func() {
-		c.transferring.Unlock()
+		c.transferring.leave()
 		count(-1)
 	}
 }
@@ -76,14 +96,19 @@ func (c *halfCloseConn) isTransferring() bool {
 	return c.transfers > 0
 }
 
-// Read holds back the end of the stream until every query has its reply. While
-// there is a zone transfer it goes on reading, because closing a connection with
+// Read returns no more than one message, and starts another only when few enough wait
+// for their reply. It holds back the end of the stream until every query has its reply.
+// While there is a zone transfer it goes on reading, because closing a connection with
 // a query that nobody read would also throw away the rest of the zone.
 func (c *halfCloseConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
+	if c.queries.isBetween() {
+		c.waitForPlace()
+	}
+	p = p[:min(len(p), c.queries.wanted())]
+	n, err := c.from.Read(p)
 	for n == 0 && errors.Is(err, os.ErrDeadlineExceeded) && c.isTransferring() {
 		c.Conn.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
-		n, err = c.Conn.Read(p)
+		n, err = c.from.Read(p)
 	}
 	c.queries.add(p[:n])
 	if errors.Is(err, io.EOF) {
@@ -92,8 +117,27 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// waitForPlace counts the queries that have waited longer than any answer takes as
+// answered, because some messages, such as responses, never get a reply.
+func (c *halfCloseConn) waitForPlace() {
+	if c.unanswered() < maxUnanswered {
+		return
+	}
+	for c.unanswered() >= maxUnanswered {
+		select {
+		case <-c.replied:
+		case <-time.After(replyTimeout):
+			if !c.isTransferring() {
+				c.forgetUnanswered()
+			}
+		}
+	}
+	// The library set the deadline before the wait.
+	c.Conn.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
+}
+
 func (c *halfCloseConn) waitForReplies() {
-	for !c.isIdle() {
+	for c.unanswered() > 0 {
 		select {
 		case <-c.replied:
 		case <-time.After(replyTimeout):
@@ -102,10 +146,17 @@ func (c *halfCloseConn) waitForReplies() {
 	}
 }
 
-func (c *halfCloseConn) isIdle() bool {
+// unanswered is for the goroutine that reads, as is forgetUnanswered.
+func (c *halfCloseConn) unanswered() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.replies >= c.queries.complete
+	return c.queries.complete - c.replies
+}
+
+func (c *halfCloseConn) forgetUnanswered() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replies = max(c.replies, c.queries.complete)
 }
 
 // expectAnotherReply says that the next reply is not the last one to its query.
@@ -118,10 +169,10 @@ func (c *halfCloseConn) expectAnotherReply() {
 // Write is called once for each reply. After an error the client cannot tell
 // where the next reply starts, so the connection ends.
 func (c *halfCloseConn) Write(p []byte) (int, error) {
-	c.writing.Lock()
+	c.writing.take()
 	c.Conn.SetWriteDeadline(time.Now().Add(replyWriteTimeout))
 	n, err := c.Conn.Write(p)
-	c.writing.Unlock()
+	c.writing.leave()
 	if err != nil {
 		c.Conn.Close()
 	}
@@ -143,6 +194,16 @@ type frameCounter struct {
 	length []byte
 	// missing is how much of the current message is still to come.
 	missing int
+}
+
+func (f *frameCounter) isBetween() bool { return f.missing == 0 && len(f.length) == 0 }
+
+// wanted is how much is still to come of the current length or message.
+func (f *frameCounter) wanted() int {
+	if f.missing > 0 {
+		return f.missing
+	}
+	return 2 - len(f.length)
 }
 
 func (f *frameCounter) add(p []byte) {

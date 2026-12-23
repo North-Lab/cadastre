@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -183,47 +184,55 @@ func TestClientsThatStopReadingGiveTheirPlacesBack(t *testing.T) {
 	}
 }
 
+// The transfers may start in either order (RFC 7766, section 7), because the server
+// handles the requests of one connection at the same time. It may not mix them, or let a
+// query wait for a whole one. Nothing here depends on how fast either side is: the pipe
+// has no buffer, and synctest waits until the server can only go on when the client reads.
 func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 	t.Parallel()
-	const count, queryID = manyRecords / 4, 3
-	address, stop := serveZone(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler))
-	connection := connect(t, address)
-	connection.SetDeadline(time.Now().Add(30 * time.Second))
-	requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
-	send(t, connection, requests[1])
-	send(t, connection, requests[2])
+	const count, queryID = 1000, 3
+	records := zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`)
+	synctest.Test(t, func(t *testing.T) {
+		connection := serveOverPipe(t, Handlers{
+			Query:     func(Query) Response { return Response{Code: Refused} },
+			Transfers: oneZone{transferKey, records},
+		})
+		requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
+		send(t, connection, requests[1])
+		send(t, connection, requests[2])
+		synctest.Wait()
 
-	replies, records := map[uint16][][]byte{}, map[uint16]int{}
-	var order []uint16
-	for len(order) < 3 || records[1] < count+2 || records[2] < count+2 {
-		m, err := readReply(connection)
-		if err != nil {
-			t.Fatalf("after %v, with %v records: %v", order, records, err)
+		replies, received := map[uint16][][]byte{}, map[uint16]int{}
+		var order []uint16
+		for len(order) < 3 || received[1] < count+2 || received[2] < count+2 {
+			m, err := readReply(connection)
+			if err != nil {
+				t.Fatalf("after %v, with %v records: %v", order, received, err)
+			}
+			if len(order) == 0 {
+				query := message(1, 0, raw("home", "example"), []byte{0, 1, 0, 1})
+				binary.BigEndian.PutUint16(query, queryID)
+				send(t, connection, query)
+				synctest.Wait()
+			}
+			if len(replies[m.ID]) == 0 {
+				order = append(order, m.ID)
+			} else if other := 3 - m.ID; received[other] > 0 && received[other] < count+2 {
+				t.Fatalf("transfer %d goes on after %d records of transfer %d", m.ID, received[other], other)
+			}
+			replies[m.ID] = append(replies[m.ID], m.Data[dns.MsgPrefixSize:])
+			received[m.ID] += len(m.Answer)
+			// One message was on its way already when the query came.
+			if n := len(replies[1]) + len(replies[2]); n > 2 && len(replies[queryID]) == 0 {
+				t.Fatalf("the query waits for %d messages of the transfers", n)
+			}
 		}
-		if len(order) == 0 {
-			query := message(1, 0, raw("home", "example"), []byte{0, 1, 0, 1})
-			binary.BigEndian.PutUint16(query, queryID)
-			send(t, connection, query)
+		for id, request := range requests {
+			if reply, err := ReadReplies(request, replies[id], transferKey); err != nil || reply.Code != Success || !reply.IsSigned || len(reply.Answer) != count+2 {
+				t.Errorf("transfer %d has %d records, signed %v, %s, %v", id, len(reply.Answer), reply.IsSigned, reply.Code, err)
+			}
 		}
-		if len(replies[m.ID]) == 0 {
-			order = append(order, m.ID)
-		} else if other := 3 - m.ID; records[other] > 0 && records[other] < count+2 {
-			t.Fatalf("transfer %d goes on after %d records of transfer %d", m.ID, records[other], other)
-		}
-		replies[m.ID] = append(replies[m.ID], m.Data[dns.MsgPrefixSize:])
-		records[m.ID] += len(m.Answer)
-	}
-	if order[1] != queryID {
-		t.Errorf("the replies started in the order %v, so the query waited for a whole transfer", order)
-	}
-	for id, request := range requests {
-		if reply, err := ReadReplies(request, replies[id], transferKey); err != nil || reply.Code != Success || !reply.IsSigned || len(reply.Answer) != count+2 {
-			t.Errorf("transfer %d has %d records, signed %v, %s, %v", id, len(reply.Answer), reply.IsSigned, reply.Code, err)
-		}
-	}
-	if err := stop(); err != nil {
-		t.Error(err)
-	}
+	})
 }
 
 func TestStuckTransferDoesNotKeepTheServerFromStopping(t *testing.T) {
@@ -273,12 +282,12 @@ func TestConnectionIsReadForAsLongAsATransferLasts(t *testing.T) {
 	t.Parallel()
 	server, client := net.Pipe()
 	defer client.Close()
-	c := &halfCloseConn{Conn: server, replied: make(chan struct{}, 1)}
-	buffer := make([]byte, 16)
+	c := newHalfCloseConn(server)
+	buffer := make([]byte, 2)
 	end := c.startTransfer()
 	c.SetDeadline(time.Now())
-	go client.Write([]byte("query"))
-	if n, err := c.Read(buffer); err != nil || string(buffer[:n]) != "query" {
+	go client.Write([]byte{0, 12})
+	if n, err := c.Read(buffer); err != nil || !bytes.Equal(buffer[:n], []byte{0, 12}) {
 		t.Errorf("during a transfer, reading gave %q, %v", buffer[:n], err)
 	}
 	end()

@@ -258,6 +258,9 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		s.serveTransfer(ctx, w, m, limit)
 		return
 	}
+	// Only the question counts. The rest can take many times the message's own size
+	// while the answer waits for an upstream.
+	m.Answer, m.Ns, m.Extra = nil, nil, nil
 	s.reply(w, m, s.answer(w, m), limit)
 }
 
