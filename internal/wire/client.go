@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -133,11 +134,18 @@ func sameQuestion(got []dns.RR, asked dns.RR) bool {
 func received(m *dns.Msg) Response {
 	return Response{
 		Code:              Code(m.Rcode),
+		Authoritative:     m.Authoritative,
 		AuthenticatedData: m.AuthenticatedData,
+		Blocked:           slices.ContainsFunc(m.Pseudo, saysBlocked),
 		Answer:            fromRRs(m.Answer),
 		Authority:         fromRRs(m.Ns),
 		Additional:        fromRRs(m.Extra),
 	}
+}
+
+func saysBlocked(option dns.RR) bool {
+	extended, ok := option.(*dns.EDE)
+	return ok && slices.Contains([]uint16{dns.ExtendedErrorBlocked, dns.ExtendedErrorCensored, dns.ExtendedErrorFiltered}, extended.InfoCode)
 }
 
 func fromRRs(rrs []dns.RR) []Record {

@@ -16,6 +16,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
+// BlockedMailbox is in the made-up SOA of a blocked answer, and in no real one.
+const BlockedMailbox = "nobody.invalid."
+
 // BlockedAnswer is what a client gets for a blocked name.
 type BlockedAnswer string
 

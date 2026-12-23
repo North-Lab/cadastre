@@ -11,7 +11,7 @@ const blockedTTL = 10
 var (
 	zeroIPv4 = must(wire.ParseData(wire.TypeA, "0.0.0.0"))
 	zeroIPv6 = must(wire.ParseData(wire.TypeAAAA, "::"))
-	nobody   = must(wire.ParseMailbox("nobody.invalid."))
+	nobody   = must(wire.ParseMailbox(filtering.BlockedMailbox))
 )
 
 func must[T any](value T, err error) T {

@@ -301,7 +301,7 @@ func (u Upstream) server() (wire.Server, error) {
 	if !known {
 		return wire.Server{}, invalid("protocol", fmt.Errorf("the protocol is %q, and must be %s, %s or %s", protocol, wire.Plain, wire.DoT, wire.DoH))
 	}
-	address, err := parseAddress(u.Address, port)
+	address, err := ParseAddress(u.Address, port)
 	if err != nil {
 		return wire.Server{}, invalid("address", err)
 	}
@@ -359,7 +359,8 @@ func checkTLSName(name string) error {
 	return nil
 }
 
-func parseAddress(text string, defaultPort uint16) (netip.AddrPort, error) {
+// ParseAddress reads the address of one DNS server, with an optional port.
+func ParseAddress(text string, defaultPort uint16) (netip.AddrPort, error) {
 	server, err := netip.ParseAddrPort(text)
 	if err != nil {
 		address, err := netip.ParseAddr(text)

@@ -15,6 +15,9 @@ const usage = `usage: cadastre COMMAND
                            log in with the identity provider
   status                   show the node, and who you are logged in as
   logout                   end the session
+  replay -old ADDRESS -new ADDRESS FILE...
+                           ask two DNS servers captured queries, and report
+                           the answers that differ
   version                  print the version
 `
 
@@ -28,6 +31,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "login" {
 		return loginCommand(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "replay" {
+		return replayCommand(args[1:], stdout, stderr)
 	}
 	if len(args) == 1 {
 		switch args[0] {

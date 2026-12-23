@@ -94,8 +94,7 @@ func (d Data) Format() (string, error) {
 		if !isMailbox {
 			return Name(text).ZoneFileText(), nil
 		}
-		// The library has already escaped the dots, and a mailbox has no other backslash.
-		return strings.ReplaceAll(Name(strings.ReplaceAll(text, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`), nil
+		return mailboxText(text), nil
 	})
 	text := textOf(rr)
 	read, err := ParseData(d.Type(), text)
@@ -106,6 +105,31 @@ func (d Data) Format() (string, error) {
 		return "", fmt.Errorf("a received %s value cannot be written in zone-file syntax", d.Type())
 	}
 	return text, nil
+}
+
+// mailboxText takes a mailbox from the library, which has escaped the dots. It
+// has no other backslash.
+func mailboxText(escaped string) string {
+	return strings.ReplaceAll(Name(strings.ReplaceAll(escaped, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`)
+}
+
+// Canonical writes a value so that two of one type have the same text if they
+// mean the same. One that Format cannot write is in the form for unknown types
+// (RFC 3597, section 5).
+func (d Data) Canonical() string {
+	canonical := canonicalForm(d.Type(), d.rr)
+	if d.Type().IsStored() {
+		if text, err := (Data{rr: canonical}).Format(); err == nil {
+			return text
+		}
+	}
+	message, err := pack(canonical)
+	if err != nil {
+		return canonical.Data().String()
+	}
+	const rootAndFields = 1 + 10
+	data := message[dns.MsgPrefixSize+dns.MsgHeaderSize+rootAndFields:]
+	return fmt.Sprintf(`\# %d %x`, len(data), data)
 }
 
 // textOf writes the strings that readCAA and readURI unescape by itself, because

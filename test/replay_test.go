@@ -1,0 +1,383 @@
+package test
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+const captureHeader = "\ufeffRowNumber,Timestamp,ClientIpAddress,Protocol,ResponseType,ResponseRtt,RCODE,Domain,Type,Class,Answer\r\n"
+
+// capture writes questions, such as "www.example A", as Technitium exports them.
+func capture(t *testing.T, questions ...string) string {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(captureHeader)
+	for _, q := range questions {
+		name, recordType, _ := strings.Cut(q, " ")
+		b.WriteString("1,2026-12-23T10:00:00.0000000Z,192.0.2.77,Udp,Cached,,NoError," + name + "," + recordType + `,IN,"192.0.2.1, ""x"""` + "\r\n")
+	}
+	return writeFile(t, "queries.csv", b.String())
+}
+
+func writeFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type answers map[string]func(harness.UpstreamQuery) *dnsmessage.Message
+
+func questionOf(q harness.UpstreamQuery) string {
+	return q.Name() + " " + strings.TrimPrefix(q.Questions[0].Type.String(), "Type")
+}
+
+// startServer answers the questions in answers, and NXDOMAIN to any other.
+func startServer(t *testing.T, answers answers) *fakeUpstream {
+	t.Helper()
+	return startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if answer, ok := answers[questionOf(q)]; ok {
+			return answer(q)
+		}
+		return q.Negative(dnsmessage.RCodeNameError)
+	})
+}
+
+func replying(records ...dnsmessage.Resource) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Reply(records...) }
+}
+
+func code(c dnsmessage.RCode, authorities ...dnsmessage.Resource) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Negative(c, authorities...) }
+}
+
+func authoritative(answer func(harness.UpstreamQuery) *dnsmessage.Message) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return func(q harness.UpstreamQuery) *dnsmessage.Message {
+		m := answer(q)
+		m.Authoritative = true
+		return m
+	}
+}
+
+// blockedError adds the extended error that says a name is blocked (RFC 8914).
+func blockedError(answer func(harness.UpstreamQuery) *dnsmessage.Message) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return func(q harness.UpstreamQuery) *dnsmessage.Message {
+		m := answer(q)
+		var header dnsmessage.ResourceHeader
+		header.Name = dnsmessage.MustNewName(".")
+		header.SetEDNS0(1232, dnsmessage.RCodeSuccess, false)
+		m.Additionals = append(m.Additionals, dnsmessage.Resource{Header: header, Body: &dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{{Code: 15, Data: []byte("\x00\x0fsource=blocked-zone")}},
+		}})
+		return m
+	}
+}
+
+func address(name, ip string) dnsmessage.Resource {
+	return resource(name, 60, &dnsmessage.AResource{A: [4]byte(net.ParseIP(ip).To4())})
+}
+
+func replay(t *testing.T, old, new string, args ...string) harness.Result {
+	t.Helper()
+	return harness.Run(t, "", append([]string{"replay", "-old", old, "-new", new, "-rate", "1000"}, args...)...)
+}
+
+// reported returns the lines of a report that are not comments.
+func reported(result harness.Result) []string {
+	lines := []string{}
+	for line := range strings.Lines(result.Stdout) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func requireReport(t *testing.T, result harness.Result, code int, want ...string) {
+	t.Helper()
+	got := reported(result)
+	if result.Code != code || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("exit code %d, want %d; reported\n%s\nwant\n%s\nstdout:\n%s\nstderr:\n%s", result.Code, code,
+			strings.Join(got, "\n"), strings.Join(want, "\n"), result.Stdout, result.Stderr)
+	}
+}
+
+func requireText(t *testing.T, in string, want ...string) {
+	t.Helper()
+	for _, text := range want {
+		if !strings.Contains(in, text) {
+			t.Errorf("%q is not in:\n%s", text, in)
+		}
+	}
+}
+
+func TestReplayGroupsDifferencesByCause(t *testing.T) {
+	t.Parallel()
+	same := replying(addressRecord("same.example.", 60, 1), addressRecord("same.example.", 60, 2))
+	old := startServer(t, answers{
+		"same.example. A":      same,
+		"ads.example. A":       replying(addressRecord("ads.example.", 60, 1)),
+		"tracker.example. A":   replying(address("tracker.example.", "0.0.0.0")),
+		"nxblocked.example. A": blockedError(code(dnsmessage.RCodeNameError)),
+		"both.example. A":      blockedError(code(dnsmessage.RCodeNameError)),
+		"txt.example. TXT":     replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{"source=block-list-zone; blockListUrl=https://a.example/; domain=txt.example"}})),
+		"gone.int. A":          replying(address("gone.int.", "192.168.1.9")),
+		"half.int. AAAA":       code(dnsmessage.RCodeSuccess),
+		"half.int. A":          replying(address("half.int.", "192.168.1.9")),
+		"broken.example. A":    replying(addressRecord("broken.example.", 60, 1)),
+		"errors.example. A":    code(dnsmessage.RCodeRefused),
+		"nas.int. A":           replying(address("nas.int.", "192.168.1.5")),
+		"split.example. A":     replying(address("split.example.", "100.100.1.1")),
+		"public.int. A":        authoritative(replying(addressRecord("public.int.", 60, 1))),
+		"mail.example. MX":     replying(resource("mail.example.", 60, &dnsmessage.MXResource{Pref: 10, MX: dnsmessage.MustNewName("a.example.")})),
+	})
+	new := startServer(t, answers{
+		"same.example. A":      replying(addressRecord("SAME.example.", 5, 2), addressRecord("SAME.example.", 5, 1)),
+		"ads.example. A":       replying(address("ads.example.", "0.0.0.0")),
+		"tracker.example. A":   replying(addressRecord("tracker.example.", 60, 1)),
+		"nxblocked.example. A": replying(addressRecord("nxblocked.example.", 60, 1)),
+		"both.example. A":      replying(address("both.example.", "0.0.0.0")),
+		"txt.example. TXT":     replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{"v=1"}})),
+		"extra.int. A":         replying(address("extra.int.", "192.168.1.8")),
+		"half.int. A":          code(dnsmessage.RCodeSuccess),
+		"half.int. AAAA":       replying(resource("half.int.", 60, &dnsmessage.AAAAResource{AAAA: [16]byte{0xfd, 15: 1}})),
+		"broken.example. A":    code(dnsmessage.RCodeServerFailure),
+		"errors.example. A":    code(dnsmessage.RCodeServerFailure),
+		"nas.int. A":           replying(address("nas.int.", "192.168.1.6")),
+		"split.example. A":     replying(addressRecord("split.example.", 60, 1)),
+		"public.int. A":        replying(addressRecord("public.int.", 60, 2)),
+		"mail.example. MX":     replying(resource("mail.example.", 60, &dnsmessage.MXResource{Pref: 20, MX: dnsmessage.MustNewName("a.example.")})),
+	})
+	file := capture(t, "same.example A", "ads.example A", "ADS.example A", "tracker.example A", "nxblocked.example A", "both.example A", "txt.example TXT",
+		"gone.int A", "extra.int A", "half.int A", "half.int AAAA", "broken.example A", "errors.example A", "nas.int A", "split.example A", "public.int A", "mail.example MX", "absent.example A")
+	result := replay(t, old.address, new.address, file)
+	requireReport(t, result, 3,
+		"blocked-by-old nxblocked.example. A # old: NXDOMAIN; new: 192.0.2.1",
+		"blocked-by-old tracker.example. A # old: 0.0.0.0; new: 192.0.2.1",
+		`blocked-by-old txt.example. TXT # old: "source=block-list-zone; blockListUrl=https://a.example/; domain=txt.example"; new: "v=1"`,
+		"blocked-by-new ads.example. A # old: 192.0.2.1; new: 0.0.0.0",
+		"blocked-differently both.example. A # old: NXDOMAIN; new: 0.0.0.0",
+		"error-from-new broken.example. A # old: 192.0.2.1; new: SERVFAIL",
+		"different-errors errors.example. A # old: REFUSED; new: SERVFAIL",
+		"missing-name-on-old extra.int. A # old: NXDOMAIN; new: 192.168.1.8",
+		"missing-name-on-new gone.int. A # old: 192.168.1.9; new: NXDOMAIN",
+		"missing-records-on-old half.int. AAAA # old: no records; new: fd00::1",
+		"missing-records-on-new half.int. A # old: 192.168.1.9; new: no records",
+		"different-local-answer nas.int. A 192.168.1.5 => 192.168.1.6",
+		"different-local-answer public.int. A 192.0.2.1 => 192.0.2.2",
+		"different-local-answer split.example. A 100.100.1.1 => 192.0.2.1",
+		"different-answer mail.example. MX 10 a.example. => 20 a.example.",
+	)
+	requireText(t, result.Stdout, "# 17 different questions, from 18 captured ones", "# Same answer: 2\n", "# Blocked by only the new server: 1\n")
+}
+
+func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
+	t.Parallel()
+	const typeHTTPS = dnsmessage.TypeHTTPS
+	service := func(name, hint string, port string) func(harness.UpstreamQuery) *dnsmessage.Message {
+		return replying(rawRecord(name, typeHTTPS, 60, "\x00\x01\x00\x00\x03\x00\x02"+port+"\x00\x04\x00\x04"+hint))
+	}
+	old := startServer(t, answers{
+		"cdn.example. A":       replying(cname("cdn.example.", 60, "a.cdn.example."), addressRecord("a.cdn.example.", 60, 1)),
+		"alias.int. A":         authoritative(replying(cname("alias.int.", 60, "nas.int."), address("nas.int.", "192.168.1.5"))),
+		"web.example. HTTPS":   service("web.example.", "\xc0\x00\x02\x01", "\x01\xbb"),
+		"port.example. HTTPS":  service("port.example.", "\xc0\x00\x02\x01", "\x01\xbb"),
+		"local.example. HTTPS": service("local.example.", "\xc0\xa8\x01\x01", "\x01\xbb"),
+		"int. SOA":             authoritative(replying(soaRecord("int.", 60, 60))),
+	})
+	flaky := false
+	new := startServer(t, answers{
+		"cdn.example. A":       replying(cname("cdn.example.", 60, "b.cdn.example."), addressRecord("b.cdn.example.", 60, 2)),
+		"alias.int. A":         authoritative(replying(address("alias.int.", "192.168.1.5"))),
+		"web.example. HTTPS":   service("web.example.", "\xc0\x00\x02\x02", "\x01\xbb"),
+		"port.example. HTTPS":  service("port.example.", "\xc0\x00\x02\x02", "\x01\xbc"),
+		"local.example. HTTPS": service("local.example.", "\xc0\xa8\x01\x02", "\x01\xbb"),
+		"int. SOA": func(q harness.UpstreamQuery) *dnsmessage.Message {
+			soa := soaRecord("int.", 60, 60)
+			soa.Body.(*dnsmessage.SOAResource).Serial = 9
+			return q.Reply(soa)
+		},
+		"flaky.example. A": func(q harness.UpstreamQuery) *dnsmessage.Message {
+			if flaky = !flaky; flaky {
+				return q.Negative(dnsmessage.RCodeServerFailure)
+			}
+			return q.Negative(dnsmessage.RCodeNameError)
+		},
+	})
+	file := capture(t, "cdn.example A", "alias.int A", "web.example 65", "port.example HTTPS", "local.example HTTPS", "int SOA", "flaky.example A")
+	result := replay(t, old.address, new.address, file)
+	requireReport(t, result, 3,
+		`different-local-answer local.example. HTTPS 1 . port="443" ipv4hint="192.168.1.1" => 1 . port="443" ipv4hint="192.168.1.2"`,
+		`different-answer port.example. HTTPS 1 . port="443" ipv4hint="192.0.2.1" => 1 . port="444" ipv4hint="192.0.2.2"`,
+	)
+	requireText(t, result.Stdout, "# Same answer: 1\n", "rotating public addresses: 2\n", "through other aliases: 1\n", "gone when asked again: 1\n")
+	if strings.Contains(result.Stdout, "cdn.example") {
+		t.Errorf("expected differences are listed:\n%s", result.Stdout)
+	}
+	result = replay(t, old.address, new.address, "-show-expected", capture(t, "cdn.example A", "alias.int A"))
+	requireReport(t, result, 0)
+	requireText(t, result.Stdout, "cdn.example. A # old: 192.0.2.1 through a.cdn.example.; new: 192.0.2.2 through b.cdn.example.")
+}
+
+func TestReplayReportsOnlyDifferencesThatAreNotAccepted(t *testing.T) {
+	t.Parallel()
+	old := startServer(t, answers{
+		"nas.int. A":       replying(address("nas.int.", "192.168.1.5")),
+		"tv.int. A":        replying(address("tv.int.", "192.168.1.7")),
+		"x.ads.example. A": replying(addressRecord("x.ads.example.", 60, 1)),
+		"ads.example. A":   replying(addressRecord("ads.example.", 60, 1)),
+	})
+	new := startServer(t, answers{
+		"nas.int. A":       replying(address("nas.int.", "192.168.1.6")),
+		"tv.int. A":        replying(address("tv.int.", "192.168.1.8")),
+		"x.ads.example. A": replying(address("x.ads.example.", "0.0.0.0")),
+		"ads.example. A":   replying(address("ads.example.", "0.0.0.0")),
+	})
+	file := capture(t, "nas.int A", "tv.int A", "x.ads.example A", "ads.example A")
+	first := replay(t, old.address, new.address, file)
+	if first.Code != 3 || len(reported(first)) != 4 {
+		t.Fatalf("%+v", first)
+	}
+	again := replay(t, old.address, new.address, "-accept", writeFile(t, "accepted", first.Stdout), file)
+	requireReport(t, again, 0)
+	requireText(t, again.Stdout, "# Accepted: 4\n")
+
+	accepted := writeFile(t, "accepted", `
+# The NAS moved.
+different-local-answer NAS.int A 192.168.1.5 => 192.168.1.99
+different-local-answer tv.int *
+blocked-by-new *.ads.example A  # a tracker
+missing-name-on-new * *
+`)
+	requireReport(t, replay(t, old.address, new.address, "-accept", accepted, file), 3,
+		"blocked-by-new ads.example. A # old: 192.0.2.1; new: 0.0.0.0",
+		"different-local-answer nas.int. A 192.168.1.5 => 192.168.1.6",
+	)
+
+	for line, want := range map[string]string{
+		"blocked nas.int A":                    `"blocked" is not a cause`,
+		"blocked-by-new nas.int":               "a cause, a name and a type",
+		"blocked-by-new nas..int A":            "nas..int",
+		"blocked-by-new nas.int B":             `"B" is not a record type`,
+		"blocked-by-new nas.int A 1.1.1.1 => ": "#",
+	} {
+		result := replay(t, old.address, new.address, "-accept", writeFile(t, "accepted", "\n"+line+"\n"), file)
+		if result.Code != 1 || !strings.Contains(result.Stderr, want) || !strings.Contains(result.Stderr, "accepted:2:") {
+			t.Errorf("%s: %+v, want %s", line, result, want)
+		}
+	}
+}
+
+func TestReplayOnlySendsOrdinaryQueriesAndSkipsOtherOnes(t *testing.T) {
+	t.Parallel()
+	old, new := startServer(t, nil), startServer(t, nil)
+	file := writeFile(t, "queries.csv", "type,Note,domain,class\nA,,www.example,IN\nAXFR,,int,IN\nIXFR,,int,IN\nANY,,int,IN\nTXT,,version.bind,CH\n"+
+		",,,\nNS,,,IN\nNONSENSE,,a.example,IN\nA,,a..example,IN\nA\n28,,www.example,1\nA,,WWW.example.,IN\n")
+	second := writeFile(t, "more.csv", "Domain,Type\nwww.example,A\nmore.example,A\n")
+	result := replay(t, old.address, new.address, file, second)
+	requireReport(t, result, 0)
+	for _, server := range []*fakeUpstream{old, new} {
+		asked := map[string]int{}
+		for _, q := range server.queries() {
+			asked[questionOf(q)]++
+			if q.OpCode != 0 || !q.RecursionDesired || q.Questions[0].Class != dnsmessage.ClassINET {
+				t.Errorf("asked %+v", q)
+			}
+		}
+		// The root's NS is asked too, but the fake does not record it, as it is also the check.
+		if len(asked) != 3 || asked["www.example. A"] != 1 || asked["www.example. AAAA"] != 1 || asked["more.example. A"] != 1 {
+			t.Errorf("asked %v", asked)
+		}
+	}
+	requireText(t, result.Stdout, "# 4 different questions, from 6 captured ones", "queries.csv:3", "queries.csv:6", "queries.csv:7", "queries.csv:9", "queries.csv:10", "queries.csv:11")
+}
+
+func TestReplayKeepsToItsRate(t *testing.T) {
+	t.Parallel()
+	old, new := startServer(t, nil), startServer(t, nil)
+	start := time.Now()
+	result := harness.Run(t, "", "replay", "-old", old.address, "-new", new.address, "-rate", "10",
+		capture(t, "a.example A", "b.example A", "c.example A", "d.example A", "e.example A", "f.example A"))
+	requireReport(t, result, 0)
+	if took := time.Since(start); took < 500*time.Millisecond {
+		t.Errorf("6 questions at 10 a second took %s", took)
+	}
+}
+
+func TestReplayReportsQuestionsWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	silent := func(harness.UpstreamQuery) *dnsmessage.Message { return nil }
+	lost := false
+	old := startServer(t, answers{"both.example. A": silent})
+	new := startServer(t, answers{"one.example. A": silent, "both.example. A": silent, "lost.example. A": func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if lost = !lost; lost {
+			return nil
+		}
+		return q.Negative(dnsmessage.RCodeNameError)
+	}})
+	result := replay(t, old.address, new.address, "-timeout", "1s", capture(t, "one.example A", "both.example A", "lost.example A"))
+	if got := reported(result); result.Code != 3 || len(got) != 2 ||
+		!strings.HasPrefix(got[0], "no-answer-from-new one.example. A # old: NXDOMAIN; new: no answer") || !strings.HasPrefix(got[1], "no-answer-from-both both.example. A #") {
+		t.Errorf("%+v", result)
+	}
+}
+
+func TestReplayDoesNotStartWithMistakes(t *testing.T) {
+	t.Parallel()
+	server := startServer(t, nil)
+	other := startServer(t, nil)
+	file := capture(t, "www.example A")
+	const nowhere = "127.0.0.1:1"
+	for _, test := range []struct {
+		code int
+		want string
+		args []string
+	}{
+		{2, "-old", []string{file}},
+		{2, "-old", []string{"-old", "dns.example", "-new", other.address, file}},
+		{2, "same server", []string{"-old", other.address, "-new", other.address, file}},
+		{2, "-rate", []string{"-old", server.address, "-new", other.address, "-rate", "0", file}},
+		{2, "-timeout", []string{"-old", server.address, "-new", other.address, "-timeout", "0s", file}},
+		{2, "file", []string{"-old", server.address, "-new", other.address}},
+		{1, "the new server " + nowhere, []string{"-old", server.address, "-new", nowhere, file}},
+		{1, "Domain", []string{"-old", server.address, "-new", other.address, writeFile(t, "queries.csv", "www.example,A\n")}},
+		{1, "no question", []string{"-old", server.address, "-new", other.address, capture(t)}},
+		{1, "missing.csv", []string{"-old", server.address, "-new", other.address, "missing.csv"}},
+	} {
+		result := harness.Run(t, "", append([]string{"replay"}, test.args...)...)
+		if result.Code != test.code || result.Stdout != "" || !strings.Contains(result.Stderr, test.want) {
+			t.Errorf("%q: %+v, want exit code %d and %q", test.args, result, test.code, test.want)
+		}
+	}
+	if asked := server.queries(); len(asked) != 0 {
+		t.Errorf("asked %+v", asked)
+	}
+}
+
+func TestReplayRecognisesWhatCadastreBlocks(t *testing.T) {
+	t.Parallel()
+	everywhere := func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.Questions[0].Type != dnsmessage.TypeA {
+			return q.Negative(dnsmessage.RCodeSuccess, soaRecord("example.", 60, 60))
+		}
+		return q.Reply(addressRecord(q.Name(), 60, 1))
+	}
+	for blockedAnswer, want := range map[client.FilteringPolicySettingsBlockedAnswer]string{"zero-address": "0.0.0.0", "nxdomain": "NXDOMAIN"} {
+		node, upstream := startForwarding(t, everywhere)
+		policy := createPolicy(t, node, client.FilteringPolicySettings{Name: "strict", Block: &[]string{"ads.example"}, BlockedAnswer: &blockedAnswer})
+		setDefaultPolicy(t, node, policy.Id)
+		result := replay(t, upstream.address, node.DNSAddresses[0], capture(t, "ads.example A", "www.example A", "www.example AAAA"))
+		requireReport(t, result, 3, "blocked-by-new ads.example. A # old: 192.0.2.1; new: "+want)
+	}
+}
