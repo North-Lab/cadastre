@@ -124,6 +124,9 @@ func Open(options Options) (node *Node, err error) {
 	if err := n.useRoster(); err != nil {
 		return nil, err
 	}
+	if err := n.checkRoster(options.DataDir); err != nil {
+		return nil, err
+	}
 	n.state.nodesChanged = n.nodesChanged
 	if err := n.startRaft(options.DataDir); err != nil {
 		return nil, err
@@ -163,8 +166,10 @@ func (n *Node) startRaft(dataDir string) error {
 	if err != nil {
 		return err
 	}
+	// Once Raft runs, it can replace the roster at any time.
+	hasRoster := n.roster != nil
 	// A node that has just joined waits for the leader to send it everything.
-	if !exists && n.roster == nil {
+	if !exists && !hasRoster {
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
 		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
@@ -173,7 +178,10 @@ func (n *Node) startRaft(dataDir string) error {
 	if n.raft, err = raft.NewRaft(config, n.state, n.store, n.store, snapshots, transport); err != nil {
 		return err
 	}
-	return n.checkIdentity(dataDir)
+	if hasRoster {
+		return nil
+	}
+	return n.checkServers(dataDir)
 }
 
 // transport opens no port for a node that others cannot reach. Its ID stands in for
@@ -215,17 +223,23 @@ func (n *Node) startRequests() {
 	}
 }
 
-func (n *Node) checkIdentity(dataDir string) error {
-	servers := n.servers()
-	if n.roster != nil {
-		if self, ok := n.roster.Numbered(n.roster.Self); ok && self.ID != string(n.id) {
-			return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, self.ID, n.id)
-		}
-		if n.link == nil && len(n.roster.Nodes) > 1 {
-			return ErrNoAddress
-		}
+// checkRoster finds out from the saved roster whether this node can start here.
+func (n *Node) checkRoster(dataDir string) error {
+	if n.roster == nil {
 		return nil
 	}
+	if self, ok := n.roster.Numbered(n.roster.Self); ok && self.ID != string(n.id) {
+		return otherNode(dataDir, self.ID, n.id)
+	}
+	if n.link == nil && len(n.roster.Nodes) > 1 {
+		return ErrNoAddress
+	}
+	return nil
+}
+
+// checkServers does the same for a node without a roster, from what Raft has.
+func (n *Node) checkServers(dataDir string) error {
+	servers := n.servers()
 	if len(servers) == 0 {
 		return fmt.Errorf("the first start in %s did not finish; empty the directory and start again", dataDir)
 	}
@@ -234,7 +248,11 @@ func (n *Node) checkIdentity(dataDir string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, servers[0].ID, n.id)
+	return otherNode(dataDir, string(servers[0].ID), n.id)
+}
+
+func otherNode(dataDir, owner string, id raft.ServerID) error {
+	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, owner, id)
 }
 
 // WaitUntilReady returns once the node has applied every change that was

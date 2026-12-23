@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -217,7 +218,7 @@ func post[Out any](ctx context.Context, requester *http.Client, address, path st
 	case failed.Refusal != nil:
 		return out, failed.Refusal
 	default:
-		return out, fmt.Errorf("%w: %s", ErrUnavailable, failed.Reason)
+		return out, fmt.Errorf("%w: %s", ErrUnavailable, strings.TrimPrefix(failed.Reason, ErrUnavailable.Error()+": "))
 	}
 }
 

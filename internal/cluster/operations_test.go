@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,7 +220,13 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, nodeChange(nodes.JoinNode, "node-2", "b"), audit.JoinToken},
 		{origin, nodeChange(nodes.RemoveNode, "node-2", ""), audit.Node},
 	} {
-		action := step.entry.action()
+		action, check, err := step.entry.kind()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := check(); err != nil {
+			t.Errorf("a leader would refuse %s from another node: %v", action, err)
+		}
 		covered[action] = true
 		step.entry.Origin, step.entry.Time = step.from, at
 		before := state.audit.Snapshot().LastID
@@ -242,6 +249,32 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
+	}
+}
+
+func TestEveryKindOfChangeIsKnown(t *testing.T) {
+	t.Parallel()
+	kinds := 0
+	for i := range reflect.TypeFor[logEntry]().NumField() {
+		field := reflect.TypeFor[logEntry]().Field(i)
+		if field.Type.Kind() != reflect.Pointer {
+			continue
+		}
+		kinds++
+		var entry logEntry
+		reflect.ValueOf(&entry).Elem().Field(i).Set(reflect.New(field.Type.Elem()))
+		if _, _, err := entry.kind(); err != nil {
+			t.Errorf("kind does not know %s: %v", field.Name, err)
+		}
+		if _, err := newState().applyChange(entry); errors.Is(err, errUnknownChange) {
+			t.Errorf("applyChange does not know %s", field.Name)
+		}
+		if _, err := newState().touchedBy(entry); errors.Is(err, errUnknownChange) && entry.Update == nil {
+			t.Errorf("touchedBy does not know %s", field.Name)
+		}
+	}
+	if kinds == 0 {
+		t.Error("an entry has no kinds of change")
 	}
 }
 

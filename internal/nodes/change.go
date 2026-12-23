@@ -122,7 +122,7 @@ func (s *Store) Apply(c Change, now time.Time) (Change, error) {
 			return Change{}, err
 		}
 		if _, taken := s.roster.Named(c.Node.ID); taken {
-			return Change{}, problem.New(problem.Conflict, "", fmt.Sprintf("the cluster already has a node %q; choose another node.id, or remove that node first", c.Node.ID))
+			return Change{}, AlreadyExists(c.Node.ID)
 		}
 		s.tokens = slices.Delete(s.tokens, i, i+1)
 		node := s.add(c.Node.ID, now)
@@ -149,6 +149,10 @@ var ErrOnlyNode = problem.New(problem.Conflict, "", "it is the only node of the 
 
 func NotFound(id string) error {
 	return problem.New(problem.NotFound, "", fmt.Sprintf("there is no node with the ID %q", id))
+}
+
+func AlreadyExists(id string) error {
+	return problem.New(problem.Conflict, "", fmt.Sprintf("the cluster already has a node %q; choose another node.id, or remove that node first", id))
 }
 
 func (s *Store) add(id string, now time.Time) Node {

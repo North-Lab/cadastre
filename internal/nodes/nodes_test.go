@@ -48,7 +48,7 @@ func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
 	}
 	_, err = join("first", "node-3", start)
 	refused("a used token", err)
-	if err := store.UsableToken(values["second"], start.Add(time.Hour)); err == nil {
+	if _, err := store.UsableToken(values["second"], start.Add(time.Hour)); err == nil {
 		t.Error("a token is usable at its expiry")
 	}
 	must(nodes.Change{Operation: nodes.RemoveNode, Node: &nodes.Node{ID: "node-2"}})

@@ -45,7 +45,7 @@ func TestLeaderRefusesAnothersChangeThatItCannotRead(t *testing.T) {
 	}
 }
 
-func TestNodeThatIsNotOnTheListCannotTakePart(t *testing.T) {
+func TestNodeThatIsNotOnTheRosterCannotTakePart(t *testing.T) {
 	t.Parallel()
 	leader := openLeader(t)
 	if _, _, err := leader.CreateJoinToken(origin, time.Hour); err != nil {
@@ -58,6 +58,52 @@ func TestNodeThatIsNotOnTheListCannotTakePart(t *testing.T) {
 	}
 	if servers := leader.servers(); len(servers) != 1 {
 		t.Errorf("Raft has the servers %+v", servers)
+	}
+}
+
+// The real binary stops once its node is removed, so only this package can go on with
+// the certificate, which is still good.
+func TestRemovedNodeCannotSendRequests(t *testing.T) {
+	t.Parallel()
+	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := openReachable(t, t.TempDir(), "node-1", secrets)
+	_, value, err := leader.CreateJoinToken(origin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	if err := Join(t.Context(), JoinOptions{DataDir: dataDir, ID: "node-2", Secrets: secrets, Address: leader.link.Address(), Token: value}); err != nil {
+		t.Fatal(err)
+	}
+	node := openReachable(t, dataDir, "node-2", secrets)
+	change, err := json.Marshal(logEntry{Origin: origin, Time: time.Now(), Login: &login{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(path string, in any) error {
+		// Each request needs a new connection, and so a check of the certificate.
+		node.requester.CloseIdleConnections()
+		_, err := post[committed](t.Context(), node.requester, leader.link.Address(), path, in)
+		return err
+	}
+	if err := send(changePath, json.RawMessage(change)); err != nil {
+		t.Fatalf("a node of the cluster cannot send a change: %v", err)
+	}
+	if err := leader.RemoveNode(t.Context(), origin, "node-2"); err != nil {
+		t.Fatal(err)
+	}
+	before := leader.raft.LastIndex()
+	if err := send(changePath, json.RawMessage(change)); !errors.Is(err, ErrRemoved) {
+		t.Errorf("a change of the removed node gives %v, want %v", err, ErrRemoved)
+	}
+	if err := send(removePath, removal{origin, "node-1"}); !errors.Is(err, ErrRemoved) {
+		t.Errorf("a removal by the removed node gives %v, want %v", err, ErrRemoved)
+	}
+	if after := leader.raft.LastIndex(); after != before {
+		t.Errorf("the log went from %d to %d", before, after)
 	}
 }
 
@@ -105,7 +151,9 @@ func TestResultsAreKeptOnlyForThoseWhoWait(t *testing.T) {
 	}
 	stopSecond()
 	at(4)
-	if len(state.progress.results) != 0 {
-		t.Errorf("without anything waiting, the results are %+v", state.progress.results)
+	for _, index := range []uint64{3, 4} {
+		if _, ok := state.progress.result(index); ok {
+			t.Errorf("the result of change %d is kept although nothing waits", index)
+		}
 	}
 }

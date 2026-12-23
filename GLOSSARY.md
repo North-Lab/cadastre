@@ -15,7 +15,7 @@ The **Nodes** that share one **Replicated state**. A single Node is a Cluster of
 _Avoid_: group, pool
 
 **Replicated state**:
-Everything every **Node** must agree on: zones, record sets, settings, credentials and audit history.
+Everything every **Node** must agree on: zones, record sets, settings, credentials, the **Roster**, the **Cluster CA** and the **Audit history**.
 _Avoid_: database, config
 
 **Quorum**:
@@ -25,6 +25,10 @@ _Avoid_: majority
 **Bootstrap file**:
 The small local file holding only what a **Node** needs before it can serve its API, and the addresses it listens on.
 _Avoid_: config file, settings file
+
+**Roster**:
+Which **Nodes** belong to a **Cluster**, as its **Replicated state** has them. It decides whose connections a Node accepts, so each Node also keeps a copy that it can read before it knows the Replicated state.
+_Avoid_: list of nodes, member list, membership
 
 **Join token**:
 A short-lived, single-use secret that lets one new **Node** into a **Cluster**.

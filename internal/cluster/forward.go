@@ -37,16 +37,25 @@ func (n *Node) propose(encoded []byte) (result, error) {
 
 // proposeAsLeader fails with errNotLeader, and has done nothing, on any other node.
 func (n *Node) proposeAsLeader(encoded []byte) (result, error) {
+	future, err := n.logAsLeader(encoded)
+	if err != nil {
+		return result{}, err
+	}
+	return future.Response().(result), nil
+}
+
+// logAsLeader returns once the change is committed and applied here.
+func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
 	if n.raft.State() != raft.Leader {
-		return result{}, n.elsewhere()
+		return nil, n.elsewhere()
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
 	if err := future.Error(); isNotLeader(err) {
-		return result{}, n.elsewhere()
+		return nil, n.elsewhere()
 	} else if err != nil {
-		return result{}, unavailable(err)
+		return nil, unavailable(err)
 	}
-	return future.Response().(result), nil
+	return future, nil
 }
 
 // changeForAnother puts the change of another node in the log. That node gets the
@@ -67,10 +76,8 @@ func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
 	if err != nil {
 		return committed{}, errors.New("the leader's version of Cadastre cannot read the change: " + err.Error())
 	}
-	future := n.raft.Apply(change, applyTimeout)
-	if err := future.Error(); isNotLeader(err) {
-		return committed{}, n.elsewhere()
-	} else if err != nil {
+	future, err := n.logAsLeader(change)
+	if err != nil {
 		return committed{}, err
 	}
 	return committed{future.Index()}, nil

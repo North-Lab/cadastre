@@ -182,7 +182,7 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 		return 0, &leaderElsewhere{}
 	}
 	// First out of Raft, where the node could still be needed for the quorum, and only
-	// then off the list. The other way around, a leader that stops in between could
+	// then off the roster. The other way around, a leader that stops in between could
 	// need the vote of a node that nobody talks to any more. This way the removal can
 	// just be asked for again.
 	n.taking.Lock()
@@ -262,8 +262,8 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	return attended{n.raft.AppliedIndex(), voting}, err
 }
 
-// takeIn makes a node on the list part of Raft. Nothing can take it off the list in
-// the meantime: n.taking is held, and Raft refuses if its configuration has changed.
+// takeIn makes a node on the roster part of Raft. Nothing can take it off in the
+// meantime: n.taking is held, and Raft refuses if its configuration has changed.
 func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp bool) (voting bool, err error) {
 	configuration := n.raft.GetConfiguration()
 	if err := configuration.Error(); err != nil {
@@ -291,23 +291,28 @@ func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp b
 // catchUp returns once this node has every change that the leader had when it was
 // asked, and a vote.
 func (n *Node) catchUp(ctx context.Context) error {
-	for _, caughtUp := range []bool{false, true} {
-		found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp})
-		if err != nil {
-			return err
-		}
-		if err := n.waitForLog(ctx, found.Index); err != nil {
-			return err
-		}
-		if err := n.state.unreadable(); err != nil || found.Voting {
-			return err
-		}
+	voting, err := n.attendAndWait(ctx, false)
+	if err != nil || voting {
+		return err
 	}
-	return nil
+	_, err = n.attendAndWait(ctx, true)
+	return err
 }
 
-// watch finds out whether this node was
-// removed while it could not hear of it.
+// attendAndWait asks the leader to let this node take part, with a vote if it has
+// caught up. It returns once the node has every change from before the answer.
+func (n *Node) attendAndWait(ctx context.Context, caughtUp bool) (voting bool, err error) {
+	found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp})
+	if err != nil {
+		return false, err
+	}
+	if err := n.waitForLog(ctx, found.Index); err != nil {
+		return false, err
+	}
+	return found.Voting, n.state.unreadable()
+}
+
+// watch finds out whether this node was removed while it could not hear of it.
 func (n *Node) watch(ctx context.Context) {
 	ticker := time.NewTicker(watchInterval)
 	defer ticker.Stop()
@@ -340,7 +345,8 @@ func (n *Node) admit(r *http.Request, asked joinRequest) (joinAnswer, error) {
 	if err := n.checkLoaded(); err != nil {
 		return joinAnswer{}, err
 	}
-	if err := n.state.nodes.UsableToken(asked.Token, time.Now()); err != nil {
+	token, err := n.state.nodes.UsableToken(asked.Token, time.Now())
+	if err != nil {
 		return joinAnswer{}, err
 	}
 	if proof, err := n.secrets.Open(joinProof, asked.Proof); err != nil || string(proof) != asked.Token {
@@ -348,12 +354,10 @@ func (n *Node) admit(r *http.Request, asked joinRequest) (joinAnswer, error) {
 	}
 	servers := n.servers()
 	if slices.ContainsFunc(servers, func(s raft.Server) bool { return string(s.ID) == asked.NodeID }) {
-		return joinAnswer{}, problem.New(problem.Conflict, "", "the cluster already has a node "+asked.NodeID+"; choose another node.id, or remove that node first")
+		return joinAnswer{}, nodes.AlreadyExists(asked.NodeID)
 	}
-	hash := access.Hash(asked.Token)
-	token, _ := n.state.nodes.TokenWithHash(hash)
 	client, _ := netip.ParseAddrPort(r.RemoteAddr)
-	change := nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: asked.NodeID}, Token: &nodes.JoinToken{Hash: hash}}
+	change := nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: asked.NodeID}, Token: &nodes.JoinToken{Hash: token.Hash}}
 	applied, err := n.changeNodes(audit.Origin{
 		Writer: joinTokenWriter(token), Route: audit.Join, Client: client.Addr().Unmap().String(),
 	}, change)

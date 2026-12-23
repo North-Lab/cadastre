@@ -2,9 +2,12 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,18 +28,20 @@ func start(t *testing.T, at *clock, roster *Roster) *Link {
 	if roster != nil {
 		l.Update(*roster)
 	}
-	go func() {
-		for {
-			connection, err := l.Raft().Accept()
-			if err != nil {
-				return
+	for _, accepted := range []net.Listener{l.Raft(), l.Requests()} {
+		go func() {
+			for {
+				connection, err := accepted.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					io.Copy(connection, connection)
+					connection.Close()
+				}()
 			}
-			go func() {
-				io.Copy(connection, connection)
-				connection.Close()
-			}()
-		}
-	}()
+		}()
+	}
 	return l
 }
 
@@ -113,6 +118,45 @@ func TestOnlyNodesOfTheClusterConnect(t *testing.T) {
 	} {
 		if _, err := dial(t, start(t, &at, test.roster), a); (err == nil) != test.works {
 			t.Errorf("%s connects with the error %v, want success: %v", name, err, test.works)
+		}
+	}
+}
+
+// The client here checks nothing, so only the listening node can refuse it.
+func TestListeningNodeRefusesStrangers(t *testing.T) {
+	t.Parallel()
+	var at clock
+	authority := newAuthority(t)
+	a := start(t, &at, roster(authority, one, 2, two))
+	issue := func(by Authority) tls.Certificate {
+		t.Helper()
+		certificate, err := by.issue(two, at.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *certificate
+	}
+	for name, test := range map[string]struct {
+		certificate tls.Certificate
+		works       bool
+	}{
+		"a certificate of the cluster":     {issue(authority), true},
+		"a certificate of another cluster": {issue(newAuthority(t)), false},
+		"no certificate":                   {tls.Certificate{}, false},
+	} {
+		for _, protocol := range []string{Raft, Requests} {
+			// The handshake of the client can end before the node refuses it.
+			connection, err := tls.Dial("tcp", a.Address(), &tls.Config{
+				InsecureSkipVerify: true, NextProtos: []string{protocol},
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &test.certificate, nil },
+			})
+			if err == nil {
+				err = echo(connection)
+				connection.Close()
+			}
+			if (err == nil) != test.works || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("with %s, %s gives the error %v, want success: %v", name, protocol, err, test.works)
+			}
 		}
 	}
 }

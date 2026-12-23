@@ -325,30 +325,39 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 
 func (snapshot) Release() {}
 
-// check finds what this version cannot read in a change, without the state.
-func (e logEntry) check() error {
+// kind returns what the audit history calls the change, and what finds the parts of
+// it that this version cannot read, without the state.
+func (e logEntry) kind() (action string, check func() error, err error) {
 	switch {
 	case e.Zones != nil:
-		return e.Zones.Check()
+		return string(e.Zones.Operation), e.Zones.Check, nil
 	case e.Settings != nil:
-		return e.Settings.Check()
+		return string(e.Settings.Operation), e.Settings.Check, nil
 	case e.Networks != nil:
-		return e.Networks.Check()
+		return string(e.Networks.Operation), e.Networks.Check, nil
 	case e.Filtering != nil:
-		return e.Filtering.Check()
+		return string(e.Filtering.Operation), e.Filtering.Check, nil
 	case e.Tokens != nil:
-		return e.Tokens.Check()
+		return string(e.Tokens.Operation), e.Tokens.Check, nil
 	case e.UpdateKeys != nil:
-		return e.UpdateKeys.Check()
+		return string(e.UpdateKeys.Operation), e.UpdateKeys.Check, nil
 	case e.Update != nil:
-		return e.Update.check()
+		return updateAction, e.Update.check, nil
 	case e.Identity != nil:
-		return e.Identity.Check()
+		return string(e.Identity.Operation), e.Identity.Check, nil
 	case e.Nodes != nil:
-		return e.Nodes.Check()
+		return string(e.Nodes.Operation), e.Nodes.Check, nil
 	case e.Login != nil:
-		return nil
+		return loginAction, func() error { return nil }, nil
 	default:
-		return errUnknownChange
+		return "", nil, errUnknownChange
 	}
+}
+
+func (e logEntry) check() error {
+	_, check, err := e.kind()
+	if err != nil {
+		return err
+	}
+	return check()
 }

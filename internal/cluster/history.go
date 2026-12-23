@@ -45,9 +45,13 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	if entry.Time.IsZero() {
 		return s.applyChange(entry)
 	}
+	action, _, err := entry.kind()
+	if err != nil {
+		return nil, err
+	}
 	defer s.prune(entry.Time)
 	record := func(e audit.Entry) {
-		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, entry.action()
+		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, action
 		s.audit.Record(e)
 	}
 	if entry.Login != nil {
@@ -143,31 +147,6 @@ func unlessNotFound(err error) error {
 		return errors.New("the audit history cannot read an object: " + err.Error())
 	}
 	return nil
-}
-
-func (e logEntry) action() string {
-	switch {
-	case e.Zones != nil:
-		return string(e.Zones.Operation)
-	case e.Settings != nil:
-		return string(e.Settings.Operation)
-	case e.Networks != nil:
-		return string(e.Networks.Operation)
-	case e.Filtering != nil:
-		return string(e.Filtering.Operation)
-	case e.Tokens != nil:
-		return string(e.Tokens.Operation)
-	case e.UpdateKeys != nil:
-		return string(e.UpdateKeys.Operation)
-	case e.Nodes != nil:
-		return string(e.Nodes.Operation)
-	case e.Update != nil:
-		return updateAction
-	case e.Identity != nil:
-		return string(e.Identity.Operation)
-	default:
-		return loginAction
-	}
 }
 
 // touchedBy returns every object that the change can make different, in the

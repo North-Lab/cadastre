@@ -1,11 +1,17 @@
 package test
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -122,6 +128,85 @@ func TestRefusedChangeOnAFollowerSaysWhy(t *testing.T) {
 	requireStatus(t, "deleting another's zone on a follower", http.StatusConflict, "belongs to the emergency admin")(response, err)
 }
 
+func TestConcurrentChangesOnAFollowerEachGetTheirOwnResult(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 2)
+	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	node := follower(t, nodes)
+	admin, tool := node.AdminClient(), writer(t, node, "tool")
+	var changes sync.WaitGroup
+	for i := range 10 {
+		changes.Go(func() {
+			name := fmt.Sprintf("zone-%d.example", i)
+			created, err := admin.CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: name})
+			if err != nil || created.JSON201 == nil || created.JSON201.Name != name {
+				t.Errorf("creating %s gives %+v, %v", name, created, err)
+			}
+		})
+		changes.Go(func() {
+			refused, err := tool.DeleteZoneWithResponse(t.Context(), zone.Id, nil)
+			if err != nil || refused.StatusCode() != http.StatusConflict || !strings.Contains(string(refused.Body), "belongs to the emergency admin") {
+				t.Errorf("deleting another's zone gives %+v, %v", refused, err)
+			}
+		})
+	}
+	changes.Wait()
+	if got := listZones(t, node); len(got) != 11 {
+		t.Errorf("the follower has %d zones, want 11", len(got))
+	}
+}
+
+func TestJoinTokenIsShortLivedAndListedWhileItWorks(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	create := func(minutes *int32, want time.Duration) client.CreatedJoinToken {
+		t.Helper()
+		before := time.Now()
+		response, err := node.AdminClient().CreateJoinTokenWithResponse(t.Context(), client.JoinTokenSettings{ValidMinutes: minutes})
+		requireStatus(t, "creating a join token", http.StatusCreated, "")(response, err)
+		if response.JSON201 == nil {
+			t.FailNow()
+		}
+		// The node leaves out the fraction of a second.
+		if at := response.JSON201.ExpiresAt; at.Before(before.Add(want-time.Second)) || at.After(time.Now().Add(want)) {
+			t.Errorf("a token made at %s expires at %s, want %s later", before, at, want)
+		}
+		return *response.JSON201
+	}
+	requireListed := func(when string, want ...client.CreatedJoinToken) {
+		t.Helper()
+		response, err := node.AdminClient().ListJoinTokensWithResponse(t.Context())
+		requireStatus(t, "listing join tokens", http.StatusOK, "")(response, err)
+		listed := map[string]time.Time{}
+		for _, token := range response.JSON200.JoinTokens {
+			listed[token.Id] = token.ExpiresAt
+		}
+		wanted := map[string]time.Time{}
+		for _, token := range want {
+			wanted[token.Id] = token.ExpiresAt
+			if strings.Contains(string(response.Body), token.Value) {
+				t.Errorf("%s, the list has the value of a token", when)
+			}
+		}
+		if !reflect.DeepEqual(listed, wanted) {
+			t.Errorf("%s, the list has %v, want %v", when, listed, wanted)
+		}
+	}
+	used, deleted := create(nil, time.Hour), create(new(int32(5)), 5*time.Minute)
+	for _, minutes := range []int32{-1, 1441} {
+		response, err := node.AdminClient().CreateJoinTokenWithResponse(t.Context(), client.JoinTokenSettings{ValidMinutes: &minutes})
+		requireStatus(t, fmt.Sprintf("a token for %d minutes", minutes), http.StatusUnprocessableEntity, "valid_minutes")(response, err)
+	}
+	requireListed("before any is used", used, deleted)
+	if result := harness.RunJoin(t, harness.NewClusterConfig(t, "node-2"), node, used.Value); result.Code != 0 {
+		t.Fatalf("joining exited with %d: %s", result.Code, result.Stderr)
+	}
+	requireListed("after one was used", deleted)
+	response, err := node.AdminClient().DeleteJoinTokenWithResponse(t.Context(), deleted.Id)
+	requireStatus(t, "deleting a join token", http.StatusNoContent, "")(response, err)
+	requireListed("after the other was deleted")
+}
+
 func TestJoinTokenLetsOneNodeIn(t *testing.T) {
 	t.Parallel()
 	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
@@ -223,6 +308,27 @@ func TestRemovedNodeStopsAndNeedsANewToken(t *testing.T) {
 	}
 }
 
+func TestRunningFollowerStopsWhenAnotherNodeRemovesIt(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 3)
+	removed := follower(t, nodes)
+	id := status(t, removed).NodeId
+	rest := slices.DeleteFunc(slices.Clone(nodes), func(n *harness.Node) bool { return n == removed })
+	response, err := rest[0].AdminClient().RemoveNodeWithResponse(t.Context(), id)
+	requireStatus(t, "removing a running follower", http.StatusNoContent, "")(response, err)
+	if code := removed.RequireExit(); code != 1 {
+		t.Errorf("the removed follower exited with %d", code)
+	}
+	removed.RequireLogged("this node was removed from the cluster")
+	for _, node := range rest {
+		createZone(t, node, client.ZoneSettings{Name: status(t, node).NodeId + ".example"})
+	}
+	waitForSame(t, rest, func(n *harness.Node) any { return listNodes(t, n) })
+	if got := listNodes(t, rest[0]); len(got) != 2 {
+		t.Errorf("the nodes are %+v", got)
+	}
+}
+
 func TestLastWorkingNodesCannotBeRemoved(t *testing.T) {
 	t.Parallel()
 	nodes := harness.StartCluster(t, 1)
@@ -240,7 +346,14 @@ func TestLastWorkingNodesCannotBeRemoved(t *testing.T) {
 
 func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 	t.Parallel()
-	nodes := harness.StartCluster(t, 2)
+	config := harness.NewClusterConfig(t, "node-1")
+	host, _, err := net.SplitHostPort(config.Get("cluster.address").(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Set("dns.listen", []string{host + ":0"})
+	nodes := []*harness.Node{harness.Start(t, config)}
+	nodes = append(nodes, harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), nodes[0]))
 	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
 	createRecordSet(t, nodes[0], zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
 	nodes[1].Kill()
@@ -252,19 +365,48 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 	})
 	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
 	requireStatus(t, "health", http.StatusOK, "")(health, err)
-	if got := resolve(t, nodes[0], "www.home.example."); len(got) != 1 {
-		t.Errorf("without quorum the node answers %q", got)
+	want := resolve(t, nodes[0], "www.home.example.")
+	if len(want) != 1 || !strings.Contains(want[0], "192.0.2.1") {
+		t.Errorf("without quorum the node answers %q", want)
 	}
 	response, err := nodes[0].AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "new.example"})
 	requireStatus(t, "a change without quorum", http.StatusServiceUnavailable, "unavailable")(response, err)
 
 	// After a start it cannot tell which changes on its disk are committed.
+	// It logs where it answers DNS only once it does, so it has to keep that address.
+	dns := nodes[0].DNSAddresses
+	config.Set("dns.listen", dns)
 	nodes[0].Stop()
 	nodes[0].StartUnready()
 	zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
 	requireStatus(t, "zones of a node that has not loaded its state", http.StatusServiceUnavailable, "")(zones, err)
 	unchecked, err := nodes[0].Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
 	requireStatus(t, "a token on such a node", http.StatusServiceUnavailable, "the node cannot check API tokens now")(unchecked, err)
+	early, err := net.Dial("udp", dns[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+	if _, err := early.Write(question{name: "www.home.example.", recordType: dnsmessage.TypeA}.pack(t)); err != nil {
+		t.Fatal(err)
+	}
+	early.SetReadDeadline(time.Now().Add(time.Second))
+	if size, err := early.Read(make([]byte, 512)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a node that has not loaded its state answers DNS with %d bytes and the error %v", size, err)
+	}
+
+	nodes[1].StartUnready()
+	harness.Eventually(t, func() error {
+		zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
+		if err != nil || zones.StatusCode() != http.StatusOK {
+			return fmt.Errorf("with the other node back, zones give %+v, %v", zones, err)
+		}
+		return nil
+	})
+	nodes[0].DNSAddresses = dns
+	if got := resolve(t, nodes[0], "www.home.example."); !slices.Equal(got, want) {
+		t.Errorf("once it has loaded its state, the node answers %q, want %q", got, want)
+	}
 }
 
 func TestNodeCanGetAnAddressForOthersLater(t *testing.T) {

@@ -41,7 +41,7 @@ type Authority struct {
 
 func (a Authority) isZero() bool { return len(a.Certificate) == 0 && a.SealedKey == "" }
 
-// Roster is what a node needs to know who the other nodes are.
+// Roster says which nodes belong to the cluster, and what proves that a node is one.
 type Roster struct {
 	Authority Authority `json:"authority"`
 	Nodes     []Node    `json:"nodes"`
@@ -118,14 +118,6 @@ func CheckID(id string) error {
 	return nil
 }
 
-// Reader is a Store without the means to change it.
-type Reader interface {
-	Roster() Roster
-	JoinTokens(now time.Time) []JoinToken
-	// UsableToken finds the token with this value, unless it has expired.
-	UsableToken(value string, now time.Time) error
-}
-
 // Store is safe for concurrent use.
 type Store struct {
 	mu     sync.RWMutex
@@ -156,11 +148,15 @@ func unexpired(tokens []JoinToken, now time.Time) []JoinToken {
 
 var errNoToken = problem.New(problem.NotFound, "", "the join token is unknown, was used or has expired")
 
-func (s *Store) UsableToken(value string, now time.Time) error {
+// UsableToken finds the token with this value, unless it has expired.
+func (s *Store) UsableToken(value string, now time.Time) (JoinToken, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, err := s.usable(access.Hash(value), now)
-	return err
+	i, err := s.usable(access.Hash(value), now)
+	if err != nil {
+		return JoinToken{}, err
+	}
+	return s.tokens[i], nil
 }
 
 func (s *Store) usable(hash string, now time.Time) (int, error) {
