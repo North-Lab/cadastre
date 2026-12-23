@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -96,7 +97,7 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 		{"example", "DS", "1 13 2 00", "type", `"example." cannot have a DS`},
 	} {
 		_, err := store.Apply(set("z", "new", test.name, test.recordType, test.value))
-		var problem *zones.Problem
+		var problem *problem.Problem
 		if !errors.As(err, &problem) || problem.Field != test.field || !strings.Contains(problem.Reason, test.reason) {
 			t.Errorf("%s %s: %v, want a problem with the %s about %q", test.name, test.recordType, err, test.field, test.reason)
 		}
@@ -118,7 +119,7 @@ func TestTypesThatCanNeverBeAsWantedFailTheCheck(t *testing.T) {
 		{set("z", "new", "two.example", "DNAME", "a.example.", "b.example."), "values", "only one DNAME"},
 	} {
 		err := test.change.Check()
-		var problem *zones.Problem
+		var problem *problem.Problem
 		if !errors.As(err, &problem) || problem.Field != test.field || !strings.Contains(problem.Reason, test.reason) {
 			t.Errorf("%+v: %v, want a problem with the %s about %q", test.change.RecordSet, err, test.field, test.reason)
 		}
@@ -135,7 +136,7 @@ func TestAChangeThatFailsItsCheckIsUnreadableAndNotRefused(t *testing.T) {
 		zone("other", "a..example"),
 	} {
 		_, err := store.Apply(change)
-		var refusal *zones.Problem
+		var refusal *problem.Problem
 		if err == nil || errors.As(err, &refusal) {
 			t.Errorf("%+v: %v, want an error that is not a refusal", change, err)
 		}

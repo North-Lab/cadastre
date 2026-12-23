@@ -18,6 +18,7 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -67,7 +68,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -164,38 +165,92 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 
 // Zones returns the zones as this node knows them.
 func (n *Node) Zones() (zones.Reader, error) {
-	if err := n.state.unreadable(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	if !n.ready.Load() {
-		return nil, fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
 	}
 	return n.state.zones, nil
 }
 
+// Tokens returns the API tokens as this node knows them.
+func (n *Node) Tokens() (tokens.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.tokens, nil
+}
+
+func (n *Node) checkLoaded() error {
+	if err := n.state.unreadable(); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if !n.ready.Load() {
+		return fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+	}
+	return nil
+}
+
 // ChangeZones returns once the change is committed and this node has applied
-// it. A refusal is a *zones.Problem.
+// it. A refusal is a *problem.Problem.
 func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 	if err := change.Check(); err != nil {
 		return zones.Change{}, err
 	}
-	if err := n.state.unreadable(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return n.apply(logEntry{Zones: &change})
+	return apply[zones.Change](n, logEntry{Zones: &change})
 }
 
-func (n *Node) apply(entry logEntry) (zones.Change, error) {
+// ChangeTokens does for the API tokens what ChangeZones does for the zones. It
+// also refuses a new or changed expiry that has passed, which a node that
+// applies the change later cannot check.
+func (n *Node) ChangeTokens(change tokens.Change) (tokens.Change, error) {
+	if err := change.Check(); err != nil {
+		return tokens.Change{}, err
+	}
+	if err := n.checkNewExpiry(change); err != nil {
+		return tokens.Change{}, err
+	}
+	return apply[tokens.Change](n, logEntry{Tokens: &change})
+}
+
+func (n *Node) checkNewExpiry(change tokens.Change) error {
+	switch change.Operation {
+	case tokens.DeleteToken:
+		return nil
+	case tokens.ReplaceToken:
+		store, err := n.Tokens()
+		if err != nil {
+			return err
+		}
+		existing, err := store.Token(change.Token.ID)
+		if err != nil {
+			return err
+		}
+		if change.Token.ExpiresAt == existing.ExpiresAt {
+			return nil
+		}
+	}
+	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
+}
+
+// apply returns the change as this node applied it. C is the type of the field
+// that the entry sets.
+func apply[C any](n *Node, entry logEntry) (C, error) {
+	var none C
+	if err := n.state.unreadable(); err != nil {
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		return zones.Change{}, err
+		return none, err
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
 	if err := future.Error(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	result := future.Response().(result)
-	return result.change, result.err
+	applied := future.Response().(result)
+	if applied.err != nil {
+		return none, applied.err
+	}
+	return applied.change.(C), nil
 }
 
 func (n *Node) Status() Status {

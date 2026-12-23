@@ -78,6 +78,14 @@ _Avoid_: override, force
 A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
 _Avoid_: DDNS key, TSIG secret
 
+**API token**:
+A secret with a name, a **Role** and an expiry, with which one tool uses the API.
+_Avoid_: API key, access key, credential
+
+**Role**:
+What a person or an **API token** may do: an admin everything, a read-only one only look.
+_Avoid_: permission, scope
+
 **Emergency admin**:
 The one local administrator, defined in the **Bootstrap file**, who can log in when the identity provider cannot be reached.
 _Avoid_: root, break-glass, superuser

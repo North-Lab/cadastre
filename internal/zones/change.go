@@ -5,34 +5,13 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Kind says why a change or a read was refused.
-type Kind int
-
-const (
-	Invalid Kind = iota
-	Conflict
-	NotFound
-)
-
-// Problem is a refusal that the person who asked can act on.
-type Problem struct {
-	Kind Kind
-	// Field is the attribute at fault, such as values[0], or empty.
-	Field  string
-	Reason string
+func invalid(field string, err error) error {
+	return problem.New(problem.Invalid, field, err.Error())
 }
-
-func (p *Problem) Error() string {
-	if p.Field == "" {
-		return p.Reason
-	}
-	return p.Field + ": " + p.Reason
-}
-
-func invalid(field string, err error) error { return &Problem{Invalid, field, err.Error()} }
 
 type Operation string
 
@@ -103,13 +82,13 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // Apply makes a change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
-// *Problem, and any other error means that this version cannot read the change.
+// *problem.Problem, and any other error means that this version cannot read the change.
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new record type.
 func (s *Store) Apply(c Change) (Change, error) {
 	if err := c.Check(); err != nil {
-		// Only the text, because wrapping a *Problem would make this a refusal.
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Change{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
@@ -145,10 +124,10 @@ func (s *Store) createZone(wanted Zone) (Zone, error) {
 		if existing.Name == wanted.Name && existing.SOA == wanted.SOA {
 			return existing.Zone, nil
 		}
-		return Zone{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID)}
+		return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
 	}
 	if _, taken := s.byID[wanted.ID]; taken {
-		return Zone{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+		return Zone{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	wanted.Serial = 1
 	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &heldName{}}
@@ -167,7 +146,7 @@ func (s *Store) replaceZone(wanted Zone) (Zone, error) {
 		return Zone{}, err
 	}
 	if parsed.key != z.parsed.key {
-		return Zone{}, &Problem{Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name)}
+		return Zone{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
 	}
 	if z.Name == wanted.Name && z.SOA == wanted.SOA {
 		return z.Zone, nil
@@ -198,7 +177,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	}
 	labels, ok := parsed.key.LabelsBelow(z.parsed.key)
 	if !ok {
-		return RecordSet{}, &Problem{Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name)}
+		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name))
 	}
 	place := z.apex.find(labels)
 	if place != nil {
@@ -206,14 +185,14 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 			if existing.sameSettings(wanted) {
 				return existing.RecordSet, nil
 			}
-			return RecordSet{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID)}
+			return RecordSet{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID))
 		}
 	}
 	if err := z.checkPlace(parsed.name, labels, parsed.recordType); err != nil {
 		return RecordSet{}, err
 	}
 	if _, taken := z.sets[wanted.ID]; taken {
-		return RecordSet{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+		return RecordSet{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	set := &recordSet{wanted, parsed}
 	z.sets[set.ID] = set
@@ -226,7 +205,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) error {
 	atApex := len(labels) == 0
 	refuse := func(reason string, about ...any) error {
-		return &Problem{Conflict, "type", fmt.Sprintf(reason, about...)}
+		return problem.New(problem.Conflict, "type", fmt.Sprintf(reason, about...))
 	}
 	switch {
 	case wanted == wire.TypeCNAME && atApex:
@@ -237,7 +216,7 @@ func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) err
 	// Nothing can exist below a DNAME (RFC 6672, section 2.4).
 	for i := range labels {
 		if above := z.apex.find(labels[i+1:]); above != nil && above.sets[wire.TypeDNAME] != nil {
-			return &Problem{Conflict, "name", fmt.Sprintf("%q is below %q, whose DNAME redirects every name below it", name, above.sets[wire.TypeDNAME].Name)}
+			return problem.New(problem.Conflict, "name", fmt.Sprintf("%q is below %q, whose DNAME redirects every name below it", name, above.sets[wire.TypeDNAME].Name))
 		}
 	}
 	place := z.apex.find(labels)
@@ -274,10 +253,10 @@ func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
 		return RecordSet{}, err
 	}
 	if parsed.key != set.parsed.key {
-		return RecordSet{}, &Problem{Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name)}
+		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name))
 	}
 	if parsed.recordType != set.parsed.recordType {
-		return RecordSet{}, &Problem{Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type)}
+		return RecordSet{}, problem.New(problem.Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type))
 	}
 	if set.sameSettings(wanted) {
 		return set.RecordSet, nil

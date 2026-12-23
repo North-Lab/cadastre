@@ -3,12 +3,16 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 type Options struct {
@@ -22,7 +26,7 @@ type Options struct {
 func New(options Options) http.Handler {
 	mux := http.NewServeMux()
 	_, public := register(mux, options)
-	return newAuthenticator(options.EmergencyAdminHash, public).require(mux)
+	return newAuthenticator(options, public).require(mux)
 }
 
 // Document returns the OpenAPI document that describes the API, as YAML.
@@ -39,6 +43,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	config.CreateHooks = nil
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		emergencyAdminScheme: {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `" + emergencyAdminUser + "`."},
+		apiTokenScheme:       {Type: "http", Scheme: "bearer", Description: "An API token. A read-only one gets 403 for any change."},
 	}
 	api := humago.New(mux, config)
 	public := publicOperations{}
@@ -72,6 +77,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	})
 
 	registerZones(api, options.Node)
+	registerTokens(api, options.Node)
 
 	return api, public
 }
@@ -111,7 +117,36 @@ func registerPublic[I, O any](api huma.API, public publicOperations, operation h
 }
 
 func registerProtected[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}}
-	operation.Errors = append(operation.Errors, http.StatusUnauthorized)
+	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}, {apiTokenScheme: {}}}
+	operation.Errors = append(operation.Errors, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable)
+	if !changesNothing(operation.Method) {
+		operation.Errors = append(operation.Errors, http.StatusForbidden)
+	}
 	huma.Register(api, operation, handler)
+}
+
+func newID() string { return strings.ToLower(rand.Text()) }
+
+func toHTTP(err error) error {
+	var refusal *problem.Problem
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, cluster.ErrUnavailable):
+		return huma.Error503ServiceUnavailable(err.Error())
+	case !errors.As(err, &refusal):
+		return err
+	}
+	var details []error
+	if refusal.Field != "" {
+		details = append(details, &huma.ErrorDetail{Location: "body." + refusal.Field, Message: refusal.Reason})
+	}
+	switch refusal.Kind {
+	case problem.NotFound:
+		return huma.Error404NotFound(refusal.Reason, details...)
+	case problem.Conflict:
+		return huma.Error409Conflict(refusal.Reason, details...)
+	default:
+		return huma.Error422UnprocessableEntity(refusal.Reason, details...)
+	}
 }
