@@ -191,7 +191,13 @@ func (n *Node) loadAll(ctx context.Context) error {
 		}
 		if wrong := wrongFormat(err); wrong != nil {
 			n.state.stop(wrong)
+			n.refused <- wrong
 			return wrong
+		}
+		if isOldCount(err) {
+			if err = n.countOn(); err == nil {
+				continue
+			}
 		}
 		if errors.Is(err, ErrRemoved) || n.isRemoved() {
 			return ErrRemoved

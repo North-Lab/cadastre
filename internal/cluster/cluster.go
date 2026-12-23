@@ -94,11 +94,12 @@ type Node struct {
 	roster      *savedRoster
 	removed     chan struct{}
 	removedOnce sync.Once
+	refused     chan error
 	// taking is held while the leader takes a node in or out.
 	taking sync.Mutex
 
 	// version is what this node says about itself.
-	version nodes.Reads
+	version atomic.Pointer[nodes.Reads]
 	// caughtUp is set once the node has every change from before its start, and the cluster
 	// has heard its version. ready can come earlier, without a quorum.
 	caughtUp atomic.Bool
@@ -141,8 +142,10 @@ type Options struct {
 	Version string
 
 	// newest, settle and poll replace those of the package formats unless they are 0.
-	newest        int
-	settle, poll  time.Duration
+	newest       int
+	settle, poll time.Duration
+	// free replaces how the free space of the disk is found out, unless it is nil.
+	free          func(dir string) (uint64, error)
 	wrapTransport func(raftTransport) raftTransport
 }
 
@@ -152,7 +155,7 @@ type Options struct {
 func Open(options Options) (node *Node, err error) {
 	n := &Node{
 		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
-		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), now: options.Now,
+		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), refused: make(chan error, 1), now: options.Now,
 		wrapTransport: options.wrapTransport,
 		starting:      formatStart{copies: make(chan stateBefore, 1)},
 		settle:        cmp.Or(options.settle, formats.Settle), poll: cmp.Or(options.poll, formats.Poll),
@@ -172,6 +175,9 @@ func Open(options Options) (node *Node, err error) {
 	}
 	if n.store, err = openStore(options.DataDir, options.Log); err != nil {
 		return nil, err
+	}
+	if options.free != nil {
+		n.store.free = options.free
 	}
 	if err := n.useFormats(options.Version); err != nil {
 		return nil, err
@@ -340,6 +346,10 @@ func (n *Node) announceAddress() error {
 
 // Removed is closed once the node knows that it was removed from the cluster.
 func (n *Node) Removed() <-chan struct{} { return n.removed }
+
+// Refused has an ErrWrongFormat once the cluster has refused this version, which it can do
+// after the node became ready without a leader.
+func (n *Node) Refused() <-chan error { return n.refused }
 
 func (n *Node) isRemoved() bool {
 	select {

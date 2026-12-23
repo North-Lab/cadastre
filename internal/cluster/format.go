@@ -33,6 +33,11 @@ func wrongFormat(err error) error {
 	return nil
 }
 
+func isOldCount(err error) bool {
+	var refusal *problem.Problem
+	return errors.As(err, &refusal) && refusal.Type == problem.OldCount
+}
+
 // The format of an entry is beside its data, so that the store can see it without reading
 // that. The first one is left out.
 
@@ -158,6 +163,10 @@ func (s *store) ownVersion(newest int, version string) (nodes.Reads, error) {
 	if own == last {
 		return own, nil
 	}
+	return s.countOn(own)
+}
+
+func (s *store) countOn(own nodes.Reads) (nodes.Reads, error) {
 	own.Count++
 	return own, s.writeJSON(versionKey, own)
 }

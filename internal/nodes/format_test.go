@@ -109,13 +109,16 @@ func TestOnlyTheLatestWordOfANodeCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := *joined.Node
-	for name, late := range map[string]nodes.Node{
-		"an older word":              {ID: "node-2", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 2}},
-		"the same number":            {ID: "node-2", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 3}},
-		"a node that joined earlier": {ID: "node-2", Number: node.Number - 1, Reads: nodes.Reads{Format: 2, Count: 4}},
-		"another node":               {ID: "node-1", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 4}},
+	for name, late := range map[string]struct {
+		nodes.Node
+		refusal problem.Type
+	}{
+		"an older word":              {nodes.Node{ID: "node-2", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 2}}, problem.OldCount},
+		"the same number":            {nodes.Node{ID: "node-2", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 3}}, problem.OldCount},
+		"a node that joined earlier": {nodes.Node{ID: "node-2", Number: node.Number - 1, Reads: nodes.Reads{Format: 2, Count: 4}}, ""},
+		"another node":               {nodes.Node{ID: "node-1", Number: node.Number, Reads: nodes.Reads{Format: 2, Count: 4}}, ""},
 	} {
-		requireRefusal(t, name, c.say(late), "")
+		requireRefusal(t, name, c.say(late.Node), late.refusal)
 		if got := c.named("node-2").Reads; got != (nodes.Reads{Format: 1, Count: 3}) {
 			t.Errorf("after %s, node-2 reads %+v", name, got)
 		}

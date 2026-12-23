@@ -238,7 +238,7 @@ With two nodes, neither takes changes while the other one is stopped. DNS goes o
 | `waits` | What to do |
 |---|---|
 | `these nodes cannot read format 2 yet` | Upgrade the nodes that it names. One that is gone for good has to be [removed](#run-three-nodes). |
-| `waits until these nodes work` | Start them, or make room on their disks. |
+| `waits until these nodes work` | Start them, or make room on their disks. The leader can be among them. |
 | `starts at` a time | Nothing. This is your last chance to go back without a restore. |
 | `has no snapshots.directory` | Give the leader a `snapshots.directory` and restart it, or restart it so that a node with one leads. |
 | `the snapshot before it failed` | Repair what the reason says. The leader tries again every minute. |
@@ -250,7 +250,7 @@ With two nodes, neither takes changes while the other one is stopped. DNS goes o
 
 ### Versions that can take part
 
-A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
+A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A node that starts while it cannot reach the others answers from its last known state at first, and stops once they refuse it. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
 
 - **Too old:** use a newer version.
 - **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`.

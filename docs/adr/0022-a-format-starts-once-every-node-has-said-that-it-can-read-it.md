@@ -25,7 +25,7 @@ Joe upgrades a cluster node by node, and a node stops at an entry that it cannot
 
 **Each node says the newest format that it can read, whenever it starts.** This is part of the request with which it asks the leader to let it take part (`attend`), or to join. The leader puts it in the log if it is new, so that the roster has it for every node, also for one that is off or has joined and not started yet. A node is ready only once what it says now is committed.
 
-**It says a number with it, which it counts up on its own disk each time that it starts with another version than before,** also if that one reads the same formats, because the roster shows people the version too. The entry has no effect if the roster has the same number or a higher one. It also names the number that the roster gave the node when it joined, and has no effect on another one, so that a removed node says nothing for the one that joined again with its ID. Without that, a request from before a node went back could arrive late, and the cluster would count on a version that is gone.
+**It says a number with it, which it counts up on its own disk each time that it starts with another version than before,** also if that one reads the same formats, because the roster shows people the version too. The entry has no effect if the roster has the same number or a higher one. It also names the number that the roster gave the node when it joined, and has no effect on another one, so that a removed node says nothing for the one that joined again with its ID. Without that, a request from before a node went back could arrive late, and the cluster would count on a version that is gone. A disk that was put back to an earlier time, such as that of a virtual machine, has a number that the roster is past already. The leader says so, and the node counts on until its number is new.
 
 ## How a format starts
 
@@ -43,7 +43,7 @@ The entries for joining, for what a node can read and for starting a format keep
 
 The log is what counts, and not what the node has applied. A leader that was just elected can have entries in the new format without knowing yet that the format has started.
 
-**The same goes for a version that starts on a disk.** The store has what is needed to read it, written before the first entry that needs it. If the node stops between the two, its disk asks for a format that it has no entry in yet. That is safe, because such an entry exists only once the format has started. An older version refuses to start on that, and names the snapshot. If the format started while the node was off, its disk does not say so. Then the leader tells it when it asks to take part, which every version can ask.
+**The same goes for a version that starts on a disk.** The store has what is needed to read it, written before the first entry that needs it. If the node stops between the two, its disk asks for a format that it has no entry in yet. That is safe, because such an entry exists only once the format has started. An older version refuses to start on that, and names the snapshot. If the format started while the node was off, its disk does not say so. Then the leader tells it when it asks to take part, which every version can ask. A node that already answers from its last known state by then stops too, as it would have at its start with the leader there.
 
 ## Going back
 

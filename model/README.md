@@ -129,7 +129,7 @@ They leave out two. `Replicate` still sends to a node the entry that drops it, s
 
 `ReadyOnceSaid` and `NumberCounts` switch off what ADR 0022 says about when a node is ready and which of its messages count. `Formats-broken-ready` and `Formats-broken-number` show that each is needed. `HeardFirst` switches on an option that the ADR rejects, to refuse Raft to a node until the cluster knows its version. `Formats-broken-back` and `Formats-broken-start` show that a cluster of two then gets stuck.
 
-**Left out:** the snapshot before the start, the wait of 10 minutes, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old. **No configuration checks that a format still starts after a join or a removal.** `Starts` is checked only where no node joins or leaves. With joins and removals, only the rules that nothing may break are checked.
+**Left out:** the snapshot before the start, the wait of 10 minutes, a disk that is put back to an earlier time, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old. **No configuration checks that a format still starts after a join or a removal.** `Starts` is checked only where no node joins or leaves. With joins and removals, only the rules that nothing may break are checked.
 
 ## What is assumed of hashicorp/raft
 

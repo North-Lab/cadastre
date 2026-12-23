@@ -233,6 +233,19 @@ func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 	}
 }
 
+func TestVersionThatStartsWithoutTheOthersStopsOnceTheyRefuseIt(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 2)
+	createEverywhere(t, nodes)
+	nodes[0].Stop()
+	nodes[1].Stop()
+	nodes[1].Config.UseVersionAfterNext(t)
+	nodes[1].StartAgain()
+	requireAddress(t, "without the others", nodes[1], "www.home.example", "192.0.2.1")
+	nodes[0].StartAgain()
+	nodes[1].RequireExit()
+}
+
 func TestVersionThatIsTooNewIsRefused(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
@@ -297,6 +310,10 @@ func makeWritable(t *testing.T, dir string) {
 func writeFormatData(t *testing.T, to string) {
 	t.Helper()
 	node := harness.Start(t, withSnapshots(harness.NewClusterConfig(t, "node-1")))
+	// The history has to be there for as long as this data is.
+	if response, err := node.AdminClient().CreateAuditRetentionWithResponse(t.Context(), client.AuditRetentionSettings{MaxAgeDays: 3650, MaxSizeMib: 32}); err != nil || response.StatusCode() != http.StatusCreated {
+		t.Fatalf("setting the audit retention: %v, %s", err, response.Body)
+	}
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
 	createZone(t, node, client.ZoneSettings{Name: "2.0.192.in-addr.arpa"})
 	set := recordSet("www.home.example", "A", 60, "192.0.2.1")

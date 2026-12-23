@@ -20,6 +20,8 @@ const (
 	UpstreamInRule  Type = "urn:cadastre:problem:upstream-in-rule"
 	// WrongFormat is only between nodes. The one that gets it cannot take part.
 	WrongFormat Type = "urn:cadastre:problem:wrong-format"
+	// OldCount is only between nodes too. The one that gets it has to count on.
+	OldCount Type = "urn:cadastre:problem:old-count"
 )
 
 // Problem is a refusal that the person who asked can act on.

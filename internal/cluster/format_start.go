@@ -62,14 +62,16 @@ type formatStart struct {
 
 // useFormats finds out whether this version can start on what is on the disk, before
 // anything reads that.
-func (n *Node) useFormats(version string) (err error) {
+func (n *Node) useFormats(version string) error {
 	newest := n.state.newest
 	if n.store.needed.Number > newest {
 		return wrongFormat(n.store.needed.Check(newest))
 	}
-	if n.version, err = n.store.ownVersion(newest, version); err != nil {
+	own, err := n.store.ownVersion(newest, version)
+	if err != nil {
 		return err
 	}
+	n.version.Store(&own)
 	n.store.formatNeeded = func(number int) {
 		if n.link != nil {
 			n.link.UseFormats(number, newest)
@@ -112,6 +114,10 @@ func (n *Node) hearVersion(from link.Identity, said nodes.Reads) error {
 	if err := change.Check(); err != nil {
 		return err
 	}
+	// Whoever is refused asks again and again, which must not fill the log.
+	if err := known.CheckNewer(said); err != nil {
+		return err
+	}
 	made, err := n.newProposal(logEntry{Origin: n.ownOrigin(from.ID), Time: n.now().UTC(), Nodes: &change})
 	if err != nil {
 		return err
@@ -139,7 +145,17 @@ func (n *Node) sayVersion() error {
 	if roster == nil {
 		return nil
 	}
-	return n.hearVersion(link.Identity{ID: string(n.id), Number: roster.Self}, n.version)
+	return n.hearVersion(link.Identity{ID: string(n.id), Number: roster.Self}, *n.version.Load())
+}
+
+// countOn is for a data directory that was put back to an earlier time, which has a count
+// that the cluster has heard already.
+func (n *Node) countOn() error {
+	own, err := n.store.countOn(*n.version.Load())
+	if err == nil {
+		n.version.Store(&own)
+	}
+	return err
 }
 
 func (n *Node) formatStatus() FormatStatus {
@@ -277,8 +293,11 @@ func (n *Node) waitWith(reason string, err error) {
 }
 
 // notWorking returns the nodes on the roster that cannot be reached, have no room, or have
-// not caught up with the cluster since they started.
+// not caught up with the cluster since they started. This node has caught up.
 func (n *Node) notWorking(ctx context.Context) (ids []string) {
+	if n.store.checkRoom() != nil {
+		ids = append(ids, string(n.id))
+	}
 	servers := n.servers()
 	var mu sync.Mutex
 	var pings sync.WaitGroup

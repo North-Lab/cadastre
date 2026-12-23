@@ -69,13 +69,21 @@ func (r Roster) CannotRead(format int) (ids []string) {
 	return ids
 }
 
+// CheckNewer refuses what the node said before the last thing that the cluster knows.
+func (n Node) CheckNewer(said Reads) error {
+	if said.Count > n.Reads.Count {
+		return nil
+	}
+	return &problem.Problem{Kind: problem.Conflict, Type: problem.OldCount, Reason: fmt.Sprintf("the node %q has said something newer about its version", n.ID)}
+}
+
 func (s *Store) hear(from Node) error {
 	i := slices.IndexFunc(s.roster.Nodes, func(n Node) bool { return n.ID == from.ID && n.Number == from.Number })
 	if i < 0 {
 		return NotFound(from.ID)
 	}
-	if from.Reads.Count <= s.roster.Nodes[i].Reads.Count {
-		return problem.New(problem.Conflict, "", fmt.Sprintf("the node %q has said something newer about its version", from.ID))
+	if err := s.roster.Nodes[i].CheckNewer(from.Reads); err != nil {
+		return err
 	}
 	if err := s.format.Check(from.Reads.Format); err != nil {
 		return err

@@ -218,6 +218,10 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 		stopWorking()
 		stopServing(server, log)
 		return errRemoved
+	case err := <-node.Refused():
+		stopWorking()
+		stopServing(server, log)
+		return startError(err)
 	case <-ctx.Done():
 	}
 	log.Info("stopping")

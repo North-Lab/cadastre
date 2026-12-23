@@ -74,7 +74,7 @@ func (n *Node) Nodes() ([]NodeInfo, error) {
 		all[i].Reads = node.Reads
 	}
 	if roster.IsZero() && len(all) == 1 {
-		all[0].Reads = n.version
+		all[0].Reads = *n.version.Load()
 	}
 	slices.SortFunc(all, func(a, b NodeInfo) int { return strings.Compare(a.ID, b.ID) })
 	return all, nil
@@ -116,7 +116,7 @@ func (n *Node) createAuthority(origin audit.Origin) error {
 	_, err = n.changeNodes(origin, nodes.Change{
 		Operation: nodes.CreateAuthority,
 		Authority: &nodes.Authority{Certificate: certificate, SealedKey: n.secrets.Seal(authorityKeySecret, key)},
-		Node:      &nodes.Node{ID: string(n.id), Reads: n.version},
+		Node:      &nodes.Node{ID: string(n.id), Reads: *n.version.Load()},
 	})
 	return err
 }
@@ -472,7 +472,7 @@ func (n *Node) catchUp(ctx context.Context) error {
 // attendAndWait asks the leader to let this node take part, with a vote if it has
 // caught up. It returns once the node has every change from before the answer.
 func (n *Node) attendAndWait(ctx context.Context, caughtUp bool) (voting bool, err error) {
-	found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp, n.version})
+	found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp, *n.version.Load()})
 	if err != nil {
 		return false, err
 	}

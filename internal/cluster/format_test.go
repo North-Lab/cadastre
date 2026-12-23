@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,8 @@ type upgradable struct {
 	keeper  *snapshots.Keeper
 	logged  *safeBuffer
 	stopped bool
+	// full is whether its disk looks full.
+	full atomic.Bool
 }
 
 func newUpgradable(t *testing.T, id string) *upgradable {
@@ -49,6 +53,12 @@ func (u *upgradable) tryStart(newest int, snapshotDir string) error {
 	node, err := Open(Options{
 		DataDir: u.dataDir, ID: u.id, Secrets: newSecrets(u.t, 1), Events: events.NewStream(), Log: log, Listener: listener,
 		newest: newest, settle: 300 * time.Millisecond, poll: 50 * time.Millisecond,
+		free: func(string) (uint64, error) {
+			if u.full.Load() {
+				return 0, nil
+			}
+			return minFree, nil
+		},
 	})
 	if err != nil {
 		return err
@@ -364,5 +374,73 @@ func TestRequestThatSaysNothingAboutTheVersionStopsNobody(t *testing.T) {
 		if err := leader.store.GetLog(index, &entry); err == nil && entry.Type == raft.LogCommand {
 			t.Errorf("the log has %s", entry.Data)
 		}
+	}
+}
+
+func TestFormatWaitsWhileTheLeaderHasNoRoom(t *testing.T) {
+	t.Parallel()
+	node := newUpgradable(t, "node-1")
+	node.start(1, "")
+	node.stop()
+	directory := t.TempDir()
+	node.start(2, directory)
+	node.full.Store(true)
+	eventually(t, "the format waits for the node", func() bool {
+		return strings.Contains(node.Status().Format.Waits, "until these nodes work: node-1")
+	})
+	if files, err := os.ReadDir(directory); len(files) != 0 || err != nil {
+		t.Errorf("the node took the snapshots %v, %v", files, err)
+	}
+	node.full.Store(false)
+	eventually(t, "the format starts", node.uses(2))
+}
+
+// A virtual machine that is put back to an earlier time forgets what it said since.
+func TestDiskThatWasPutBackCountsOn(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	for _, node := range []*upgradable{second, first} {
+		node.stop()
+		node.start(2, "")
+		if err := node.store.writeJSON(versionKey, nodes.Reads{Format: 1, Count: 1}); err != nil {
+			t.Fatal(err)
+		}
+		node.stop()
+		node.start(1, "")
+		eventually(t, node.id+" is known to be back", func() bool {
+			roster := first.state.nodes.Roster()
+			said, _ := roster.Named(node.id)
+			return said.Reads == nodes.Reads{Format: 1, Count: 3}
+		})
+	}
+	before := first.raft.LastIndex()
+	if err := first.hearVersion(identityOf(t, first.Node, "node-2"), nodes.Reads{Format: 2, Count: 2}); !isOldCount(err) {
+		t.Errorf("what the node said before gives %v", err)
+	}
+	if after := first.raft.LastIndex(); after != before {
+		t.Errorf("a refusal made the log %d entries longer", after-before)
+	}
+}
+
+func TestVersionThatStartedWithoutALeaderIsRefusedLater(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	first.stop()
+	second.stop()
+	second.start(3, "")
+	// The refused node can win the election, and then the other one waits until it is gone.
+	ready := make(chan error, 1)
+	go func() { ready <- first.tryStart(1, "") }()
+	select {
+	case err := <-second.Refused():
+		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "takes part only") {
+			t.Errorf("the node is refused with %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the node goes on although its version cannot take part")
+	}
+	second.stop()
+	if err := <-ready; err != nil {
+		t.Errorf("the other node starts with %v", err)
 	}
 }
