@@ -253,7 +253,7 @@ With two nodes, neither takes changes while the other one is stopped. DNS goes o
 A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A node that starts while it cannot reach the others answers from its last known state at first, and stops once they refuse it. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
 
 - **Too old:** use a newer version. `cadastre serve` ends with exit code 5. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones.
-- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. `cadastre serve` ends with exit code 1, and may be started again: the version can take part once the format in between is `in_use`.
+- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. `cadastre serve` ends with exit code 1, and may be started again. That alone does not help, because the format in between waits for this node too, so install the version in between here as well.
 
 So give every node a `snapshots.directory`. Without one on the leader, no format starts, and a later upgrade is refused.
 

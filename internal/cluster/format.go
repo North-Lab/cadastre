@@ -24,8 +24,8 @@ var (
 	// ErrWrongFormat means that this version is too old or too new for the cluster or for the
 	// data directory.
 	ErrWrongFormat = errors.New("this version of Cadastre cannot take part")
-	// ErrTooOld is the ErrWrongFormat of a version that is too old. It stays so, while one
-	// that is too new can take part later (ADR 0022).
+	// ErrTooOld is the ErrWrongFormat of a version that is too old. No format goes back, so it
+	// can never take part again (ADR 0022).
 	ErrTooOld = fmt.Errorf("%w", ErrWrongFormat)
 )
 

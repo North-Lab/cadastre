@@ -256,7 +256,7 @@ func TestVersionThatStartsWithoutTheOthersStopsOnceTheyRefuseIt(t *testing.T) {
 	nodes[1].StartAgain()
 	requireAddress(t, "without the others", nodes[1], "www.home.example", "192.0.2.1")
 	nodes[0].StartAgain()
-	// One that is too new can be started again, because it can take part later.
+	// Only one that is too old has an exit code of its own.
 	if code := nodes[1].RequireExit(); code != 1 {
 		t.Errorf("the node exited with %d", code)
 	}
