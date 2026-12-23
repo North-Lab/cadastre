@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -92,7 +91,7 @@ type Node struct {
 
 	t      testing.TB
 	cmd    *exec.Cmd
-	log    logBuffer
+	log    LogBuffer
 	exited chan struct{}
 }
 
@@ -213,21 +212,13 @@ func (n *Node) HTTPClient() *http.Client {
 	}
 }
 
-type logBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
+// Log is what the node has logged so far.
+func (n *Node) Log() string { return n.log.String() }
 
-func (l *logBuffer) Write(p []byte) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.b.Write(p)
-}
-
-func (l *logBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
+// RequireLogged waits for the text, because the log arrives through a pipe.
+func (n *Node) RequireLogged(text string) {
+	n.t.Helper()
+	n.log.Require(n.t, text)
 }
 
 // Client is the generated API client without credentials.

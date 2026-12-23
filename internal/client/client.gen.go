@@ -150,6 +150,48 @@ func (e SessionRole) Valid() bool {
 	}
 }
 
+// Defines values for UpstreamProtocol.
+const (
+	UpstreamProtocolDoh   UpstreamProtocol = "doh"
+	UpstreamProtocolDot   UpstreamProtocol = "dot"
+	UpstreamProtocolPlain UpstreamProtocol = "plain"
+)
+
+// Valid indicates whether the value is a known member of the UpstreamProtocol enum.
+func (e UpstreamProtocol) Valid() bool {
+	switch e {
+	case UpstreamProtocolDoh:
+		return true
+	case UpstreamProtocolDot:
+		return true
+	case UpstreamProtocolPlain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UpstreamSettingsProtocol.
+const (
+	UpstreamSettingsProtocolDoh   UpstreamSettingsProtocol = "doh"
+	UpstreamSettingsProtocolDot   UpstreamSettingsProtocol = "dot"
+	UpstreamSettingsProtocolPlain UpstreamSettingsProtocol = "plain"
+)
+
+// Valid indicates whether the value is a known member of the UpstreamSettingsProtocol enum.
+func (e UpstreamSettingsProtocol) Valid() bool {
+	switch e {
+	case UpstreamSettingsProtocolDoh:
+		return true
+	case UpstreamSettingsProtocolDot:
+		return true
+	case UpstreamSettingsProtocolPlain:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIToken defines model for APIToken.
 type APIToken struct {
 	// ExpiresAt The time from which the token no longer works, in RFC 3339 form.
@@ -503,13 +545,16 @@ type Status struct {
 
 // Upstream defines model for Upstream.
 type Upstream struct {
-	// Address The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+	// Address The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh.
 	//
 	// Examples: 9.9.9.9
 	Address string `json:"address"`
 
 	// Id Never changes.
 	Id string `json:"id"`
+
+	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+	MixWithEncrypted *bool `json:"mix_with_encrypted,omitempty"`
 
 	// Name What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
 	//
@@ -518,7 +563,23 @@ type Upstream struct {
 
 	// Owner Who created the upstream or took it over. Nobody else can change or delete it.
 	Owner *Owner `json:"owner,omitempty"`
+
+	// Path The path of the server's URL, for doh only. Left out, it is /dns-query.
+	//
+	// Examples: /dns-query
+	Path *string `json:"path,omitempty"`
+
+	// Protocol How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead.
+	Protocol *UpstreamProtocol `json:"protocol,omitempty"`
+
+	// TlsName The host name that the server's certificate must have. dot and doh need it, and plain does not take it.
+	//
+	// Examples: dns.quad9.net
+	TlsName *string `json:"tls_name,omitempty"`
 }
+
+// UpstreamProtocol How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead.
+type UpstreamProtocol string
 
 // UpstreamList defines model for UpstreamList.
 type UpstreamList struct {
@@ -527,16 +588,35 @@ type UpstreamList struct {
 
 // UpstreamSettings defines model for UpstreamSettings.
 type UpstreamSettings struct {
-	// Address The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+	// Address The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh.
 	//
 	// Examples: 9.9.9.9
 	Address string `json:"address"`
+
+	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+	MixWithEncrypted *bool `json:"mix_with_encrypted,omitempty"`
 
 	// Name What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
 	//
 	// Examples: quad9
 	Name string `json:"name"`
+
+	// Path The path of the server's URL, for doh only. Left out, it is /dns-query.
+	//
+	// Examples: /dns-query
+	Path *string `json:"path,omitempty"`
+
+	// Protocol How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead.
+	Protocol *UpstreamSettingsProtocol `json:"protocol,omitempty"`
+
+	// TlsName The host name that the server's certificate must have. dot and doh need it, and plain does not take it.
+	//
+	// Examples: dns.quad9.net
+	TlsName *string `json:"tls_name,omitempty"`
 }
+
+// UpstreamSettingsProtocol How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead.
+type UpstreamSettingsProtocol string
 
 // Version defines model for Version.
 type Version struct {
@@ -922,7 +1002,7 @@ type ClientInterface interface {
 	// Corresponds with GET /v1/status (the `GetStatus` operationId).
 	GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ListUpstreams Every upstream, in the order they are asked
+	// ListUpstreams Every upstream, in the order of their names
 	//
 	// Corresponds with GET /v1/upstreams (the `ListUpstreams` operationId).
 	ListUpstreams(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1597,7 +1677,7 @@ func (c *Client) GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (
 	return c.Client.Do(req)
 }
 
-// ListUpstreams Every upstream, in the order they are asked
+// ListUpstreams Every upstream, in the order of their names
 //
 // Corresponds with GET /v1/upstreams (the `ListUpstreams` operationId).
 func (c *Client) ListUpstreams(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3762,7 +3842,7 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /v1/status (the `GetStatus` operationId).
 	GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusResponse, error)
 
-	// ListUpstreamsWithResponse Every upstream, in the order they are asked
+	// ListUpstreamsWithResponse Every upstream, in the order of their names
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7885,7 +7965,7 @@ func (c *ClientWithResponses) GetStatusWithResponse(ctx context.Context, reqEdit
 	return ParseGetStatusResponse(rsp)
 }
 
-// ListUpstreamsWithResponse Every upstream, in the order they are asked
+// ListUpstreamsWithResponse Every upstream, in the order of their names
 //
 // Returns a wrapper object for the known response body format(s).
 //

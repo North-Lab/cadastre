@@ -105,6 +105,28 @@ func (c *Config) Write(t testing.TB) string {
 // self-signed pair for 127.0.0.1.
 func (c *Config) WriteCertificate(t testing.TB, commonName string) {
 	t.Helper()
+	pair := newCertificate(t, commonName)
+	c.WriteFile(t, "tls.crt", pair.certificate)
+	c.WriteFile(t, "tls.key", pair.key)
+}
+
+// Trust makes the certificates of these upstreams the only ones that the node
+// trusts, as if they were the system's.
+func (c *Config) Trust(t testing.TB, upstreams ...*SecureUpstream) {
+	t.Helper()
+	var all strings.Builder
+	for _, u := range upstreams {
+		all.WriteString(u.certificate)
+	}
+	c.WriteFile(t, "trusted.crt", all.String())
+	c.Env = []string{"SSL_CERT_FILE=" + c.Path("trusted.crt"), "SSL_CERT_DIR=" + c.Path("none")}
+}
+
+type keyPair struct{ certificate, key string }
+
+// newCertificate makes a self-signed certificate for 127.0.0.1 and dnsNames.
+func newCertificate(t testing.TB, commonName string, dnsNames ...string) keyPair {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +137,7 @@ func (c *Config) WriteCertificate(t testing.TB, commonName string) {
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		DNSNames:              dnsNames,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
@@ -126,6 +149,8 @@ func (c *Config) WriteCertificate(t testing.TB, commonName string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.WriteFile(t, "tls.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})))
-	c.WriteFile(t, "tls.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes})))
+	return keyPair{
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes})),
+	}
 }
