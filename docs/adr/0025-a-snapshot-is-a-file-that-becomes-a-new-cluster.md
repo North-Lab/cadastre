@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [snapshots, clustering, raft, security]
-related: ["#24", "#25", "#54", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
+related: ["#24", "#25", "#54", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca", "cadastre/adr/0024-the-holder-of-a-virtual-ip-lets-go-by-itself"]
 supersedes: []
 ---
 
@@ -15,7 +15,7 @@ A snapshot is the replicated state of one moment, except what concerns only the 
 
 **Restoring makes a new cluster, and never changes one that runs.** `cadastre restore` works without a running node, on an empty `data_dir`. It reads and checks everything in memory first, then writes it as the first Raft snapshot of a cluster of one. Whoever wants an old state back in a cluster stops that cluster.
 
-**The roster, the join tokens and the cluster CA stay behind.** They are not in the file, because whoever has the CA's key can make a certificate for any node, and copies of the file go to other machines. Restoring drops them too if a file has them. The first join token of the new cluster makes another CA (ADR 0019), so both clusters refuse each other's certificates, even at the same addresses and with the same node IDs. No other fence is needed.
+**The roster, the join tokens and the cluster CA stay behind.** They are not in the file, because whoever has the CA's key can make a certificate for any node, and copies of the file go to other machines. Restoring drops them too if a file has them. The first join token of the new cluster makes another CA (ADR 0019), so both clusters refuse each other's certificates, even at the same addresses and with the same node IDs. Between their nodes no other fence is needed. A [virtual IP](0024-the-holder-of-a-virtual-ip-lets-go-by-itself.md) has none, because its election does not use the CA, so the old cluster has to be stopped before the new one starts.
 
 **The zones get higher serial numbers.** A server that copied a zone after the snapshot would take the restored one for older and keep what was discarded. The numbers rise by the seconds since the snapshot and an hour's worth more, which is ahead of any zone that changed less than once a second. That also works when the same snapshot is restored again later, which a fixed step would not.
 

@@ -23,6 +23,8 @@ type wire struct {
 	ports map[*fakePort]bool
 	// losing is how many more advertisements of priority 0 get lost.
 	losing int
+	// refusals has what the next sends of priority 0 fail with, or nil for one that works.
+	refusals []error
 }
 
 type fakePort struct {
@@ -59,6 +61,13 @@ func (p *fakePort) send(a advertisement) error {
 	defer p.wire.mu.Unlock()
 	if a.priority == givesUp && p.assigned {
 		p.t.Errorf("%s lets another node take the address while it still has it", p.own)
+	}
+	if a.priority == givesUp && len(p.wire.refusals) > 0 {
+		refusal := p.wire.refusals[0]
+		p.wire.refusals = p.wire.refusals[1:]
+		if refusal != nil {
+			return refusal
+		}
 	}
 	if a.priority == givesUp && p.wire.losing > 0 {
 		p.wire.losing--
@@ -104,9 +113,22 @@ type testNode struct {
 	store *virtualips.Store
 	wire  *wire
 
-	mu     sync.Mutex
-	silent bool
-	fault  error
+	mu         sync.Mutex
+	silent     bool
+	fault      error
+	serveFault error
+}
+
+func (m *testNode) failToServe(fault error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.serveFault = fault
+}
+
+func (m *testNode) serve(netip.Addr) ([]netip.AddrPort, func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return nil, func() {}, m.serveFault
 }
 
 func (m *testNode) stopState() {
@@ -172,7 +194,7 @@ func start(t *testing.T, takeBackAfter int) (first, second *testNode) {
 		}
 		m.Start(ctx, Options{
 			NodeID: id, Interface: "lan0", Source: m.store, Servers: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:53")}, Ask: m.ask,
-			Serve:      func(netip.Addr) ([]netip.AddrPort, func(), error) { return nil, func() {}, nil },
+			Serve:      m.serve,
 			Leader:     func() string { return "node-1" },
 			StateFault: m.stateFault,
 		})
@@ -274,6 +296,64 @@ func TestHandoverSurvivesLostPackets(t *testing.T) {
 		first.silence(true)
 		time.Sleep(2100 * time.Millisecond)
 		requireStates(t, "2.1 seconds after its DNS stopped", first, second, Unable, Holding)
+	})
+}
+
+func TestHandoverIsCleanIfTheOthersWereToldOnce(t *testing.T) {
+	t.Parallel()
+	one, two, three := errors.New("refusal one"), errors.New("refusal two"), errors.New("refusal three")
+	for name, test := range map[string]struct {
+		refusals []error
+		logged   []string
+	}{
+		"only the first was sent": {[]error{nil, two, three}, nil},
+		"only the last was sent":  {[]error{one, two, nil}, nil},
+		"none was sent":           {[]error{one, two, three}, []string{"refusal one", "refusal two", "refusal three"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				first, second := start(t, 60)
+				time.Sleep(10 * time.Second)
+				requireStates(t, "at first", first, second, Holding, Ready)
+				first.wire.mu.Lock()
+				first.wire.refusals = test.refusals
+				first.wire.mu.Unlock()
+				first.silence(true)
+				time.Sleep(4 * time.Second)
+				requireStates(t, "after its DNS stopped", first, second, Unable, Holding)
+				log := first.log.String()
+				if warned := strings.Contains(log, "not handed over cleanly"); warned != (test.logged != nil) {
+					t.Errorf("it warned about the handover: %t, in\n%s", warned, log)
+				}
+				for _, want := range test.logged {
+					if !strings.Contains(log, want) {
+						t.Errorf("the log lacks %q:\n%s", want, log)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestNodeThatCannotAnswerOnTheAddressLeavesItToAnother(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, second := start(t, 60)
+		first.failToServe(errors.New("port 53 is in use"))
+		// The preferred node wins the first election 0.1 seconds before the other would.
+		time.Sleep(1650 * time.Millisecond)
+		requireStates(t, "after it won the election", first, second, Unable, Ready)
+		if got := first.Status("v").Problem; got != "port 53 is in use" {
+			t.Errorf("the problem of the node is %q", got)
+		}
+		time.Sleep(200 * time.Millisecond)
+		requireStates(t, "after the other node's turn", first, second, Unable, Holding)
+		time.Sleep(10 * time.Second)
+		requireStates(t, "later", first, second, Ready, Holding)
+		first.failToServe(nil)
+		time.Sleep(time.Minute)
+		requireStates(t, "after the wait, with the port free", first, second, Holding, Ready)
 	})
 }
 
