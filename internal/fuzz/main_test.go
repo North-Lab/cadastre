@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	module  = "module example\n\ngo 1.27\n"
 	failing = `package a
 import "testing"
 func FuzzBreaks(f *testing.F) {
@@ -24,12 +25,9 @@ func FuzzWorksToo(f *testing.F) { f.Fuzz(func(*testing.T, int) {}) }
 `
 )
 
-func TestEveryFuzzerRunsAndWhatOneFindsIsKeptAndShown(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	for name, text := range map[string]string{
-		"go.mod": "module example\n\ngo 1.27\n", "a/a.go": "package a\n", "a/a_test.go": failing, "b/b.go": "package b\n", "b/b_test.go": working,
-	} {
+func write(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -38,8 +36,16 @@ func TestEveryFuzzerRunsAndWhatOneFindsIsKeptAndShown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestEveryFuzzerRunsAndWhatOneFindsIsKeptAndShown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"go.mod": module, "a/a.go": "package a\n", "a/a_test.go": failing, "b/b.go": "package b\n", "b/b_test.go": working,
+	})
 	var out strings.Builder
-	err := run(t.Context(), dir, time.Second, &out)
+	err := run(t.Context(), dir, options{each: time.Second}, &out)
 	if err == nil || !strings.Contains(err.Error(), "FuzzBreaks") || strings.Contains(err.Error(), "FuzzWorks") {
 		t.Errorf("the error is %v, want one about FuzzBreaks", err)
 	}
@@ -69,7 +75,7 @@ func TestNoFuzzerIsAnError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(t.Context(), dir, time.Second, &strings.Builder{}); err == nil || !strings.Contains(err.Error(), "no fuzzer") {
+	if err := run(t.Context(), dir, options{each: time.Second}, &strings.Builder{}); err == nil || !strings.Contains(err.Error(), "no fuzzer") {
 		t.Errorf("the error is %v", err)
 	}
 }

@@ -1,12 +1,33 @@
 # Fuzzing Cadastre
 
-Fuzzers send broken and hostile input through the code that reads it. The check `fuzz` runs each of them for 30 seconds on every change. That finds only what is easy to find, so run them for longer now and then, and after an upgrade of the DNS library:
+Fuzzers send broken and hostile input through the code that reads it. The check `fuzz` runs each of them for 30 seconds on every change. That finds only what is easy to find, so a change to what a fuzzer covers also needs a long run.
+
+## A long run before a merge
+
+**Before a PR merges that changes what a fuzzer covers, the Supervisor runs its fuzzers for 40 minutes on the laptop,** with the PR's branch checked out, and posts the report as a comment on the PR:
 
 ```sh
-go run ./internal/fuzz -each 2h
+git fetch origin
+go run ./internal/fuzz -each 40m -since origin/main -together -report /tmp/fuzzing.md
+gh pr comment <PR> --body-file /tmp/fuzzing.md
 ```
 
-It runs every fuzzer of the repo, one after the other, for the time in `-each`, and uses all processors. It goes on after a failure, and ends with an error if there was one.
+For a PR on top of another one, `-since` names the branch below it. If nothing that a fuzzer covers changed, the command says so at once and succeeds, and no comment is needed. A run that ends with an error holds the PR until it is fixed and a new run succeeds.
+
+Long runs do not use the allowance of Chainguard Checks, GitHub Actions or Workspaces. So **a Worker does not do one in its Session**. It says in its handoff which fuzzers its change affects. `go run ./internal/fuzz -list -since origin/main` prints them and runs nothing.
+
+After an upgrade of the DNS library or of Go, every fuzzer runs, because `go.mod` or the Go version changed.
+
+## The command
+
+`go run ./internal/fuzz -each 2h` runs every fuzzer of the repo, one after the other, for the time in `-each`, and uses all processors. It goes on after a failure, and ends with an error if there was one.
+
+- **`-since <ref>`** leaves out each fuzzer whose test binary is built only from packages that are the same as at the merge base with that ref. What is not committed yet counts as changed. The test files and `testdata` of a package count only for its own fuzzers, because no other binary has them. A change of `go.mod`, `go.sum` or the Go version (in `go.mod`, `.chainguard/ci.yaml` or `nix/package.nix`) selects every fuzzer.
+- **`-together`** runs them at the same time and shares the processors between them, with at least one worker for each, so the run takes about as long as one fuzzer. Each line of the output begins with the name of its fuzzer, and each says how far it is once a minute.
+- **`-report <file>`** writes a report in Markdown: the commit, the base, the machine, what each fuzzer did, each failure with its input, and which fuzzers were left out and why.
+- **`-list`** only prints the fuzzers that would run.
+
+**A fuzzer that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. The slowest healthy one tries RATE. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
 
 ## What it keeps
 
@@ -29,10 +50,12 @@ To run one failed input again, use the command that the output gives, such as `g
 | `FuzzAnswerFromUpstream` | An upstream's answer | The client and the cache get only records that belong to the question, and the cache counts about the memory that they take. |
 | `FuzzList` | A blocklist file | It is refused, or read within its limits of size, domains and memory, and the same domains are read from every form of list. |
 | `FuzzAdvertisement` | A VRRP packet | It is refused, or read as what the same packet says when it is written again. |
-| `FuzzJoinRequest` | All that a machine without a certificate sends to the cluster's port over one connection, after the TLS handshake | Without a good join token nothing changes and no token is used up. With one, one node joins. |
+| `FuzzJoinRequest` | All that a machine without a certificate sends to the cluster's port over one connection, after the TLS handshake. The connection is in memory, because a handshake for each input takes most of the time. | Without a good join token nothing changes and no token is used up. With one, one node joins. |
 | `FuzzChangeFromAnotherNode` | A change that a node of the cluster sends to the leader | It is refused, or every node can apply it, and the state is the same after a restart. |
 
 A new fuzzer needs no registration. Give it these, from `internal/fuzztest`:
 
 - `Errors.Log` as the log of the code under test, and `Errors.Check` after each input. A node recovers from a panic and only logs it, as Go's HTTP server does, so the fuzzer would not notice.
 - `EndIfHung` at the start of each input, because Go does not limit how long one takes. It ends one after 10 seconds, so a run must be longer than that to notice.
+
+Give it no network and no waiting. Go tries an input that reaches new code tens of thousands of times to make it smaller, for up to 5 seconds, so a millisecond for each input is already too much. What runs in the background makes this worse, because an input then seems to reach new code by chance.

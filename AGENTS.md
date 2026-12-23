@@ -21,3 +21,7 @@ The five canonical labels plus `needs-grilling` and `backlog`, the harness state
 ## Models
 
 `model/` has TLA+ models of joining, leaving and upgrading. A change to `internal/cluster` that alters a step in the tables of `model/README.md` changes the model too, in the same pull request.
+
+## Fuzzing
+
+Before a PR merges that changes what a fuzzer covers, the Supervisor runs those fuzzers locally for 40 minutes and posts the report as a comment on the PR. A Worker does not do this in a Session, and says in its handoff which fuzzers its change affects (`go run ./internal/fuzz -list -since origin/main`). `docs/fuzzing.md` has the commands.
