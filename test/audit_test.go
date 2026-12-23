@@ -126,11 +126,11 @@ func TestEveryChangeOfARecordSetHasAnEntry(t *testing.T) {
 	}
 }
 
-func deref(text *string) string {
-	if text == nil {
-		return ""
+func deref[T any](value *T) T {
+	if value == nil {
+		return *new(T)
 	}
-	return *text
+	return *value
 }
 
 func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {

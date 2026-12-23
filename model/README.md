@@ -5,7 +5,7 @@ Two models in TLA+ describe what Cadastre adds to Raft. TLC tries every order of
 | Model | About |
 |---|---|
 | `Nodes.tla` | How nodes join and leave: `internal/cluster/nodes.go` and [ADR 0019](../docs/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca.md) |
-| `Formats.tla` | How a new format starts during an upgrade: [ADR 0022](../docs/adr/0022-a-format-starts-once-every-node-has-said-that-it-can-read-it.md), which #25 builds |
+| `Formats.tla` | How a new format starts during an upgrade: [ADR 0022](../docs/adr/0022-a-format-starts-once-every-node-has-said-that-it-can-read-it.md), built in `internal/cluster/format.go`, `internal/cluster/format_start.go` and `internal/nodes/format.go` |
 
 **A change to the code or the ADR that alters a step below also changes the model,** in the same pull request, and the other way around.
 
@@ -101,17 +101,23 @@ The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted`, `CutFirst` and `Vo
 
 ## Formats
 
-There are two versions. Version 1 knows format 1, and version 2 knows both. `Join`, `attend` and removal are those of `Nodes.tla` with its guards, in fewer steps.
+There are two versions. Version 1 knows format 1, and version 2 knows both. Joining, `attend` and removal are those of `Nodes.tla`, in fewer steps. Of [the repairs there](#what-it-found) they have three:
 
-| Step | In ADR 0022 |
-|---|---|
-| `Announce` | A node says what it can read, with its number, also late |
-| `StartFormat` | The entry that starts format 2, decided at its place in the log |
-| `Write` | The first entry in the new format, which any node can make |
-| `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs |
-| `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader |
-| `Stop`, `Upgrade`, `GoBack` | What Joe does |
-| `Admit`, `Answer`, `Attend`, `Drop`, `Strike` | Joining and leaving |
+- `GuardRaft`: `Attend` and `Drop` check and write in one step, and only when the last change of Raft's servers is committed.
+- `GuardRoster`: `Strike` takes a node off the roster only while Raft does not have it, also in one step.
+- `Unlisted`: `Drop` does not ask whether the roster has the node.
+
+They leave out two. `Replicate` still sends to a node the entry that drops it, so there is no `CutFirst`. Nothing holds back the entry with a node's own vote, so there is no `VoteLast`. The rules below about what a node can read hold without them. Whether a leader can still be elected after a join or a removal is checked only in `Nodes.tla`.
+
+| Step | In ADR 0022 | In the code |
+|---|---|---|
+| `Announce` | A node says what it can read, with its number, also late | `attend` and `hearVersion`, or `sayVersion` for the leader itself, and `hear` in `nodes.Store.Apply`. The code also counts a version that reads the same formats, which changes nothing here |
+| `StartFormat` | The entry that starts format 2, decided at its place in the log | `considerStart`, and `startFormat` in `nodes.Store.Apply` |
+| `Write` | The first entry in the new format, which any node can make | `newProposal`, and `extensionsFor` |
+| `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs | `UseFormats` in `internal/link`, and `need` in the store, which comes before the entry. The model has both in one step |
+| `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader | `useFormats`, and `attend` |
+| `Stop`, `Upgrade`, `GoBack` | What Joe does | |
+| `Admit`, `Answer`, `Attend`, `Drop`, `Strike` | Joining and leaving | As for `Nodes` |
 
 | Rule | Says |
 |---|---|
@@ -123,7 +129,7 @@ There are two versions. Version 1 knows format 1, and version 2 knows both. `Joi
 
 `ReadyOnceSaid` and `NumberCounts` switch off what ADR 0022 says about when a node is ready and which of its messages count. `Formats-broken-ready` and `Formats-broken-number` show that each is needed. `HeardFirst` switches on an option that the ADR rejects, to refuse Raft to a node until the cluster knows its version. `Formats-broken-back` and `Formats-broken-start` show that a cluster of two then gets stuck.
 
-**Left out:** the snapshot before the start, the wait of 10 minutes, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old.
+**Left out:** the snapshot before the start, the wait of 10 minutes, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old. **No configuration checks that a format still starts after a join or a removal.** `Starts` is checked only where no node joins or leaves. With joins and removals, only the rules that nothing may break are checked.
 
 ## What is assumed of hashicorp/raft
 

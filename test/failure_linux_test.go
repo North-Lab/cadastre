@@ -208,6 +208,13 @@ func TestFullDiskOfASingleNodeKeepsItsAnswers(t *testing.T) {
 		requireStatus(t, "a change with a full disk", http.StatusServiceUnavailable, diskIsFull)(
 			node.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "full.example"}))
 		requireAddress(t, "with a full disk", node, "www.home.example", "192.0.2.1")
+		harness.Eventually(t, func() error {
+			if s := status(t, node); s.Quorum {
+				return fmt.Errorf("with a full disk, the status is %+v", s)
+			}
+			return nil
+		})
+		requireMetrics(t, node, map[string]float64{"cadastre_node_has_quorum": 0})
 	}
 	refused()
 	node.Kill()

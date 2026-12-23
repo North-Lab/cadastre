@@ -22,7 +22,9 @@ func (c *Config) UseOlderVersion(t testing.TB) {
 	buildChanged(t, c.Dir, c.binary, "internal/settings/change.go", map[string]string{`"create-audit-retention"`: `"not-known-yet"`})
 }
 
-var nextVersion struct {
+// laterVersions are built once for all tests of a package, by how many formats more they
+// read than this version.
+var laterVersions [2]struct {
 	once   sync.Once
 	binary string
 }
@@ -31,19 +33,33 @@ var nextVersion struct {
 // the newest one of this version. A new format starts after seconds there.
 func (c *Config) UseNextVersion(t testing.TB) {
 	t.Helper()
-	nextVersion.once.Do(func() {
+	c.useLaterVersion(t, 1)
+}
+
+// UseVersionAfterNext runs it with one that reads another format more, and so cannot take
+// part in a cluster that uses the newest one of this version.
+func (c *Config) UseVersionAfterNext(t testing.TB) {
+	t.Helper()
+	c.useLaterVersion(t, 2)
+}
+
+func (c *Config) useLaterVersion(t testing.TB, more int) {
+	t.Helper()
+	later := &laterVersions[more-1]
+	later.once.Do(func() {
 		dir := filepath.Dir(binaryPath)
-		buildChanged(t, dir, filepath.Join(dir, "cadastre-next"), "internal/formats/formats.go", map[string]string{
-			fmt.Sprintf("Newest = %d\n", formats.Newest): fmt.Sprintf("Newest = %d\n", formats.Newest+1),
+		binary := filepath.Join(dir, fmt.Sprintf("cadastre-later-%d", more))
+		buildChanged(t, dir, binary, "internal/formats/formats.go", map[string]string{
+			fmt.Sprintf("Newest = %d\n", formats.Newest): fmt.Sprintf("Newest = %d\n", formats.Newest+more),
 			"Settle = 10 * time.Minute":                  "Settle = 2 * time.Second",
 			"Poll = 5 * time.Second":                     "Poll = 200 * time.Millisecond",
 		}, "-ldflags", "-X github.com/North-Lab/cadastre/internal/version.stamped=v-next")
-		nextVersion.binary = filepath.Join(dir, "cadastre-next")
+		later.binary = binary
 	})
-	if nextVersion.binary == "" {
-		t.Fatal("the next version could not be built")
+	if later.binary == "" {
+		t.Fatal("the later version could not be built")
 	}
-	c.binary = nextVersion.binary
+	c.binary = later.binary
 }
 
 // UseThisVersion goes back to the version that Main built.
