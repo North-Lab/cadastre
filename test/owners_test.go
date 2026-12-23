@@ -32,8 +32,8 @@ type answer interface {
 	GetBody() []byte
 }
 
-// requireAnswer takes a request's results, so that a request fits on one line.
-func requireAnswer(t *testing.T, what string, code int, reason string) func(answer, error) {
+// requireStatus takes a request's results, so that a request fits on one line.
+func requireStatus(t *testing.T, what string, code int, reason string) func(answer, error) {
 	return func(got answer, err error) {
 		t.Helper()
 		if err != nil {
@@ -109,7 +109,7 @@ func TestOnlyTheOwnerChangesOrDeletesUntilATakeover(t *testing.T) {
 	changed := www
 	changed.Ttl = 90
 	refused := func(what, owner string) func(answer, error) {
-		return requireAnswer(t, what, http.StatusConflict, `the API token "`+owner+`"`)
+		return requireStatus(t, what, http.StatusConflict, `the API token "`+owner+`"`)
 	}
 	refused("replacing the zone", "opentofu")(other.ReplaceZoneWithResponse(ctx, zone, settings))
 	refused("creating the zone again", "opentofu")(other.CreateZoneWithResponse(ctx, settings))
@@ -141,17 +141,67 @@ func TestOnlyTheOwnerChangesOrDeletesUntilATakeover(t *testing.T) {
 		t.Errorf("serial %d after a takeover, want still %d", after, before)
 	}
 	refused("the former owner's change", "external-dns")(owner.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
-	requireAnswer(t, "the new owner's change", http.StatusOK, "")(other.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
+	requireStatus(t, "the new owner's change", http.StatusOK, "")(other.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
 	refused("changing the zone of a record set taken over", "opentofu")(other.ReplaceZoneWithResponse(ctx, zone, settings))
 
-	requireAnswer(t, "taking the token over", http.StatusOK, `"external-dns"`)(other.TakeOverApiTokenWithResponse(ctx, dashboard))
-	requireAnswer(t, "revoking the token after that", http.StatusNoContent, "")(other.DeleteApiTokenWithResponse(ctx, dashboard))
-	requireAnswer(t, "taking the zone over", http.StatusOK, `"external-dns"`)(other.TakeOverZoneWithResponse(ctx, zone))
-	requireAnswer(t, "changing the zone after that", http.StatusOK, "")(other.ReplaceZoneWithResponse(ctx, zone, settings))
+	requireStatus(t, "taking the token over", http.StatusOK, `"external-dns"`)(other.TakeOverApiTokenWithResponse(ctx, dashboard))
+	requireStatus(t, "revoking the token after that", http.StatusNoContent, "")(other.DeleteApiTokenWithResponse(ctx, dashboard))
+	requireStatus(t, "taking the zone over", http.StatusOK, `"external-dns"`)(other.TakeOverZoneWithResponse(ctx, zone))
+	requireStatus(t, "changing the zone after that", http.StatusOK, "")(other.ReplaceZoneWithResponse(ctx, zone, settings))
 
-	requireAnswer(t, "taking no zone over", http.StatusNotFound, "")(other.TakeOverZoneWithResponse(ctx, "none"))
-	requireAnswer(t, "taking no record set over", http.StatusNotFound, "")(other.TakeOverRecordSetWithResponse(ctx, zone, "none"))
-	requireAnswer(t, "taking no token over", http.StatusNotFound, "")(other.TakeOverApiTokenWithResponse(ctx, "none"))
+	requireStatus(t, "taking no zone over", http.StatusNotFound, "")(other.TakeOverZoneWithResponse(ctx, "none"))
+	requireStatus(t, "taking no record set over", http.StatusNotFound, "")(other.TakeOverRecordSetWithResponse(ctx, zone, "none"))
+	requireStatus(t, "taking no token over", http.StatusNotFound, "")(other.TakeOverApiTokenWithResponse(ctx, "none"))
+}
+
+func TestOnlyTheOwnerChangesSettingsUntilATakeover(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, owner := t.Context(), writer(t, node, "opentofu")
+	otherToken := createToken(t, node, "script", "admin", inAnHour())
+	other := node.Client(harness.WithToken(otherToken.Value))
+	quad9 := client.UpstreamSettings{Name: "quad9", Address: "192.0.2.53"}
+	created, err := owner.CreateUpstreamWithResponse(ctx, quad9)
+	if err != nil || created.JSON201 == nil {
+		t.Fatalf("creating the upstream: %v", err)
+	}
+	upstream := created.JSON201.Id
+	refused := func(what string) func(answer, error) {
+		return requireStatus(t, what, http.StatusConflict, `the API token "opentofu"`)
+	}
+	refused("creating the upstream again")(other.CreateUpstreamWithResponse(ctx, quad9))
+	refused("replacing the upstream")(other.ReplaceUpstreamWithResponse(ctx, upstream, quad9))
+	refused("deleting the upstream")(other.DeleteUpstreamWithResponse(ctx, upstream))
+
+	access := client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}
+	readAccess := func() *client.Owner {
+		t.Helper()
+		got, err := node.AdminClient().GetClientAccessWithResponse(ctx)
+		if err != nil || got.JSON200 == nil {
+			t.Fatalf("reading client access: %v", err)
+		}
+		return got.JSON200.Owner
+	}
+	requireOwner(t, "the default client access", readAccess(), nil)
+	requireStatus(t, "taking the defaults over", http.StatusNotFound, "defaults")(owner.TakeOverClientAccessWithResponse(ctx))
+	requireStatus(t, "replacing the defaults", http.StatusOK, "")(owner.ReplaceClientAccessWithResponse(ctx, access))
+	requireOwner(t, "client access", readAccess(), tokenOwner("opentofu"))
+	refused("creating client access")(other.CreateClientAccessWithResponse(ctx, access))
+	refused("replacing client access")(other.ReplaceClientAccessWithResponse(ctx, access))
+	refused("resetting client access")(other.ResetClientAccessWithResponse(ctx))
+
+	requireStatus(t, "taking the upstream over", http.StatusOK, `"script"`)(other.TakeOverUpstreamWithResponse(ctx, upstream))
+	requireStatus(t, "taking client access over", http.StatusOK, `"script"`)(other.TakeOverClientAccessWithResponse(ctx))
+	requireStatus(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, otherToken.Id,
+		client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}))
+	requireOwner(t, "the upstream after a rename", listUpstreams(t, node)[0].Owner, tokenOwner("renamed"))
+	requireOwner(t, "client access after a rename", readAccess(), tokenOwner("renamed"))
+
+	requireStatus(t, "replacing the upstream after that", http.StatusOK, `"renamed"`)(other.ReplaceUpstreamWithResponse(ctx, upstream, quad9))
+	requireStatus(t, "deleting the upstream after that", http.StatusNoContent, "")(other.DeleteUpstreamWithResponse(ctx, upstream))
+	requireStatus(t, "resetting client access after that", http.StatusNoContent, "")(other.ResetClientAccessWithResponse(ctx))
+	requireOwner(t, "client access after a reset", readAccess(), nil)
+	requireStatus(t, "taking no upstream over", http.StatusNotFound, "")(other.TakeOverUpstreamWithResponse(ctx, "none"))
 }
 
 func TestNewTokenOfTheSameNameOwnsWhatTheOldOneMade(t *testing.T) {
@@ -165,18 +215,18 @@ func TestNewTokenOfTheSameNameOwnsWhatTheOldOneMade(t *testing.T) {
 		t.Fatalf("creating the record set: %v", err)
 	}
 	set := created.JSON201.Id
-	requireAnswer(t, "revoking the old token", http.StatusNoContent, "")(node.AdminClient().DeleteApiTokenWithResponse(ctx, old.Id))
+	requireStatus(t, "revoking the old token", http.StatusNoContent, "")(node.AdminClient().DeleteApiTokenWithResponse(ctx, old.Id))
 
 	renewed := createToken(t, node, "opentofu", "admin", inAnHour())
 	api := node.Client(harness.WithToken(renewed.Value))
-	requireAnswer(t, "the new token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
+	requireStatus(t, "the new token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
 	own, err := api.CreateApiTokenWithResponse(ctx, client.APITokenSettings{Name: "child", Role: "admin", ExpiresAt: inAnHour()})
 	if err != nil || own.JSON201 == nil {
 		t.Fatalf("creating a token: %v", err)
 	}
 
 	renamed := client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}
-	requireAnswer(t, "the token's takeover of itself", http.StatusOK, "")(api.TakeOverApiTokenWithResponse(ctx, renewed.Id))
+	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(api.TakeOverApiTokenWithResponse(ctx, renewed.Id))
 	answer, err := api.ReplaceApiTokenWithResponse(ctx, renewed.Id, renamed)
 	if err != nil || answer.JSON200 == nil {
 		t.Fatalf("renaming the token: %v", err)
@@ -190,7 +240,7 @@ func TestNewTokenOfTheSameNameOwnsWhatTheOldOneMade(t *testing.T) {
 		requireOwner(t, "the zone "+when, listZones(t, node)[0].Owner, emergencyAdmin)
 	}
 	check("after a rename")
-	requireAnswer(t, "the renamed token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
+	requireStatus(t, "the renamed token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
 	node.Restart()
 	check("after a rename and a restart")
 }
@@ -202,18 +252,18 @@ func TestZoneWithRecordSetsOfOthersIsDeletedOnlyByForce(t *testing.T) {
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
 	createRecordSet(t, node, zone, recordSet("mine.home.example", "A", 60, "192.0.2.1"))
 	for name, host := range map[string]string{"external-dns": "a", "dhcp": "b"} {
-		requireAnswer(t, "creating a record set", http.StatusCreated, "")(
+		requireStatus(t, "creating a record set", http.StatusCreated, "")(
 			writer(t, node, name).CreateRecordSetWithResponse(ctx, zone, recordSet(host+".home.example", "A", 60, "192.0.2.1")))
 	}
 
-	requireAnswer(t, "deleting the zone", http.StatusConflict, `2 record sets of others: the API token "dhcp", the API token "external-dns"`)(admin.DeleteZoneWithResponse(ctx, zone, nil))
+	requireStatus(t, "deleting the zone", http.StatusConflict, `2 record sets of others: the API token "dhcp", the API token "external-dns"`)(admin.DeleteZoneWithResponse(ctx, zone, nil))
 	force := false
-	requireAnswer(t, "deleting the zone without force", http.StatusConflict, "force=true")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
+	requireStatus(t, "deleting the zone without force", http.StatusConflict, "force=true")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
 	if sets := listRecordSets(t, node, zone); len(sets) != 3 {
 		t.Errorf("after a refused deletion the record sets are %+v", sets)
 	}
 	force = true
-	requireAnswer(t, "forcing the deletion", http.StatusNoContent, "")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
+	requireStatus(t, "forcing the deletion", http.StatusNoContent, "")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
 	if zones := listZones(t, node); len(zones) != 0 {
 		t.Errorf("after forcing the deletion the zones are %+v", zones)
 	}

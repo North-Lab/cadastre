@@ -11,7 +11,7 @@ supersedes: []
 
 # An owner is a kind and a name
 
-ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, and the object is changed only if the two are equal. Zones, record sets and API tokens all have owners. Where ADRs 0004 and 0006 name OpenTofu as an owner, the owner is the token that it logs in with.
+ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, and the object is changed only if the two are equal. Zones, record sets, upstreams, client access and API tokens all have owners. Where ADRs 0004 and 0006 name OpenTofu as an owner, the owner is the token that it logs in with.
 
 **A token is known by its name, not its ID.** A new token with the name of a deleted one owns what the old one made, so replacing an expired token orphans nothing. No two tokens have the same name at one time. A token that is renamed keeps what it owns: the same change in the log renames the owner of its objects.
 
@@ -22,6 +22,8 @@ ADR 0004 gives every object one owner. An owner is stored as a kind and a name, 
 **A takeover is a request of its own**, `POST` on the object's `/takeover`, and it changes only the owner. Any admin may do it: owners prevent accidents, and roles decide who may change things at all. A refusal is 409 and names the owner, because 403 already means that the role is too weak.
 
 **Deleting a zone with record sets of others** needs `force=true`, and the zone itself must be the sender's. Force is not a takeover.
+
+**Client access belongs to whoever sets it.** Its defaults have no owner, so anyone may replace them, and a reset brings them back without one. A takeover of the defaults is refused with 404, because there is nothing to own.
 
 **Objects from before owners were recorded have none.** Nobody can say who made them, so everyone needs a takeover to change them.
 

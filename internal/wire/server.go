@@ -37,18 +37,28 @@ const (
 	Refused       = Code(dns.RcodeRefused)
 )
 
-// Query is one question of class IN.
+// Query is one question of class IN, and how it was asked.
 type Query struct {
 	Name Name
 	Type Type
+	// Client is who asked.
+	Client           netip.Addr
+	RecursionDesired bool
+	// DNSSEC is the DO flag: the client takes DNSSEC records.
+	DNSSEC bool
+	// CheckingDisabled is the CD flag: the client validates by itself.
+	CheckingDisabled bool
 }
 
 type Response struct {
-	Code          Code
-	Authoritative bool
-	Answer        []Record
-	Authority     []Record
-	Additional    []Record
+	Code               Code
+	Authoritative      bool
+	RecursionAvailable bool
+	// AuthenticatedData is the AD flag. Only clients that know DNSSEC get it.
+	AuthenticatedData bool
+	Answer            []Record
+	Authority         []Record
+	Additional        []Record
 }
 
 type Handler func(Query) Response
@@ -103,7 +113,7 @@ func (l *Listener) Serve(ctx context.Context, handler Handler, log *slog.Logger)
 	s := &server{handler, log}
 	udp, tcp := s.newServer(), s.newServer()
 	udp.PacketConn = l.udp
-	tcp.Listener = netutil.LimitListener(l.tcp, maxTCPConnections)
+	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {
@@ -190,10 +200,10 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	if m.UDPSize > 0 {
 		m.UDPSize = udpQuerySize
 	}
-	s.reply(w, m, s.answer(m), limit)
+	s.reply(w, m, s.answer(w, m), limit)
 }
 
-func (s *server) answer(m *dns.Msg) Response {
+func (s *server) answer(w dns.ResponseWriter, m *dns.Msg) Response {
 	question := m.Question[0]
 	switch {
 	case m.Version > 0:
@@ -201,7 +211,14 @@ func (s *server) answer(m *dns.Msg) Response {
 	case question.Header().Class != dns.ClassINET:
 		return Response{Code: Refused}
 	}
-	return s.handler(Query{Name(question.Header().Name), questionType(question)})
+	return s.handler(Query{
+		Name:             Name(question.Header().Name),
+		Type:             questionType(question),
+		Client:           clientAddress(w.RemoteAddr()),
+		RecursionDesired: m.RecursionDesired,
+		DNSSEC:           m.Security,
+		CheckingDisabled: m.CheckingDisabled,
+	})
 }
 
 func questionType(question dns.RR) Type {
@@ -216,20 +233,20 @@ func questionType(question dns.RR) Type {
 func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
 	m.Response = true
 	m.Truncated = false
-	m.RecursionAvailable = false
-	m.AuthenticatedData = false
+	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
 	m.Zero = false
 	m.CompactAnswers, m.Delegation, m.Flags, m.Version = false, false, 0, 0
 	m.Pseudo = nil
+	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()
 	if err != nil {
 		s.logUnpackable(m, err)
-		fill(m, Response{Code: ServerFailure})
+		fill(m, Response{Code: ServerFailure, RecursionAvailable: response.RecursionAvailable})
 		err = m.Pack()
 	} else if len(m.Data)-dns.MsgPrefixSize > limit {
 		// Leaving out part of a record set would look like a complete answer.
-		fill(m, Response{Code: response.Code, Authoritative: response.Authoritative})
+		fill(m, Response{Code: response.Code, Authoritative: response.Authoritative, RecursionAvailable: response.RecursionAvailable})
 		m.Truncated = true
 		err = m.Pack()
 	}
@@ -252,6 +269,8 @@ func (s *server) logUnpackable(m *dns.Msg, err error) {
 func fill(m *dns.Msg, response Response) {
 	m.Rcode = uint16(response.Code)
 	m.Authoritative = response.Authoritative
+	m.RecursionAvailable = response.RecursionAvailable
+	m.AuthenticatedData = response.AuthenticatedData
 	m.Answer = toRRs(response.Answer)
 	m.Ns = toRRs(response.Authority)
 	m.Extra = toRRs(response.Additional)
@@ -263,4 +282,22 @@ func toRRs(records []Record) []dns.RR {
 		rrs[i] = r.Data.record(r.Name, r.TTL)
 	}
 	return rrs
+}
+
+func clientAddress(address net.Addr) netip.Addr {
+	switch a := address.(type) {
+	case *net.UDPAddr:
+		return a.AddrPort().Addr()
+	case *net.TCPAddr:
+		return a.AddrPort().Addr()
+	default:
+		return netip.Addr{}
+	}
+}
+
+func (c Code) String() string {
+	if text, ok := dns.RcodeToString[uint16(c)]; ok {
+		return text
+	}
+	return fmt.Sprintf("code %d", uint16(c))
 }

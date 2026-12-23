@@ -521,7 +521,7 @@ output "owners" {
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no A record set for "WWW.home.example."`) {
 		t.Errorf("without the record set: %+v", errs)
 	}
-	requireAnswer(t, "creating the record set", http.StatusCreated, "")(
+	requireStatus(t, "creating the record set", http.StatusCreated, "")(
 		writer(t, node, "other").CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.10")))
 	tofu.Apply()
 	var got []*client.Owner

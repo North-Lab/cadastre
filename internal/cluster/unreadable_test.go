@@ -19,6 +19,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown kind":            `{"leases":{}}`,
 		"unknown operation":       `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
 		"missing object":          `{"zones":{"operation":"create-zone"}}`,
+		"unknown setting":         `{"settings":{"operation":"set-colour"}}`,
+		"missing upstream":        `{"settings":{"operation":"create-upstream"}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,

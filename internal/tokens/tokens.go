@@ -133,16 +133,18 @@ func (s *Store) Snapshot() Snapshot {
 	return snapshot
 }
 
-// Restore replaces every token, or none if the snapshot has a fault.
-func (s *Store) Restore(snapshot Snapshot) error {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces every token and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
 		if _, err := restored.Apply(from.Owner, Change{Operation: CreateToken, Token: &from}); err != nil {
-			return fmt.Errorf("token %s: %w", from.ID, err)
+			return nil, fmt.Errorf("token %s: %w", from.ID, err)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.byID, s.byHash = restored.byID, restored.byHash
-	return nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.byID, s.byHash = restored.byID, restored.byHash
+	}, nil
 }

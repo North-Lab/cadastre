@@ -65,11 +65,11 @@ func registerTokens(api huma.API, node *cluster.Node) {
 			return &body[APITokenList]{list}, nil
 		})
 
-	creation := operation("create-api-token", http.MethodPost, tokensURL, "Create an API token",
+	create := operation("create-api-token", http.MethodPost, tokensURL, "Create an API token",
 		"Only this answer has the token's value. Repeating the request is a conflict, because the value cannot be shown again. If the answer was lost, delete the token and create another.",
 		http.StatusConflict)
-	creation.DefaultStatus = http.StatusCreated
-	registerProtected(api, creation,
+	create.DefaultStatus = http.StatusCreated
+	registerProtected(api, create,
 		func(ctx context.Context, in *body[APITokenSettings]) (*body[CreatedAPIToken], error) {
 			value := tokens.NewValue()
 			wanted := in.Body.toTokens(newID())
