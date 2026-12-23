@@ -29,9 +29,10 @@ const (
 // Config is a Bootstrap file and the files it points to, valid until a test
 // changes it.
 type Config struct {
-	Dir      string
+	Dir string
+	// Env is added to the environment of the node.
+	Env      []string
 	settings map[string]any
-	env      []string
 }
 
 func NewConfig(t testing.TB) *Config {
@@ -118,7 +119,7 @@ func (c *Config) Trust(t testing.TB, upstreams ...*SecureUpstream) {
 		all.WriteString(u.certificate)
 	}
 	c.WriteFile(t, "trusted.crt", all.String())
-	c.env = []string{"SSL_CERT_FILE=" + c.Path("trusted.crt"), "SSL_CERT_DIR=" + c.Path("none")}
+	c.Env = []string{"SSL_CERT_FILE=" + c.Path("trusted.crt"), "SSL_CERT_DIR=" + c.Path("none")}
 }
 
 type keyPair struct{ certificate, key string }

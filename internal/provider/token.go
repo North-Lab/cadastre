@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/tokens"
 )
@@ -62,7 +63,7 @@ func (r *tokenResource) ValidateConfig(ctx context.Context, req resource.Validat
 		return
 	}
 	reportInvalid(&resp.Diagnostics, tokens.Token{
-		Name: config.Name.ValueString(), Role: tokens.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
+		Name: config.Name.ValueString(), Role: access.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
 	}.Check())
 }
 
