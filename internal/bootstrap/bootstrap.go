@@ -39,6 +39,10 @@ type File struct {
 		// Address is empty for a node that others cannot reach.
 		Address string `toml:"address"`
 	} `toml:"cluster"`
+	Snapshots struct {
+		// Directory is empty for a node that keeps no snapshots.
+		Directory string `toml:"directory"`
+	} `toml:"snapshots"`
 	EmergencyAdmin struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
@@ -72,6 +76,9 @@ func Load(path string) (*File, error) {
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
 	report("cluster.address", checkClusterAddress(f.Cluster.Address))
+	if metadata.IsDefined("snapshots") {
+		report("snapshots.directory", checkSnapshotDirectory(f.Snapshots.Directory, f.DataDir))
+	}
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	f.EncryptionKey, err = readEncryptionKey(f.EncryptionKeyFile)
 	report("encryption_key_file", err)
@@ -91,6 +98,18 @@ func checkPath(path string) error {
 	}
 	if !filepath.IsAbs(path) {
 		return errors.New("not an absolute path")
+	}
+	return nil
+}
+
+// checkSnapshotDirectory refuses one in the data directory, which must be emptied before
+// a snapshot can be restored.
+func checkSnapshotDirectory(directory, dataDir string) error {
+	if err := checkPath(directory); err != nil {
+		return err
+	}
+	if within, err := filepath.Rel(dataDir, directory); err == nil && filepath.IsLocal(within) {
+		return errors.New("it must not be in data_dir, which has to be empty when a snapshot is restored")
 	}
 	return nil
 }

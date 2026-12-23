@@ -276,7 +276,7 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 			return unreadable
 		}
 		if err == nil {
-			if err := n.checkSecrets(); err != nil {
+			if err := n.state.checkSecrets(n.secrets); err != nil {
 				return err
 			}
 			n.ready.Store(true)

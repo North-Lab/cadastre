@@ -78,6 +78,10 @@
 {"writer":{"kind":"api-token","name":"tofu"},"settings":{"operation":"create-stale-answers","stale_answers":{"max_age":60}}}
 {"writer":{"kind":"api-token","name":"tofu"},"settings":{"operation":"replace-stale-answers","stale_answers":{"max_age":0}}}
 {"writer":{"kind":"emergency-admin","name":"admin"},"settings":{"operation":"take-over-stale-answers"}}
+{"writer":{"kind":"api-token","name":"tofu"},"settings":{"operation":"create-snapshot-schedule","snapshot_schedule":{"interval_hours":0,"keep":1}}}
+{"writer":{"kind":"api-token","name":"tofu"},"settings":{"operation":"reset-snapshot-schedule"}}
+{"writer":{"kind":"api-token","name":"tofu"},"settings":{"operation":"replace-snapshot-schedule","snapshot_schedule":{"interval_hours":12,"keep":14}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"settings":{"operation":"take-over-snapshot-schedule"}}
 {"writer":{"kind":"api-token","name":"tofu"},"zones":{"operation":"create-zone","zone":{"id":"z7","name":"2.0.192.in-addr.arpa","soa":{"primary_server":"ns1.home.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
 {"writer":{"kind":"api-token","name":"tofu"},"zones":{"operation":"create-record-set","record_set":{"id":"reverse","zone_id":"z3","name":"Reverse.owned.example","type":"A","ttl":60,"values":["192.0.2.7","192.0.2.8"],"reverse_records":true}}}
 {"writer":{"kind":"api-token","name":"tofu"},"zones":{"operation":"create-record-set","record_set":{"id":"ptr","zone_id":"z7","name":"8.2.0.192.in-addr.arpa","type":"PTR","ttl":60,"values":["hand.owned.example."]}}}

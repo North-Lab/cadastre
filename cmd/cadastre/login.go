@@ -15,6 +15,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/oidc"
 )
 
+var errSessionEnded = errors.New("your session has ended; run cadastre login")
+
 func loginCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("cadastre login", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -115,7 +117,7 @@ func status(ctx context.Context, stdout io.Writer) error {
 		return err
 	}
 	if session.StatusCode() == http.StatusUnauthorized {
-		return errors.New("your session has ended; run cadastre login")
+		return errSessionEnded
 	}
 	if session.JSON200 == nil {
 		return refusal(session.HTTPResponse, session.ApplicationproblemJSON403, session.ApplicationproblemJSON503)

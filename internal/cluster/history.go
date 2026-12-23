@@ -217,6 +217,8 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		return []audit.Object{clientAccessObject}, nil
 	case settings.CreateAuditRetention, settings.ReplaceAuditRetention, settings.ResetAuditRetention, settings.TakeOverAuditRetention:
 		return []audit.Object{auditRetentionObject}, nil
+	case settings.CreateSnapshotSchedule, settings.ReplaceSnapshotSchedule, settings.ResetSnapshotSchedule, settings.TakeOverSnapshotSchedule:
+		return []audit.Object{snapshotScheduleObject}, nil
 	case settings.CreateUpstream, settings.ReplaceUpstream, settings.DeleteUpstream, settings.TakeOverUpstream:
 		if change.Upstream != nil {
 			return []audit.Object{upstreamObject(*change.Upstream)}, nil
@@ -384,6 +386,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	if ownedSettings.AuditRetention {
 		owned = append(owned, auditRetentionObject)
 	}
+	if ownedSettings.SnapshotSchedule {
+		owned = append(owned, snapshotScheduleObject)
+	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
 	for _, network := range ownedNetworks {
 		owned = append(owned, networkObject(network))
@@ -467,6 +472,7 @@ var (
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
 	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
+	snapshotScheduleObject = audit.Object{Kind: audit.SnapshotSchedule, ID: settings.SnapshotScheduleID}
 	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
 
@@ -505,6 +511,8 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		value = staleAnswersValue{object.ID, s.settings.StaleAnswers()}
 	case audit.AuditRetention:
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
+	case audit.SnapshotSchedule:
+		value = snapshotScheduleValue{object.ID, s.settings.SnapshotSchedule()}
 	case audit.Network:
 		var network networks.Network
 		network, err = s.networks.Network(object.ID)
@@ -667,6 +675,11 @@ type sessionValue struct {
 type auditRetentionValue struct {
 	ID string `json:"id"`
 	settings.AuditRetention
+}
+
+type snapshotScheduleValue struct {
+	ID string `json:"id"`
+	settings.SnapshotSchedule
 }
 
 type nodeValue struct {

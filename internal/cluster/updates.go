@@ -103,22 +103,26 @@ func (n *Node) UpdateKey(name wire.Name) (wire.Key, error) {
 }
 
 func (n *Node) secretOf(key updatekeys.Key) ([]byte, error) {
-	secret, err := n.secrets.Open(updateKeySecret, key.SealedSecret)
+	return secretOf(key, n.secrets)
+}
+
+func secretOf(key updatekeys.Key, secrets *sealed.Box) ([]byte, error) {
+	secret, err := secrets.Open(updateKeySecret, key.SealedSecret)
 	if err != nil {
 		return nil, fmt.Errorf("the secret of the update key %q: %w", key.Name, err)
 	}
 	return secret, nil
 }
 
-// checkSecrets finds a secret that this node cannot decrypt.
-func (n *Node) checkSecrets() error {
-	if authority := n.state.nodes.Roster().Authority; authority.SealedKey != "" {
-		if _, err := authorityKey(authority, n.secrets); err != nil {
+// checkSecrets finds a secret in the state that cannot be decrypted.
+func (s *replicatedState) checkSecrets(secrets *sealed.Box) error {
+	if authority := s.nodes.Roster().Authority; authority.SealedKey != "" {
+		if _, err := authorityKey(authority, secrets); err != nil {
 			return err
 		}
 	}
-	for _, key := range n.state.updateKeys.Keys() {
-		if _, err := n.secretOf(key); err != nil {
+	for _, key := range s.updateKeys.Keys() {
+		if _, err := secretOf(key, secrets); err != nil {
 			return err
 		}
 	}

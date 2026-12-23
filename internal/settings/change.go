@@ -43,18 +43,24 @@ const (
 	ReplaceAuditRetention  Operation = "replace-audit-retention"
 	ResetAuditRetention    Operation = "reset-audit-retention"
 	TakeOverAuditRetention Operation = "take-over-audit-retention"
+
+	CreateSnapshotSchedule   Operation = "create-snapshot-schedule"
+	ReplaceSnapshotSchedule  Operation = "replace-snapshot-schedule"
+	ResetSnapshotSchedule    Operation = "reset-snapshot-schedule"
+	TakeOverSnapshotSchedule Operation = "take-over-snapshot-schedule"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
 // must be able to read what an older version wrote. The writer chooses the ID
 // of a new object, because every node must give it the same one.
 type Change struct {
-	Operation      Operation       `json:"operation"`
-	Upstream       *Upstream       `json:"upstream,omitempty"`
-	ForwardingRule *ForwardingRule `json:"forwarding_rule,omitempty"`
-	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
-	StaleAnswers   *StaleAnswers   `json:"stale_answers,omitempty"`
-	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
+	Operation        Operation         `json:"operation"`
+	Upstream         *Upstream         `json:"upstream,omitempty"`
+	ForwardingRule   *ForwardingRule   `json:"forwarding_rule,omitempty"`
+	ClientAccess     *ClientAccess     `json:"client_access,omitempty"`
+	StaleAnswers     *StaleAnswers     `json:"stale_answers,omitempty"`
+	AuditRetention   *AuditRetention   `json:"audit_retention,omitempty"`
+	SnapshotSchedule *SnapshotSchedule `json:"snapshot_schedule,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -73,6 +79,8 @@ func (c Change) Check() error {
 		return c.StaleAnswers.Check()
 	case CreateAuditRetention, ReplaceAuditRetention:
 		return c.AuditRetention.Check()
+	case CreateSnapshotSchedule, ReplaceSnapshotSchedule:
+		return c.SnapshotSchedule.Check()
 	}
 	return nil
 }
@@ -91,7 +99,10 @@ func (c Change) checkForm() error {
 		hasObject = c.StaleAnswers != nil
 	case CreateAuditRetention, ReplaceAuditRetention:
 		hasObject = c.AuditRetention != nil
-	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers, ResetAuditRetention, TakeOverAuditRetention:
+	case CreateSnapshotSchedule, ReplaceSnapshotSchedule:
+		hasObject = c.SnapshotSchedule != nil
+	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers, ResetAuditRetention, TakeOverAuditRetention,
+		ResetSnapshotSchedule, TakeOverSnapshotSchedule:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -132,6 +143,9 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	}
 	ofRetention := func(r AuditRetention, err error) (Change, error) {
 		return Change{Operation: c.Operation, AuditRetention: &r}, err
+	}
+	ofSchedule := func(w SnapshotSchedule, err error) (Change, error) {
+		return Change{Operation: c.Operation, SnapshotSchedule: &w}, err
 	}
 	switch c.Operation {
 	case CreateUpstream:
@@ -174,6 +188,14 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 		return ofRetention(s.retention.takeOver(writer))
 	case ResetAuditRetention:
 		return Change{Operation: c.Operation}, s.retention.reset(writer)
+	case CreateSnapshotSchedule:
+		return ofSchedule(s.schedule.create(c.SnapshotSchedule.ownedBy(writer)))
+	case ReplaceSnapshotSchedule:
+		return ofSchedule(s.schedule.replace(c.SnapshotSchedule.ownedBy(writer)))
+	case TakeOverSnapshotSchedule:
+		return ofSchedule(s.schedule.takeOver(writer))
+	case ResetSnapshotSchedule:
+		return Change{Operation: c.Operation}, s.schedule.reset(writer)
 	default:
 		return Change{}, unknownChange(c.Operation)
 	}
@@ -214,6 +236,7 @@ type Owned struct {
 	Upstreams                                  []Upstream
 	ForwardingRules                            []ForwardingRule
 	ClientAccess, StaleAnswers, AuditRetention bool
+	SnapshotSchedule                           bool
 }
 
 // OwnedBy lists what RenameOwner would change.
@@ -223,6 +246,7 @@ func (s *Store) OwnedBy(owner owners.Owner) Owned {
 	return Owned{
 		Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner),
 		ClientAccess: s.access.isOwnedBy(owner), StaleAnswers: s.stale.isOwnedBy(owner), AuditRetention: s.retention.isOwnedBy(owner),
+		SnapshotSchedule: s.schedule.isOwnedBy(owner),
 	}
 }
 
@@ -234,6 +258,7 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.access.renameOwner(from, to)
 	s.stale.renameOwner(from, to)
 	s.retention.renameOwner(from, to)
+	s.schedule.renameOwner(from, to)
 }
 
 func (s *Store) createAccess(wanted ClientAccess) (created ClientAccess, err error) {

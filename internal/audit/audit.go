@@ -56,6 +56,7 @@ const (
 	DefaultFilteringPolicy Kind = "default-filtering-policy"
 	Blocklist              Kind = "blocklist"
 	AuditRetention         Kind = "audit-retention"
+	SnapshotSchedule       Kind = "snapshot-schedule"
 	APIToken               Kind = "api-token"
 	UpdateKey              Kind = "update-key"
 	IdentityProvider       Kind = "identity-provider"

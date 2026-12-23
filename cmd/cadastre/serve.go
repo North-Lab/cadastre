@@ -27,6 +27,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/lookup"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/sealed"
+	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/update"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -118,9 +119,13 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	transport := lookup.Transport(own.answer)
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
+	saved := snapshots.New(snapshots.Options{
+		Directory: settings.Snapshots.Directory, NodeID: settings.Node.ID, Version: version(), Source: node, Log: log,
+	})
+
 	server := &http.Server{
 		Handler: api.New(api.Options{
-			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Transport: transport,
+			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Snapshots: saved, Transport: transport,
 		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
@@ -140,7 +145,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, &own, lists, log); err != nil {
+		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, &own, lists, saved, log); err != nil {
 			stopped <- err
 		}
 	})
@@ -188,7 +193,7 @@ func stopServing(server *http.Server, log *slog.Logger) {
 // serveDNS answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, log *slog.Logger) error {
+func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, saved *snapshots.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if err != nil {
@@ -208,8 +213,11 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	}
 
 	defer lists.Wait()
+	var schedule sync.WaitGroup
+	defer schedule.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	schedule.Go(func() { saved.Run(ctx, settings.SnapshotSchedule) })
 	elsewhere := forward.New(ctx, settings, log)
 	own.start(query.Unfiltered(zones, elsewhere))
 	// Queries wait for this too, or blocked names would be answered at first.
