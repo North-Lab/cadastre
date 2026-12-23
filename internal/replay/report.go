@@ -95,9 +95,5 @@ func (a answer) withAliases() string {
 	if len(a.aliases) == 0 {
 		return a.String()
 	}
-	names := make([]string, len(a.aliases))
-	for i, alias := range a.aliases {
-		names[i] = alias.ZoneFileText()
-	}
-	return a.String() + " through " + strings.Join(names, ", ")
+	return a.String() + " through " + joinNames(a.aliases)
 }

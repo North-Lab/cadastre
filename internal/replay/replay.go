@@ -97,34 +97,51 @@ func (r *replayer) compare(ctx context.Context, q Question) difference {
 func (r *replayer) compareOnce(ctx context.Context, q Question) difference {
 	old, new := r.ask(ctx, q)
 	d := difference{q, compare(old, new), old, new}
-	if d.cause == rotatingAddresses {
+	if d.cause == rotatingAddresses || d.cause.isAboutValues() {
 		// Behind a CNAME in a zone of the server, only the target's own answer says
 		// whether that is in such a zone too.
-		d.old, d.new = r.withTarget(ctx, r.old, old, q.Type), r.withTarget(ctx, r.new, new, q.Type)
+		d.old, d.new = r.withTargets(ctx, r.old, old, q.Type), r.withTargets(ctx, r.new, new, q.Type)
 		d.cause = compare(d.old, d.new)
 	}
 	return d
 }
 
-// withTarget finds out whether the values behind a CNAME are the server's own. If
-// it does not say, it returns that failure instead, so that it is reported.
-func (r *replayer) withTarget(ctx context.Context, server wire.Client, a answer, recordType wire.Type) answer {
-	if !a.authoritative || len(a.aliases) == 0 {
+// withTargets finds out which CNAMEs of an answer are the server's own, and whether
+// the values behind them are. If it does not say, withTargets returns that failure
+// instead, so that it is reported.
+func (r *replayer) withTargets(ctx context.Context, server wire.Client, a answer, recordType wire.Type) answer {
+	if len(a.ownAliases) == 0 {
 		return a
 	}
-	q := Question{a.aliases[len(a.aliases)-1], recordType}
+	last := len(a.aliases) - 1
+	for i, alias := range a.aliases {
+		// Behind a CNAME of someone else, only the end can be the server's own again.
+		if i >= len(a.ownAliases) && i < last {
+			continue
+		}
+		target := r.askTarget(ctx, server, Question{alias, recordType})
+		switch {
+		case target.err != nil || target.isError():
+			target.target = alias
+			return target
+		case i == last:
+			a.ownValues = target.authoritative
+		case target.authoritative:
+			a.ownAliases = a.aliases[:i+2]
+		}
+	}
+	return a
+}
+
+// askTarget asks one server, and once more if it does not answer.
+func (r *replayer) askTarget(ctx context.Context, server wire.Client, q Question) answer {
 	var target answer
 	for range attempts {
 		if target = r.askInTurn(ctx, server, q); target.err == nil {
 			break
 		}
 	}
-	if target.err != nil || target.isError() {
-		target.target = q.Name
-		return target
-	}
-	a.ownValues = target.authoritative
-	return a
+	return target
 }
 
 func (r *replayer) askInTurn(ctx context.Context, server wire.Client, q Question) answer {

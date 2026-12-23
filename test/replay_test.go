@@ -1,9 +1,11 @@
 package test
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,6 +201,9 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 	service := func(name, hint string, port string) func(harness.UpstreamQuery) *dnsmessage.Message {
 		return replying(rawRecord(name, typeHTTPS, 60, "\x00\x01\x00\x00\x03\x00\x02"+port+"\x00\x04\x00\x04"+hint))
 	}
+	service6 := func(name, hint string) func(harness.UpstreamQuery) *dnsmessage.Message {
+		return replying(rawRecord(name, typeHTTPS, 60, "\x00\x01\x00\x00\x06\x00\x10"+hint+strings.Repeat("\x00", 12)+"\x01"))
+	}
 	encrypted := func(hint, key string) func(harness.UpstreamQuery) *dnsmessage.Message {
 		return replying(rawRecord("ech.example.", typeHTTPS, 60, "\x00\x01\x00\x00\x04\x00\x04"+hint+"\x00\x05\x00\x03"+key))
 	}
@@ -209,6 +214,8 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 		"port.example. HTTPS":  service("port.example.", "\xc0\x00\x02\x01", "\x01\xbb"),
 		"local.example. HTTPS": service("local.example.", "\xc0\xa8\x01\x01", "\x01\xbb"),
 		"ech.example. HTTPS":   encrypted("\xc0\x00\x02\x01", "abc"),
+		"web6.example. HTTPS":  service6("web6.example.", "\x2a\x00\x01"),
+		"ula.example. HTTPS":   service6("ula.example.", "\xfd\x00\x01"),
 		"int. SOA":             authoritative(replying(soaRecord("int.", 60, 60))),
 	})
 	flaky := false
@@ -219,6 +226,8 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 		"port.example. HTTPS":  service("port.example.", "\xc0\x00\x02\x02", "\x01\xbc"),
 		"local.example. HTTPS": service("local.example.", "\xc0\xa8\x01\x02", "\x01\xbb"),
 		"ech.example. HTTPS":   encrypted("\xc0\x00\x02\x02", "xyz"),
+		"web6.example. HTTPS":  service6("web6.example.", "\x2a\x00\x02"),
+		"ula.example. HTTPS":   service6("ula.example.", "\xfd\x00\x02"),
 		"int. SOA": func(q harness.UpstreamQuery) *dnsmessage.Message {
 			soa := soaRecord("int.", 60, 60)
 			soa.Body.(*dnsmessage.SOAResource).Serial = 9
@@ -231,13 +240,14 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 			return q.Negative(dnsmessage.RCodeNameError)
 		},
 	})
-	file := capture(t, "cdn.example A", "alias.int A", "web.example 65", "port.example HTTPS", "local.example HTTPS", "ech.example HTTPS", "int SOA", "flaky.example A")
+	file := capture(t, "cdn.example A", "alias.int A", "web.example 65", "port.example HTTPS", "local.example HTTPS", "ech.example HTTPS", "web6.example HTTPS", "ula.example HTTPS", "int SOA", "flaky.example A")
 	result := replay(t, old.address, new.address, file)
 	requireReport(t, result, 3,
 		`different-local-answer local.example. HTTPS 1 . port="443" ipv4hint="192.168.1.1" => 1 . port="443" ipv4hint="192.168.1.2"`,
+		`different-local-answer ula.example. HTTPS 1 . ipv6hint="fd00:100::1" => 1 . ipv6hint="fd00:200::1"`,
 		`different-answer port.example. HTTPS 1 . port="443" => 1 . port="444" # old: 1 . port="443" ipv4hint="192.0.2.1"; new: 1 . port="444" ipv4hint="192.0.2.2"`,
 	)
-	requireText(t, result.Stdout, "# Same answer: 38\n", "rotating public addresses: 3\n", "through other aliases: 1\n", "gone when asked again: 1\n")
+	requireText(t, result.Stdout, "# Same answer: 38\n", "rotating public addresses: 4\n", "through other aliases: 1\n", "gone when asked again: 1\n")
 	if strings.Contains(result.Stdout, "cdn.example") {
 		t.Errorf("expected differences are listed:\n%s", result.Stdout)
 	}
@@ -253,6 +263,7 @@ func TestReplayReportsOnlyDifferencesThatAreNotAccepted(t *testing.T) {
 		"tv.int. A":        replying(address("tv.int.", "192.168.1.7")),
 		"x.ads.example. A": replying(addressRecord("x.ads.example.", 60, 1)),
 		"ads.example. A":   replying(addressRecord("ads.example.", 60, 1)),
+		"gone.example. A":  replying(addressRecord("gone.example.", 60, 1)),
 	})
 	new := startServer(t, answers{
 		"nas.int. A":       replying(address("nas.int.", "192.168.1.6")),
@@ -260,14 +271,14 @@ func TestReplayReportsOnlyDifferencesThatAreNotAccepted(t *testing.T) {
 		"x.ads.example. A": replying(address("x.ads.example.", "0.0.0.0")),
 		"ads.example. A":   replying(address("ads.example.", "0.0.0.0")),
 	})
-	file := capture(t, "nas.int A", "tv.int A", "x.ads.example A", "ads.example A")
+	file := capture(t, "nas.int A", "tv.int A", "x.ads.example A", "ads.example A", "gone.example A")
 	first := replay(t, old.address, new.address, file)
-	if first.Code != 3 || len(reported(first)) != 4 {
+	if first.Code != 3 || len(reported(first)) != 5 {
 		t.Fatalf("%+v", first)
 	}
 	again := replay(t, old.address, new.address, "-accept", writeFile(t, "accepted", first.Stdout), file)
 	requireReport(t, again, 0)
-	requireText(t, again.Stdout, "# Accepted: 4\n")
+	requireText(t, again.Stdout, "# Accepted: 5\n")
 
 	accepted := writeFile(t, "accepted", `
 # The NAS moved.
@@ -322,43 +333,47 @@ func TestReplayOnlySendsOrdinaryQueriesAndSkipsOtherOnes(t *testing.T) {
 
 func TestReplayKeepsToItsRate(t *testing.T) {
 	t.Parallel()
-	lost := false
-	alias := func(last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
-		return authoritative(replying(cname("alias.int.", 60, "cdn.example."), addressRecord("cdn.example.", 60, last)))
-	}
-	old := startServer(t, answers{
-		"a.example. A":   replying(address("a.example.", "192.168.1.1")),
-		"b.example. A":   replying(address("b.example.", "192.168.1.1")),
-		"alias.int. A":   alias(1),
-		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 1)),
-	})
-	new := startServer(t, answers{
-		"alias.int. A":   alias(2),
-		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 2)),
-		"lost.example. A": func(q harness.UpstreamQuery) *dnsmessage.Message {
+	// There are several of each kind of extra question, so that a kind that does not
+	// wait for its turn saves more time than the process needs to start.
+	const each = 5
+	old, new := answers{}, answers{}
+	var questions []string
+	for i := range each {
+		differs, alias, target, lossy := fmt.Sprintf("differs%d.example.", i), fmt.Sprintf("alias%d.int.", i), fmt.Sprintf("cdn%d.example.", i), fmt.Sprintf("lost%d.example.", i)
+		questions = append(questions, differs+" A", alias+" A", lossy+" A")
+		old[differs+" A"] = replying(address(differs, "192.168.1.1"))
+		for last, server := range map[byte]answers{1: old, 2: new} {
+			server[alias+" A"] = authoritative(replying(cname(alias, 60, target), addressRecord(target, 60, last)))
+			server[target+" A"] = replying(addressRecord(target, 60, last))
+		}
+		lost := false
+		new[lossy+" A"] = func(q harness.UpstreamQuery) *dnsmessage.Message {
 			if lost = !lost; lost {
 				return nil
 			}
 			return q.Negative(dnsmessage.RCodeNameError)
-		},
-	})
-	const rate = 50
+		}
+	}
+	oldServer, newServer := startServer(t, old), startServer(t, new)
+	const rate = 25
 	start := time.Now()
-	result := harness.Run(t, "", "replay", "-old", old.address, "-new", new.address, "-rate", "50", "-timeout", "200ms",
-		capture(t, "a.example A", "b.example A", "alias.int A", "lost.example A"))
+	result := harness.Run(t, "", "replay", "-old", oldServer.address, "-new", newServer.address, "-rate", strconv.Itoa(rate), "-timeout", "200ms", capture(t, questions...))
 	took := time.Since(start)
-	if result.Code != 3 || len(reported(result)) != 2 {
+	if result.Code != 3 || len(reported(result)) != each {
 		t.Errorf("%+v", result)
 	}
-	requireText(t, result.Stdout, "rotating public addresses: 1\n")
-	// The fake records no question for the root's NS, so the first check is not here.
-	asked := max(len(old.queries()), len(new.queries()))
-	const captured, special, twice, targets, lostOnce = 4, 37, 2, 1, 1
-	if want := captured + special + twice + targets + lostOnce; asked != want {
-		t.Errorf("a server was asked %d questions, want %d", asked, want)
+	requireText(t, result.Stdout, fmt.Sprintf("rotating public addresses: %d\n", each))
+	const captured, special, askedAgain, retries, targets = 3 * each, 37, each, each, each
+	// The fake records no question for the root's NS, which is the first check.
+	if asked, want := len(oldServer.queries()), captured+special+askedAgain+targets; asked != want {
+		t.Errorf("the old server was asked %d questions, want %d", asked, want)
 	}
-	if least := time.Duration(asked-1) * time.Second / rate; took < least {
-		t.Errorf("%d questions at %d a second took %s, want at least %s", asked, rate, took, least)
+	if asked, want := len(newServer.queries()), captured+special+askedAgain+targets+retries; asked != want {
+		t.Errorf("the new server was asked %d questions, want %d", asked, want)
+	}
+	const turns = 1 + captured + special + askedAgain + retries + 2*targets
+	if least := turns * time.Second / rate; took < least {
+		t.Errorf("%d turns at %d a second took %s, want at least %s", turns, rate, took, least)
 	}
 }
 
@@ -563,4 +578,57 @@ func TestAcceptedLinesCoverNoMoreThanTheySay(t *testing.T) {
 	accepted := writeFile(t, "accepted", strings.ReplaceAll(first.Stdout, `=> "c"`, `=> "c"  # a comment`))
 	requireReport(t, replay(t, old.address, new.address, "-accept", accepted, captured, capture(t, "other.example A")), 3,
 		"missing-name-on-new other.example. A # old: 192.0.2.1; new: NXDOMAIN")
+}
+
+func TestAcceptedDifferenceComesBackWhenAZoneOfTheServerChanges(t *testing.T) {
+	t.Parallel()
+	const typeHTTPS = dnsmessage.TypeHTTPS
+	hint := func(name string, port, last byte) dnsmessage.Resource {
+		return rawRecord(name, typeHTTPS, 60, "\x00\x01\x00\x00\x03\x00\x02\x01"+string([]byte{port})+"\x00\x04\x00\x04\xc0\x00\x02"+string([]byte{last}))
+	}
+	old := startServer(t, answers{
+		"shop.int. A":     replying(address("shop.int.", "192.168.1.5")),
+		"moved.int. A":    authoritative(replying(cname("moved.int.", 60, "a.int."), addressRecord("a.int.", 60, 1))),
+		"a.int. A":        authoritative(replying(addressRecord("a.int.", 60, 1))),
+		"port.int. HTTPS": replying(hint("port.int.", 1, 1)),
+		"far.int. A":      replying(address("far.int.", "192.168.1.5")),
+		"both.int. A":     authoritative(replying(cname("both.int.", 60, "mid.int."), cname("mid.int.", 60, "a.example."), addressRecord("a.example.", 60, 1))),
+		"mid.int. A":      authoritative(replying(cname("mid.int.", 60, "a.example."), addressRecord("a.example.", 60, 1))),
+		"a.example. A":    replying(addressRecord("a.example.", 60, 1)),
+	})
+	// far is the target that the new server's own zone gives for web.far.int, and last
+	// the end of every address in its zone.
+	run := func(far string, last byte, args ...string) harness.Result {
+		farAnswer := []dnsmessage.Resource{cname("web.far.int.", 60, far), addressRecord(far, 60, last)}
+		new := startServer(t, answers{
+			"shop.int. A":     authoritative(replying(cname("shop.int.", 60, "web.int."), addressRecord("web.int.", 60, last))),
+			"moved.int. A":    authoritative(replying(cname("moved.int.", 60, "web.int."), addressRecord("web.int.", 60, last))),
+			"web.int. A":      authoritative(replying(addressRecord("web.int.", 60, last))),
+			"port.int. HTTPS": authoritative(replying(cname("port.int.", 60, "web.int."), hint("web.int.", 2, last))),
+			"web.int. HTTPS":  authoritative(replying(hint("web.int.", 2, last))),
+			"far.int. A":      authoritative(replying(append([]dnsmessage.Resource{cname("far.int.", 60, "web.far.int.")}, farAnswer...)...)),
+			"web.far.int. A":  authoritative(replying(farAnswer...)),
+			far + " A":        replying(addressRecord(far, 60, last)),
+			"both.int. A":     authoritative(replying(cname("both.int.", 60, "mid.int."), cname("mid.int.", 60, "b.example."), addressRecord("b.example.", 60, last))),
+			"mid.int. A":      authoritative(replying(cname("mid.int.", 60, "b.example."), addressRecord("b.example.", 60, last))),
+			"b.example. A":    replying(addressRecord("b.example.", 60, last)),
+		})
+		return replay(t, old.address, new.address, append(args, capture(t, "shop.int A", "moved.int A", "port.int HTTPS", "far.int A", "both.int A"))...)
+	}
+	first := run("cdn.example.", 2)
+	requireReport(t, first, 3,
+		"different-local-answer both.int. A (public-address) behind mid.int., a.example. => (public-address) behind mid.int., b.example. # old: 192.0.2.1; new: 192.0.2.2",
+		"different-local-answer far.int. A 192.168.1.5 => (public-address) behind web.far.int., cdn.example. # old: 192.168.1.5; new: 192.0.2.2",
+		"different-local-answer moved.int. A 192.0.2.1 => 192.0.2.2",
+		`different-local-answer port.int. HTTPS 1 . port="257" => 1 . port="258" ipv4hint="192.0.2.2" # old: 1 . port="257" ipv4hint="192.0.2.1"; new: 1 . port="258" ipv4hint="192.0.2.2"`,
+		"different-local-answer shop.int. A 192.168.1.5 => 192.0.2.2",
+	)
+	accepted := writeFile(t, "accepted", first.Stdout)
+	requireReport(t, run("cdn.example.", 2, "-accept", accepted), 0)
+	requireReport(t, run("other.example.", 3, "-accept", accepted), 3,
+		"different-local-answer far.int. A 192.168.1.5 => (public-address) behind web.far.int., other.example. # old: 192.168.1.5; new: 192.0.2.3",
+		"different-local-answer moved.int. A 192.0.2.1 => 192.0.2.3",
+		`different-local-answer port.int. HTTPS 1 . port="257" => 1 . port="258" ipv4hint="192.0.2.3" # old: 1 . port="257" ipv4hint="192.0.2.1"; new: 1 . port="258" ipv4hint="192.0.2.3"`,
+		"different-local-answer shop.int. A 192.168.1.5 => 192.0.2.3",
+	)
 }

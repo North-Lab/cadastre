@@ -31,6 +31,9 @@ type answer struct {
 	blocked   bool
 	values    []value
 	aliases   []wire.Name
+	// ownAliases are those of the aliases, from the first one, that CNAMEs in the
+	// server's zones point to.
+	ownAliases []wire.Name
 	// target is set if this is what the server said about the target of an alias.
 	target wire.Name
 }
@@ -59,8 +62,11 @@ func answerOf(q Question, response wire.Response, err error) answer {
 	}
 	slices.SortFunc(a.values, func(x, y value) int { return strings.Compare(x.text, y.text) })
 	a.values = slices.CompactFunc(a.values, func(x, y value) bool { return x.text == y.text })
-	// Behind a CNAME, the server says only that the CNAME comes from its zone.
-	a.ownValues = a.authoritative && len(a.aliases) == 0
+	if a.authoritative {
+		// Behind a CNAME, the server says only that the first CNAME comes from its zone.
+		a.ownValues = len(a.aliases) == 0
+		a.ownAliases = a.aliases[:min(1, len(a.aliases))]
+	}
 	a.blocked = response.Blocked || isBlocked(q, response)
 	return a
 }
@@ -147,15 +153,15 @@ func (a answer) String() string {
 	}
 }
 
-// lasting is String without what can change by itself between two runs. The CNAME
-// of a zone does not, so it is there when the addresses behind it are not.
+// lasting is String without what can change by itself between two runs. The CNAMEs
+// of a zone do not, so they are there when the values behind them are not its own.
 func (a answer) lasting() string {
 	if a.ownValues || a.err != nil || len(a.values) == 0 {
 		return a.String()
 	}
 	text := strings.Join(a.steady(), ", ")
-	if a.authoritative && !a.hasLocalAddress() {
-		text += escapeComment(" behind " + a.aliases[0].ZoneFileText())
+	if len(a.ownAliases) > 0 {
+		text += escapeComment(" behind " + joinNames(a.ownAliases))
 	}
 	return text
 }
@@ -207,7 +213,7 @@ func compare(old, new answer) Cause {
 	if cause := missingRecords.of(len(old.values) == 0, len(new.values) == 0); cause != same {
 		return cause
 	}
-	if old.isLocal() || new.isLocal() || old.hasOtherLocalAlias(new) {
+	if old.isLocal() || new.isLocal() || old.hasOtherOwnAlias(new) {
 		return DifferentLocalAnswer
 	}
 	if slices.Equal(old.steady(), new.steady()) {
@@ -216,8 +222,17 @@ func compare(old, new answer) Cause {
 	return DifferentAnswer
 }
 
-// hasOtherLocalAlias reports whether both servers have the name as a CNAME in a
-// zone of their own, but with different targets.
-func (a answer) hasOtherLocalAlias(other answer) bool {
-	return a.authoritative && other.authoritative && len(a.aliases) > 0 && len(other.aliases) > 0 && a.aliases[0] != other.aliases[0]
+// hasOtherOwnAlias reports whether both servers have a CNAME in a zone of their own
+// at the same place of the chain, but with different targets.
+func (a answer) hasOtherOwnAlias(other answer) bool {
+	both := min(len(a.ownAliases), len(other.ownAliases))
+	return !slices.Equal(a.ownAliases[:both], other.ownAliases[:both])
+}
+
+func joinNames(names []wire.Name) string {
+	texts := make([]string, len(names))
+	for i, name := range names {
+		texts[i] = name.ZoneFileText()
+	}
+	return strings.Join(texts, ", ")
 }

@@ -162,19 +162,20 @@ func (d Data) WithoutChangingParameters(keepHint func(netip.Addr) bool) Data {
 	if service == nil {
 		return d
 	}
+	withoutChanging := func(hints []netip.Addr) []netip.Addr {
+		return slices.DeleteFunc(hints, func(hint netip.Addr) bool { return !keepHint(hint) })
+	}
 	var kept []svcb.Pair
 	for _, parameter := range service.Value {
 		switch hints := parameter.(type) {
 		case *svcb.ECHCONFIG:
 			continue
 		case *svcb.IPV4HINT:
-			hints.Hint = slices.DeleteFunc(hints.Hint, func(hint netip.Addr) bool { return !keepHint(hint) })
-			if len(hints.Hint) == 0 {
+			if hints.Hint = withoutChanging(hints.Hint); len(hints.Hint) == 0 {
 				continue
 			}
 		case *svcb.IPV6HINT:
-			hints.Hint = slices.DeleteFunc(hints.Hint, func(hint netip.Addr) bool { return !keepHint(hint) })
-			if len(hints.Hint) == 0 {
+			if hints.Hint = withoutChanging(hints.Hint); len(hints.Hint) == 0 {
 				continue
 			}
 		}

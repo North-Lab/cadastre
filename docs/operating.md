@@ -725,7 +725,7 @@ A line has a cause, a name and a type. `*.` in front of a name means every name 
 different-local-answer www.example.com. A 192.168.1.5 => (public-address) # old: 192.168.1.5; new: 192.0.2.80
 ```
 
-If a zone of the server has the name as a CNAME, `behind` and its target follow. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
+If a zone of the server has the name as a CNAME, `behind` and its target follow, with the next target too if that is a CNAME in such a zone, and so on. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
 
 ## Use OpenTofu
 
