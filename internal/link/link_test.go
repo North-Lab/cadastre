@@ -23,7 +23,7 @@ func start(t *testing.T, at *clock, roster *Roster) *Link {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLink(listener, slog.New(slog.DiscardHandler), at.now)
+	l := New(listener, slog.New(slog.DiscardHandler), at.now)
 	t.Cleanup(func() { l.Close() })
 	if roster != nil {
 		l.Update(*roster)

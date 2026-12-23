@@ -127,7 +127,21 @@ Removing a node does not protect against someone who has stolen its disk with th
 
 **Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
 
-**Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
+## When nodes fail
+
+**When one of three nodes is lost,** the other two go on. If it was the leader, a change waits a few seconds until they have another one. You need not do anything. When the node comes back, it catches up by itself. An answer of 503 that says that a change may have been made or not is for one that was under way at that moment: read the object, and send the change again if it is not there.
+
+**Without quorum,** which is when a node reaches too few others or too few of them can take changes, it keeps answering from its last known state, and refuses changes with 503. `/v1/status` then has `"quorum": false`, [`cadastre_node_has_quorum`](#metrics) is 0, and the log has `this node has no quorum`. That is also so after a restart: the node waits 5 seconds for the others, and then answers. Only a node that has just joined, and never had the whole state, waits until it reaches the leader.
+
+While a node is cut off, it does not hear what the others change. So it can give old answers, and accept an API token that was revoked or a session that was ended, until it is back or they expire. Nobody can change anything with them there, only read. If a token has leaked and that matters, stop the node.
+
+**After a split of the network** the larger side goes on, and the smaller one is without quorum. When they are together again, the smaller side gets what it missed. No change that was acknowledged is lost.
+
+**Replace a dead node** while the others run. [Remove it](#run-three-nodes) through one of them, then join a new one with a new token. It can have the same `node.id`, with an empty `data_dir`. Do that soon, because with two nodes left, both are needed for changes.
+
+**A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one. If too few nodes with room are left, only the leader reports that there is no quorum, once a change has waited 10 seconds. The others still report one, because they reach the leader, so ask every node.
+
+**Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what). A node whose clock is off by more than about 5 minutes refuses signed DNS updates and zone transfers with [`BADTIME`](#let-dns-software-change-records), so a tool such as external-dns stops working through it. With more than a month between them, the nodes refuse each other. So keep the clocks right with NTP.
 
 ## The encryption key
 
@@ -203,7 +217,7 @@ Replace the certificate and key files. New connections use them at once, with no
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
-`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. `/v1/status` leaves out `leader_id` while there is no leader. Every other request without valid credentials answers 401.
+`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the cluster can make changes, as far as the node knows, and `leader_id` is left out while the node reaches no leader. Every other request without valid credentials answers 401.
 
 ## Create an API token
 
@@ -227,7 +241,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
-**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once, but on a node that is [cut off](#when-nodes-fail) only when that is back. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
 
 ```sh
 curl --user admin -X POST https://dns-1.example.com:8443/v1/api-tokens/TOKEN_ID/takeover
@@ -259,7 +273,7 @@ People log in with an identity provider that speaks OpenID Connect and offers th
    cadastre status
    ```
 
-`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+`cadastre status` shows the node, whether it has a [quorum](#when-nodes-fail), and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
 
 | `cadastre login` flag | Environment variable | Meaning |
 |---|---|---|
@@ -1259,6 +1273,7 @@ Two upstreams can have the same server, under two names. A question then counts 
 | `cadastre_snapshot_scheduled_timestamp_seconds` | When the node took its latest scheduled snapshot. |
 | `cadastre_node_ready` | 1 once the node has loaded its state. |
 | `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
+| `cadastre_node_has_quorum` | 1 while the cluster can make changes, as far as the node knows. It is the `quorum` of `/v1/status`. When [disks are full](#when-nodes-fail), only the leader may know that there is none. |
 | `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
 | `cadastre_raft_has_leader`, `cadastre_cluster_nodes`, `cadastre_raft_term` | Whether the node knows a leader, how many nodes there are, and a number that rises with each election. |
 | `cadastre_raft_commit_index`, `cadastre_raft_applied_index` | The last change that the cluster committed and that the node applied. |
@@ -1327,4 +1342,4 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 
 ## Logs
 
-The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `the node could not record which changes are committed` means that a write to `data_dir` failed: if the node starts without a quorum before one works again, its answers are older than they need to be. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version. `the node starts from an older snapshot and its log, because it cannot read a newer one` has the reason in `error`. This is about a snapshot that the node keeps for itself in `data_dir`, not one [that you take](#take-snapshots). If it is from a newer version of Cadastre, run that. Otherwise it is damaged: the node made up for it from its log, but check the disk, which may be failing.

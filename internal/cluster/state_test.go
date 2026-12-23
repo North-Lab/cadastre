@@ -40,13 +40,18 @@ func newState() *replicatedState {
 	return newReplicatedState(events.NewStream(), slog.New(slog.DiscardHandler))
 }
 
-func open(t *testing.T, dataDir string, encryptionKey byte) *Node {
+func newSecrets(t *testing.T, key byte) *sealed.Box {
 	t.Helper()
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{encryptionKey}, 32))
+	secrets, err := sealed.NewBox(bytes.Repeat([]byte{key}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: secrets, Events: events.NewStream(), Log: slog.New(slog.DiscardHandler)})
+	return secrets
+}
+
+func open(t *testing.T, dataDir string, encryptionKey byte) *Node {
+	t.Helper()
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, encryptionKey), Events: events.NewStream(), Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +65,13 @@ func openReady(t *testing.T, dataDir string) *Node {
 		t.Fatal(err)
 	}
 	return node
+}
+
+// homeZone creates the zone that address adds to.
+func homeZone() zones.Change {
+	return zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}
 }
 
 func address(id, name, value string) zones.Change {
@@ -78,9 +90,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}})
+	change(homeZone())
 	change(address("1", "before.home.example", "192.0.2.1"))
 	if _, err := node.ChangeTokens(origin, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
@@ -338,9 +348,7 @@ func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 		return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Zones: &c})
 	}
 	old := owners.Owner{}
-	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}}, old); err != nil {
+	if err := apply(homeZone(), old); err != nil {
 		t.Fatal(err)
 	}
 	deletion := zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z"}}

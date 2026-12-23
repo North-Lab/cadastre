@@ -119,7 +119,7 @@ func TestHistoryGoesOnTheSameAfterASnapshot(t *testing.T) {
 	if err := applyEntry(t, applied, logEntry{Origin: origin, Time: at, Settings: &limits}); err != nil {
 		t.Fatal(err)
 	}
-	zone := zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}}}
+	zone := homeZone()
 	if err := applyEntry(t, applied, logEntry{Origin: origin, Time: at, Zones: &zone}); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestHugeValueDoesNotPushOutTheHistory(t *testing.T) {
 		}
 	}
 	apply(logEntry{Settings: &settings.Change{Operation: settings.CreateAuditRetention, AuditRetention: &settings.AuditRetention{MaxAgeDays: 90, MaxSizeMiB: 1}}})
-	apply(logEntry{Zones: &zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}}}})
+	apply(logEntry{Zones: new(homeZone())})
 	padded := func(operation zones.Operation, issuer string) logEntry {
 		return logEntry{Zones: &zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
 			ID: "r", ZoneID: "z", Name: "home.example", Type: "CAA", TTL: 60, Values: []string{"0 issue" + strings.Repeat(" ", 600_000) + issuer},

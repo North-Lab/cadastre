@@ -41,6 +41,7 @@ var (
 	stateStopped = describe("replicated_state_stopped", "Whether the node met a change that it cannot read, and applies no more.")
 	raftState    = describe("raft_state", "1 for the state that Raft has on this node, and 0 for the others.", "state")
 	raftLeader   = describe("raft_has_leader", "Whether the node knows a leader.")
+	nodeQuorum   = describe("node_has_quorum", "Whether the cluster can make changes, as far as the node knows.")
 	raftTerm     = describe("raft_term", "The current Raft term, which rises with each election.")
 	raftCommit   = describe("raft_commit_index", "The index of the last committed change that the node knows.")
 	raftApplied  = describe("raft_applied_index", "The index of the last change that the node applied.")
@@ -83,6 +84,7 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 		gauge(raftState, truth(name == health.State), name)
 	}
 	gauge(raftLeader, truth(health.HasLeader))
+	gauge(nodeQuorum, truth(health.HasQuorum))
 	gauge(raftTerm, float64(health.Term))
 	gauge(raftCommit, float64(health.CommitIndex))
 	gauge(raftApplied, float64(health.AppliedIndex))

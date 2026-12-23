@@ -3,6 +3,8 @@ package harness
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,7 +41,8 @@ func (n *Node) NewJoinToken() client.CreatedJoinToken {
 // RunJoin runs the command with which the node of this config joins through another.
 func RunJoin(t testing.TB, config *Config, through *Node, token string) Result {
 	t.Helper()
-	return Run(t, token+"\n", "join", "-bootstrap", config.Write(t), through.ClusterAddress)
+	command := slices.Concat(config.Prefix, []string{binaryPath, "join", "-bootstrap", config.Write(t), through.ClusterAddress})
+	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(token + "\n") }, command[0], command[1:]...)
 }
 
 // StartJoined starts a new node in the cluster of another one.
@@ -54,9 +57,19 @@ func StartJoined(t testing.TB, config *Config, through *Node) *Node {
 // StartCluster starts the nodes node-1, node-2 and so on in one cluster.
 func StartCluster(t testing.TB, size int) []*Node {
 	t.Helper()
-	all := []*Node{Start(t, NewClusterConfig(t, "node-1"))}
-	for i := 2; i <= size; i++ {
-		all = append(all, StartJoined(t, NewClusterConfig(t, fmt.Sprintf("node-%d", i)), all[0]))
+	var configs []*Config
+	for i := range size {
+		configs = append(configs, NewClusterConfig(t, fmt.Sprintf("node-%d", i+1)))
+	}
+	return StartClusterOf(t, configs...)
+}
+
+// StartClusterOf starts nodes with these configs in one cluster.
+func StartClusterOf(t testing.TB, configs ...*Config) []*Node {
+	t.Helper()
+	all := []*Node{Start(t, configs[0])}
+	for _, config := range configs[1:] {
+		all = append(all, StartJoined(t, config, all[0]))
 	}
 	return all
 }

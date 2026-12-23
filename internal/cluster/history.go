@@ -41,8 +41,8 @@ type held struct {
 
 // applyAndRecord adds an entry for each object that the change made different.
 // An entry of the log without a time is from before there was an audit history.
-// The new audit entries also go to the event stream if publish is set.
-func (s *replicatedState) applyAndRecord(entry logEntry, publish bool) (any, error) {
+// The new audit entries also go to the event stream, for the change with this index.
+func (s *replicatedState) applyAndRecord(entry logEntry, index uint64) (any, error) {
 	if entry.Time.IsZero() {
 		return s.applyChange(entry)
 	}
@@ -53,8 +53,8 @@ func (s *replicatedState) applyAndRecord(entry logEntry, publish bool) (any, err
 	defer s.prune(entry.Time)
 	record := func(e audit.Entry) {
 		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, action
-		if recorded, added := s.audit.Record(e); added && publish {
-			s.events.Publish(recorded)
+		if recorded, added := s.audit.Record(e); added {
+			s.events.add(index, recorded)
 		}
 	}
 	if entry.Login != nil {

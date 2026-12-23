@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
-	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/nodes"
@@ -89,8 +88,8 @@ func Restore(options RestoreOptions, from io.Reader) error {
 }
 
 // openEmpty refuses a data directory that already belongs to a node.
-func openEmpty(dataDir string) (*raftboltdb.BoltStore, *raft.FileSnapshotStore, error) {
-	store, err := openStore(dataDir)
+func openEmpty(dataDir string) (*store, *raft.FileSnapshotStore, error) {
+	store, err := openStore(dataDir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return nil, nil, err
 	}
