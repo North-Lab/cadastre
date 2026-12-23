@@ -5,13 +5,13 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [data-model, ownership, api, opentofu]
-related: ["#13", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0006-iac-native"]
+related: ["#13", "#19", "#22", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0006-iac-native"]
 supersedes: []
 ---
 
 # An owner is a kind and a name
 
-ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, and the object is changed only if the two are equal. Zones, record sets and API tokens all have owners.
+ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, and the object is changed only if the two are equal. Zones, record sets and API tokens all have owners. Where ADRs 0004 and 0006 name OpenTofu as an owner, the owner is the token that it logs in with.
 
 **A token is known by its name, not its ID.** A new token with the name of a deleted one owns what the old one made, so replacing an expired token orphans nothing. No two tokens have the same name at one time. A token that is renamed keeps what it owns: the same change in the log renames the owner of its objects.
 
@@ -38,4 +38,8 @@ ADR 0004 gives every object one owner. An owner is stored as a kind and a name, 
 ## Consequences
 
 - Whoever may create tokens can act as any deleted one. Only admins can, and they may take over anyway.
+- Moving an old token out of the way by renaming it, to overlap it with a new one, moves its objects along with it. Extend the old token's expiry instead, or delete it first.
+- The writer's name is read when a request is authenticated. A request that is under way while its token is renamed can create an object under the old name, which then needs a takeover.
+- A takeover records only the new owner. The audit history (#19) must add who the owner was before, in the same change.
+- A version from before owners ignores the writer, so it would apply a change that newer ones refuse. That is harmless while a cluster has one node. Joining nodes (#22) must keep such versions out.
 - Renaming a token to the name of a deleted one merges what the two own.

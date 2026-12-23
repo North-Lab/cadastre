@@ -96,7 +96,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once.
 
-**Replace** a token by deleting it and creating one with the same name. The new one [owns](#owners) what the old one made. A token that you rename keeps what it owns.
+**Replace** a token by deleting it and creating one with the same name. The new one [owns](#owners) what the old one made. A token that you rename keeps what it owns, so do not rename the old token out of the way of a new one: the new one would own nothing. If a tool cannot be without a token for a moment, give its token a later `expires_at` instead.
 
 **Lost answers.** Creating a token with a name that exists is refused with 409, even with the same settings, because its value cannot be shown again. If you lost the value, delete the token and create it again.
 
@@ -125,7 +125,7 @@ curl --user admin --json '{"name": "www.home.example", "type": "A", "ttl": 300, 
 dig @192.0.2.1 www.home.example
 ```
 
-A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. Only [the owner](#owners) of an object can do either. A name or a type cannot be changed: delete the object and create another.
+A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. If someone else owns the first one, that is refused with 409. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. Only [the owner](#owners) of an object can do either. A name or a type cannot be changed: delete the object and create another.
 
 **Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not.
 
@@ -257,7 +257,7 @@ resource "cadastre_record_set" "www" {
 }
 ```
 
-You need it once after importing what someone else made, after OpenTofu starts to log in with a token of another name or with a token in place of the password, and after an upgrade from a version without owners. Remove it once it is applied, or keep it to let OpenTofu win every time. For a deletion or a replacement, apply it first, because OpenTofu deletes with the settings it applied last. A plan does not show that someone took an object over if they changed nothing else.
+You need it once after importing what someone else made, after OpenTofu starts to log in with a token of another name or with a token in place of the password, and after an upgrade from a version without owners. Remove it once it is applied, or keep it to let OpenTofu win every time. For a deletion or a replacement, apply it first, because OpenTofu deletes with the settings it applied last. If the change is then refused for another reason, OpenTofu stays the owner. A plan does not show that someone took an object over if they changed nothing else.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 

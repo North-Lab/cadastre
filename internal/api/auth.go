@@ -47,10 +47,9 @@ func changesNothing(method string) bool {
 
 var errUnauthorized = huma.Error401Unauthorized("valid credentials are required")
 
-// principal is who sent a request.
-type principal struct {
-	role     tokens.Role
-	identity owners.Owner
+type sender struct {
+	role   tokens.Role
+	writer owners.Owner
 }
 
 type writerKey struct{}
@@ -88,15 +87,15 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		sender, refusal := a.authenticate(r)
-		if refusal == nil && sender.role != tokens.Admin && !changesNothing(r.Method) {
+		from, refusal := a.authenticate(r)
+		if refusal == nil && from.role != tokens.Admin && !changesNothing(r.Method) {
 			refusal = huma.Error403Forbidden("a read-only token cannot change anything")
 		}
 		if refusal != nil {
 			refuse(w, refusal)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writerKey{}, sender.identity)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writerKey{}, from.writer)))
 	})
 }
 
@@ -114,23 +113,23 @@ func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 	json.NewEncoder(w).Encode(refusal)
 }
 
-func (a *authenticator) authenticate(r *http.Request) (principal, huma.StatusError) {
+func (a *authenticator) authenticate(r *http.Request) (sender, huma.StatusError) {
 	if value, ok := bearerToken(r); ok {
 		store, err := a.node.Tokens()
 		if err != nil {
 			// Nobody is logged in yet, so the reason stays in the node's log.
-			return principal{}, huma.Error503ServiceUnavailable("the node cannot check API tokens now")
+			return sender{}, huma.Error503ServiceUnavailable("the node cannot check API tokens now")
 		}
 		token, ok := store.Authenticate(value, time.Now())
 		if !ok {
-			return principal{}, errUnauthorized
+			return sender{}, errUnauthorized
 		}
-		return principal{token.Role, token.Identity()}, nil
+		return sender{token.Role, token.Identity()}, nil
 	}
 	if refusal := a.checkEmergencyAdmin(r); refusal != nil {
-		return principal{}, refusal
+		return sender{}, refusal
 	}
-	return principal{tokens.Admin, owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}}, nil
+	return sender{tokens.Admin, owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}}, nil
 }
 
 func bearerToken(r *http.Request) (string, bool) {

@@ -323,7 +323,6 @@ func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (Recor
 	return set.RecordSet, nil
 }
 
-// RenameOwner gives everything that one owner has to another.
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
