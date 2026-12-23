@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, storage, raft]
-related: []
+related: ["cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state"]
 supersedes: []
 ---
 
@@ -23,7 +23,7 @@ Raft names a leader before the changes on disk are in memory, and an answer from
 
 A leader is ready when a Raft barrier passes. Any other node asks the leader how far the log is committed, because a node that is behind does not know it, and is ready once it has applied that much.
 
-A node that restarts without quorum cannot do either, so it waits. Losing nodes (#23) must replace that, because such a node should answer from the last state it knows was committed. Raft can restore that by itself (`RestoreCommittedLogs`), but only from a log store that records the commit index, and `raft-boltdb` does not. Until one does, such a node cannot tell committed changes on disk from uncommitted ones.
+A node that restarts without quorum cannot do either. It answers from the last state that it knows was committed (ADR 0023).
 
 ## A change that a node cannot read
 

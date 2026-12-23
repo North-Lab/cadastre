@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [events, metrics, logging, audit, raft]
-related: ["#21", "#22", "#23", "cadastre/adr/0018-forwarding-rules-name-upstreams", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
+related: ["#21", "#22", "#23", "cadastre/adr/0018-forwarding-rules-name-upstreams", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state"]
 supersedes: []
 ---
 
@@ -19,7 +19,7 @@ What happens in a node goes into one stream of events inside the process: each a
 
 **A replicated change is an event on every node, when that node applies it.** The event is the audit entry (ADR 0016), so it says who changed what and never holds a secret. A refusal and a login are entries, and so events, too.
 
-**No node publishes a change twice.** Raft applies the changes on disk again after a restart. Those that were on disk when the node started are therefore no events. A change that was written but not yet applied when a node died is missing from its stream, which is better than telling a webhook everything since the last snapshot again. The audit history has every change.
+**No node publishes a change twice.** Raft applies the changes on disk again after a restart. So the node publishes a change only after it has recorded on disk that the change is committed (ADR 0023). At a start, the changes up to the recorded one count as published, and any later one is an event once the node applies it. That holds for changes that were not committed yet when the node stopped, and for others that the leader puts in their place. The first record is made when the node is ready, so the changes that it applies before that wait until then.
 
 **A zone transfer is not a query, and no event.** Neither is a DNS update as such, only the change that it makes. The log has the transfers that are refused or break off. An event for each can be added when something needs it.
 
@@ -32,11 +32,15 @@ What happens in a node goes into one stream of events inside the process: each a
 ## Considered options
 
 - **Counting in the query path**, without a stream. Slightly cheaper, but each new watcher would need a place there.
-- **Remembering on disk which change was published last.** It would close the gap after a crash, for one more write to disk with each change.
+- **Remembering on disk which change was published last**, apart from the recorded commit. It costs one more write for each change, and a crash between that write and the event would still leave a gap.
+- **Publishing first and recording after.** A crash in between would publish changes twice, which is worse for a webhook than one that is missing. The audit history has every change.
 
 ## Consequences
 
 - A node that gets a snapshot from the leader instead of single changes publishes nothing about what is in it. A node that joins or was off for long can get one (ADR 0019). Webhooks must decide whether the gap matters.
 - A node that joins and gets single changes publishes each of them, also those from long before. They are new to that node, so its counters start with the cluster's past.
-- The changes on disk at a start are not only those that the node published before. A follower can stop with changes on disk that the cluster had not committed yet. When they are committed after the restart, the node applies them without an event. The leader can also replace them with other changes at the same indexes, and those are no events on this node either. No metric counts this. A cluster of one has only the case of a crash, above. Working out something better, such as remembering on disk which change was published last, is for #23.
+- A crash can still lose events, but only those of changes that were recorded and that no consumer had handled yet: the ones in the queues, and any between the record and its event. A clean stop gives the consumers a limited time for the queues.
+- A node that has never been ready since versions record commits cannot tell what it published. All that is on its disk at a start then counts as published. This concerns the first start after an upgrade, and a node that joined and was stopped before it was ready for the first time.
+- What a node applied but did not record before it stopped is published after the next start, unless a snapshot has taken its place by then. That takes a node that could not write the record, or that stopped before it was ready again.
+- A node that was not ready for long publishes everything that waited at once. More than 8192 changes can so be too many for a consumer, and those that it loses are counted.
 - `prometheus/client_golang` is a dependency. It also provides the metrics of the Go runtime and the process.

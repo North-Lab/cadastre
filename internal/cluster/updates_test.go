@@ -24,9 +24,7 @@ func openWithKey(t *testing.T) (*Node, wire.Update) {
 	t.Helper()
 	node := openReady(t, t.TempDir())
 	t.Cleanup(func() { node.Close() })
-	if _, err := node.ChangeZones(origin, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}}); err != nil {
+	if _, err := node.ChangeZones(origin, homeZone()); err != nil {
 		t.Fatal(err)
 	}
 	changeKey(t, node, updatekeys.CreateKey, "k", secret(1))

@@ -32,6 +32,7 @@ type LAN struct {
 // NewLAN has the client at 10.77.0.100 and fd77::100.
 func NewLAN(t testing.TB) *LAN {
 	t.Helper()
+	NeedsRoot(t)
 	l := &LAN{t: t, name: fmt.Sprintf("cad%d-%d", os.Getpid(), lastLAN.Add(1)), ports: map[*Config]string{}}
 	l.client = l.addNamespace("client")
 	l.run("-n", l.client, "link", "add", "bridge", "type", "bridge", "mcast_snooping", "0")
@@ -62,6 +63,7 @@ func (l *LAN) NewConfig(number int) *Config {
 	config := NewConfig(l.t)
 	id := fmt.Sprintf("node-%d", number)
 	config.namespace = l.addNamespace(id)
+	config.Prefix = []string{"ip", "netns", "exec", config.namespace}
 	config.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		return dialIn(ctx, config.namespace, network, address)
 	}

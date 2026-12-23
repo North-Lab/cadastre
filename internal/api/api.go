@@ -124,6 +124,7 @@ type Version struct {
 type Status struct {
 	NodeID   string       `json:"node_id" doc:"The node that answered."`
 	LeaderID string       `json:"leader_id,omitempty" doc:"The node that leads the cluster. Absent while there is none."`
+	Quorum   bool         `json:"quorum" doc:"Whether enough nodes reach each other and can take changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes."`
 	Nodes    []NodeStatus `json:"nodes" nullable:"false" doc:"Every node in the cluster."`
 }
 
@@ -146,7 +147,7 @@ func fromOwner(o owners.Owner) *Owner {
 }
 
 func newStatus(s cluster.Status) Status {
-	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Nodes: []NodeStatus{}}
+	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Quorum: s.HasQuorum, Nodes: []NodeStatus{}}
 	for _, id := range s.NodeIDs {
 		status.Nodes = append(status.Nodes, NodeStatus{ID: id})
 	}

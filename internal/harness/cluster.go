@@ -54,9 +54,19 @@ func StartJoined(t testing.TB, config *Config, through *Node) *Node {
 // StartCluster starts the nodes node-1, node-2 and so on in one cluster.
 func StartCluster(t testing.TB, size int) []*Node {
 	t.Helper()
-	all := []*Node{Start(t, NewClusterConfig(t, "node-1"))}
-	for i := 2; i <= size; i++ {
-		all = append(all, StartJoined(t, NewClusterConfig(t, fmt.Sprintf("node-%d", i)), all[0]))
+	var configs []*Config
+	for i := range size {
+		configs = append(configs, NewClusterConfig(t, fmt.Sprintf("node-%d", i+1)))
+	}
+	return StartClusterOf(t, configs...)
+}
+
+// StartClusterOf starts nodes with these configs in one cluster.
+func StartClusterOf(t testing.TB, configs ...*Config) []*Node {
+	t.Helper()
+	all := []*Node{Start(t, configs[0])}
+	for _, config := range configs[1:] {
+		all = append(all, StartJoined(t, config, all[0]))
 	}
 	return all
 }

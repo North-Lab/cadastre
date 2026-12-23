@@ -1470,8 +1470,12 @@ components:
           items:
             $ref: "#/components/schemas/NodeStatus"
           type: array
+        quorum:
+          description: Whether enough nodes reach each other and can take changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes.
+          type: boolean
       required:
         - node_id
+        - quorum
         - nodes
       type: object
     TakenSnapshot:

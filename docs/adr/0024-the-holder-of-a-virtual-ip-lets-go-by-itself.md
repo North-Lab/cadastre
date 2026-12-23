@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, networking, vrrp]
-related: ["#26", "cadastre/adr/0021-watchers-follow-an-event-stream-that-never-waits", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0005-virtual-ip-built-in-and-independent-of-quorum", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported"]
+related: ["#26", "cadastre/adr/0021-watchers-follow-an-event-stream-that-never-waits", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0005-virtual-ip-built-in-and-independent-of-quorum", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported"]
 supersedes: []
 ---
 
@@ -23,7 +23,7 @@ supersedes: []
 
 **Contact with the cluster's leader decides between two holders.** After a split both sides have one, and the one that was cut off should give way, or a bad cable would move the address twice each time. A holder without lasting contact therefore advertises a lower priority. No node needs a leader to take the address or to keep it, so ADR 0005 still holds.
 
-**A node whose state works comes before one whose state stopped.** Under [ADR 0002](0002-embedded-raft-and-a-cluster-of-one.md), a node that meets a change it cannot read keeps answering from its last known state, so its own check passes while its answers get older. It advertises a priority below every other, and a node whose state works takes the address from such a holder at once, preferred or not. It still takes or keeps the address if no other node can, because old answers are better than none. A node that only lacks a quorum counts as working, as ADR 0005 requires.
+**A node whose state works comes before one whose state stopped.** Under [ADR 0002](0002-embedded-raft-and-a-cluster-of-one.md), a node that meets a change it cannot read keeps answering from its last known state, so its own check passes while its answers get older. It advertises a priority below every other, and a node whose state works takes the address from such a holder at once, preferred or not. It still takes or keeps the address if no other node can, because old answers are better than none. A node that only lacks a quorum counts as working, as ADR 0005 requires. That is also so after a restart, because it then answers from its last known state ([ADR 0023](0023-a-node-without-quorum-answers-from-its-last-known-state.md)).
 
 **A node whose state stopped goes by the settings that it last knew**, so it also gives way to a node that has the same address under another virtual router ID. Any other node ignores those advertisements, because the ID tells one VRRP group from another.
 

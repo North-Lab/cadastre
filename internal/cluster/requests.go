@@ -43,9 +43,11 @@ var (
 	ErrRemoved = errors.New("this node was removed from the cluster")
 
 	errNotLeader = errors.New("the node does not lead the cluster")
-	errNoLeader  = fmt.Errorf("%w: it has no leader that this node can reach", ErrUnavailable)
+	errNoLeader  = fmt.Errorf("%w: this node reaches no leader, so it has no quorum and takes no changes", ErrUnavailable)
 	// errNotSent means that the other node never got the request.
 	errNotSent = errors.New("the other node cannot be reached")
+	// errNoAnswer means that it may have got the request.
+	errNoAnswer = errors.New("the other node gave no answer, so what was asked for may have been done or not")
 )
 
 // failure is the body of every answer that is not 200.
@@ -125,7 +127,8 @@ func (n *Node) serveRequests() *http.Server {
 		index, err := n.removeAsLeader(r.Context(), asked.Origin, asked.NodeID)
 		return committed{index}, err
 	})
-	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, nil })
+	// A node without room does not count for the quorum, although it answers.
+	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, n.store.checkRoom() })
 	handle(strangers, joinPath, maxJoinRequest, n.admit)
 
 	server := &http.Server{
@@ -216,7 +219,9 @@ func newRequester(dial func(ctx context.Context, address string) (net.Conn, erro
 			}
 			return connection, nil
 		},
-		IdleConnTimeout: time.Minute,
+		// On a connection from before, a request to a node that has just died looks like
+		// one that it had begun with, and so could not go to another node.
+		DisableKeepAlives: true,
 	}}
 }
 
@@ -232,13 +237,19 @@ func post[Out any](ctx context.Context, requester *http.Client, address, path st
 		return out, err
 	}
 	response, err := requester.Do(request)
-	if err != nil {
+	if errors.Is(err, errNotSent) {
 		return out, err
+	}
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
 	defer response.Body.Close()
 	body := io.LimitReader(response.Body, maxRequest)
 	if response.StatusCode == http.StatusOK {
-		return out, json.NewDecoder(body).Decode(&out)
+		if err := json.NewDecoder(body).Decode(&out); err != nil {
+			return out, fmt.Errorf("%w: %w", errNoAnswer, err)
+		}
+		return out, nil
 	}
 	var failed failure
 	if err := json.NewDecoder(body).Decode(&failed); err != nil {
