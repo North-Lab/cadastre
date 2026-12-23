@@ -458,7 +458,7 @@ Some names mean nothing to a public resolver, and asking it would tell it about 
 
 The own names of the reverse domains, `home.arpa` and `service.arpa` answer "no data". Only the DS records of `home.arpa` and `service.arpa` are asked upstream, which reveals nothing about your network.
 
-**Your zones and forwarding rules win.** Create a zone, such as `home.arpa` or `10.in-addr.arpa`, to hold such names yourself. To ask a router that knows the names of its DHCP clients, send it the reverse domain of your network with a forwarding rule:
+**Your zones and forwarding rules win.** Create a zone, such as `home.arpa` or `10.in-addr.arpa`, to hold such names yourself. [An overlay zone](#override-part-of-a-public-domain) does not send the special names that it lacks to the default upstreams: only a rule does that. To ask a router that knows the names of its DHCP clients, send it the reverse domain of your network with a forwarding rule:
 
 ```sh
 curl --user admin --json '{"name": "router", "address": "192.168.1.1", "only_for_rules": true}' $api/upstreams
@@ -466,6 +466,8 @@ curl --user admin --json '{"domain": "1.168.192.in-addr.arpa", "upstream_ids": [
 ```
 
 The rule is needed even if the router is already a default upstream. In that case, name that upstream in the rule. Each private range that you use needs its own rule, such as `d.f.ip6.arpa` for `fd00::/8`. A rule for a domain that the router serves, such as `internal`, works in the same way.
+
+**DNSSEC.** These answers are not signed. A client that validates DNSSEC itself can reject them, unless it leaves these domains out, as systemd-resolved does for most of them.
 
 A device can remember "does not exist" for up to 3 hours, so it may take that long to notice a new zone or rule. A [filtering policy](#filter-by-client-group) applies to special names too, so one that blocks every name (`.`) also blocks `localhost`.
 

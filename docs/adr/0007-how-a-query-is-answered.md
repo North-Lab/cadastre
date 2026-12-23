@@ -54,7 +54,9 @@ The rest of the special-use registry is forwarded like any other name:
 
 Four choices go with that:
 
-- **A zone or a forwarding rule for such a name wins**, also one for a domain above it. Someone made it on purpose, and a router may know the names of its DHCP clients. This is also the way to turn a special name off, which RFC 6303 requires, so there is no setting for it. The DS question for `home.arpa` is no exception: RFC 8375 would forward it even then, but the owner of the zone or rule decides.
+- **A zone that answers such a name, or a forwarding rule for it, wins**, also one for a domain above it. Someone made it on purpose, and a router may know the names of its DHCP clients. This is also the way to turn a special name off, which RFC 6303 requires, so there is no setting for it. The DS question for `home.arpa` is no exception: RFC 8375 would forward it even then, but the owner of the zone or rule decides.
+- **A special name that falls through an overlay zone is still special.** An overlay asks upstream for the rest of a public domain, and these have none. Only a rule sends them on.
+- **The DS questions of the reverse zones are not forwarded**, only those of the two domains whose RFCs demand it. On 2026-12-23, Google's and Cloudflare's resolvers proved nothing for the zones of RFC 1918, but answered "does not exist" without a signature. A client that validates for itself has to leave these zones out, as it does for local zones (ADR 0009).
 - **"Does not exist" becomes "no data" when a zone or a rule has a name below**, for the same reason as with an upstream's answer.
 - **The SOA is the one in RFC 6303**, with a TTL of 3 hours and the domain as its own server, so it is easy to see that the answer is local.
 - **Filtering comes first**, as for every name that is not in a zone.

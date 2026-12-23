@@ -153,7 +153,7 @@ An **Upstream** that is asked for every name that no **Forwarding rule** covers 
 _Avoid_: global forwarder
 
 **Special name**:
-A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address. Cadastre answers it itself unless a **Zone** or a **Forwarding rule** covers it.
+A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address. Cadastre answers it itself unless a **Zone** holds it or a **Forwarding rule** covers it.
 _Avoid_: special-use domain, local name, empty zone
 
 **Forwarding rule**:

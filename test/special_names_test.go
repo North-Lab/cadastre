@@ -136,6 +136,9 @@ func TestZonesAndForwardingRulesWinOverSpecialNames(t *testing.T) {
 	createRecordSet(t, node, zone.Id, recordSet("nas.home.arpa", "A", 60, "192.0.2.9"))
 	createRecordSet(t, node, zone.Id, recordSet("me.home.arpa", "CNAME", 60, "app.localhost."))
 	createZone(t, node, client.ZoneSettings{Name: "lab.test"})
+	overlay := true
+	reverse := createZone(t, node, client.ZoneSettings{Name: "10.in-addr.arpa", Overlay: &overlay})
+	createRecordSet(t, node, reverse.Id, recordSet("9.0.0.10.in-addr.arpa", "PTR", 60, "nas.home.arpa."))
 
 	for _, name := range []string{"5.1.168.192.in-addr.arpa.", "168.192.in-addr.arpa.", "nas.lan.internal.", "x.dev.localhost."} {
 		requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.2")
@@ -143,6 +146,8 @@ func TestZonesAndForwardingRulesWinOverSpecialNames(t *testing.T) {
 	router.requireQueries(t, "names of its rules", 4)
 	requireAnswer(t, askAnyone(t, node, "nas.home.arpa.", dnsmessage.TypeA), "nas.home.arpa. 60 A 192.0.2.9")
 	requireAnswer(t, askAnyone(t, node, "me.home.arpa.", dnsmessage.TypeA), "me.home.arpa. 60 CNAME app.localhost.", "app.localhost. 10800 A 127.0.0.1")
+
+	requireAnswer(t, askAnyone(t, node, "9.0.0.10.in-addr.arpa.", dnsmessage.TypePTR), "9.0.0.10.in-addr.arpa. 60 PTR nas.home.arpa.")
 
 	// "Does not exist" would deny the names below too (RFC 8020).
 	for name, code := range map[string]dnsmessage.RCode{
