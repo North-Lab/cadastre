@@ -40,7 +40,7 @@ type virtualIPModel struct {
 	Name            types.String `tfsdk:"name"`
 	Address         types.String `tfsdk:"address"`
 	VirtualRouterID types.Int64  `tfsdk:"virtual_router_id"`
-	Peers           types.Set    `tfsdk:"peers"`
+	NodeAddresses   types.Set    `tfsdk:"node_addresses"`
 	PreferredNodes  types.List   `tfsdk:"preferred_nodes"`
 	TakeBackAfter   types.Int64  `tfsdk:"take_back_after"`
 	Takeover        types.Bool   `tfsdk:"takeover"`
@@ -58,7 +58,7 @@ func (r *virtualIPResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"name":              schema.StringAttribute{Required: true, Description: "What people call the virtual IP: letters, digits, dots, hyphens and underscores."},
 			"address":           schema.StringAttribute{Required: true, Description: "The IPv4 or IPv6 address, such as 192.0.2.53. No machine may have it as an address of its own."},
 			"virtual_router_id": schema.Int64Attribute{Required: true, Description: "A number from 1 to 255 that nothing else on the network segment uses for VRRP. An IPv4 and an IPv6 address can have the same one."},
-			"peers":             textsAttribute("The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast."),
+			"node_addresses":    textsAttribute("The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast."),
 			"preferred_nodes": schema.ListAttribute{
 				Optional: true, Computed: true, ElementType: types.StringType,
 				Default:     listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{})),
@@ -88,7 +88,7 @@ func (r *virtualIPResource) ValidateConfig(ctx context.Context, req resource.Val
 	}
 	wanted := virtualips.VirtualIP{
 		Name: config.Name.ValueString(), Address: config.Address.ValueString(), RouterID: int(config.VirtualRouterID.ValueInt64()),
-		Peers: textsOf(ctx, config.Peers, &resp.Diagnostics), PreferredNodes: config.preferredNodes(ctx, &resp.Diagnostics), TakeBackAfter: takeBackAfter,
+		NodeAddresses: textsOf(ctx, config.NodeAddresses, &resp.Diagnostics), PreferredNodes: config.preferredNodes(ctx, &resp.Diagnostics), TakeBackAfter: takeBackAfter,
 	}
 	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
@@ -104,10 +104,10 @@ func (m virtualIPModel) preferredNodes(ctx context.Context, diags *diag.Diagnost
 func (m virtualIPModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
 func (m virtualIPModel) settings(ctx context.Context, diags *diag.Diagnostics) client.VirtualIPSettings {
-	peers, preferred := textsOf(ctx, m.Peers, diags), m.preferredNodes(ctx, diags)
+	nodeAddresses, preferred := textsOf(ctx, m.NodeAddresses, diags), m.preferredNodes(ctx, diags)
 	return client.VirtualIPSettings{
 		Name: m.Name.ValueString(), Address: m.Address.ValueString(), VirtualRouterId: m.VirtualRouterID.ValueInt64(),
-		Peers: &peers, PreferredNodes: &preferred, TakeBackAfter: m.TakeBackAfter.ValueInt64Pointer(),
+		NodeAddresses: &nodeAddresses, PreferredNodes: &preferred, TakeBackAfter: m.TakeBackAfter.ValueInt64Pointer(),
 	}
 }
 
@@ -120,6 +120,6 @@ func (m virtualIPModel) showing(ctx context.Context, v client.VirtualIP, diags *
 	diags.Append(problems...)
 	return virtualIPModel{
 		types.StringValue(v.Id), types.StringValue(v.Name), types.StringValue(v.Address), types.Int64Value(v.VirtualRouterId),
-		newTexts(ctx, v.Peers, diags), nodes, types.Int64PointerValue(v.TakeBackAfter), m.Takeover,
+		newTexts(ctx, v.NodeAddresses, diags), nodes, types.Int64PointerValue(v.TakeBackAfter), m.Takeover,
 	}
 }

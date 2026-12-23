@@ -3,13 +3,16 @@ package vrrp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
 
 // A node gives the address up 1.5 to 1.75 seconds after its DNS stopped answering, or
-// earlier if nothing listens any more. One or two lost packets change nothing.
+// earlier if nothing listens any more. One or two lost packets change nothing. Checks
+// start at a fixed rate, so one that timed out is followed by the next at once.
 const (
 	checkInterval = 250 * time.Millisecond
 	checkTimeout  = 500 * time.Millisecond
@@ -35,6 +38,8 @@ func newHealth(ask func(context.Context, netip.AddrPort) error) *health {
 // watch checks one server until the context ends.
 func (h *health) watch(ctx context.Context, server netip.AddrPort) {
 	defer h.set(server, nil)
+	next := time.NewTicker(checkInterval)
+	defer next.Stop()
 	failures := 0
 	for ctx.Err() == nil {
 		asking, cancel := context.WithTimeout(ctx, checkTimeout)
@@ -47,7 +52,7 @@ func (h *health) watch(ctx context.Context, server netip.AddrPort) {
 			h.set(server, fmt.Errorf("the node's own DNS does not answer on %s: %w", server, err))
 		}
 		select {
-		case <-time.After(checkInterval):
+		case <-next.C:
 		case <-ctx.Done():
 		}
 	}
@@ -69,12 +74,13 @@ func (h *health) set(server netip.AddrPort, err error) {
 	h.changed = make(chan struct{})
 }
 
-// state returns why the DNS does not work, or since when it does.
+// state returns why the DNS does not work, or since when it does. Of several servers
+// that fail, it is always the same one, because each new problem is logged.
 func (h *health) state() (problem error, steadySince time.Time, changed <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, problem = range h.failing {
-		break
+	if len(h.failing) > 0 {
+		problem = h.failing[slices.MinFunc(slices.Collect(maps.Keys(h.failing)), netip.AddrPort.Compare)]
 	}
 	return problem, h.steadySince, h.changed
 }

@@ -1429,13 +1429,13 @@ type VirtualIP struct {
 	// Examples: lan
 	Name string `json:"name"`
 
-	// Owner Who created the virtual IP or took it over. Nobody else can change or delete it.
-	Owner *Owner `json:"owner,omitempty"`
-
-	// Peers The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
+	// NodeAddresses The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
 	//
 	// Examples: ["192.0.2.1","192.0.2.2","192.0.2.3"]
-	Peers *[]string `json:"peers,omitempty"`
+	NodeAddresses *[]string `json:"node_addresses,omitempty"`
+
+	// Owner Who created the virtual IP or took it over. Nobody else can change or delete it.
+	Owner *Owner `json:"owner,omitempty"`
 
 	// PreferredNodes The IDs of the nodes that should hold the address, the most preferred first. Without any, it stays where it is until its holder stops.
 	//
@@ -1468,10 +1468,10 @@ type VirtualIPSettings struct {
 	// Examples: lan
 	Name string `json:"name"`
 
-	// Peers The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
+	// NodeAddresses The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
 	//
 	// Examples: ["192.0.2.1","192.0.2.2","192.0.2.3"]
-	Peers *[]string `json:"peers,omitempty"`
+	NodeAddresses *[]string `json:"node_addresses,omitempty"`
 
 	// PreferredNodes The IDs of the nodes that should hold the address, the most preferred first. Without any, it stays where it is until its holder stops.
 	//
@@ -1493,7 +1493,7 @@ type VirtualIPStatus struct {
 	Id   string `json:"id"`
 	Name string `json:"name"`
 
-	// Problem Why the node cannot take the address.
+	// Problem Why the node cannot take the address, or why every other node that can comes before it.
 	Problem *string `json:"problem,omitempty"`
 
 	// State Whether this node holds the address, would take it if its holder stopped, or cannot take it.
@@ -2594,7 +2594,7 @@ type ClientInterface interface {
 
 	// ListVirtualIpStatuses What the node that answers does about every virtual IP
 	//
-	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself.
+	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
 	//
 	// Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
 	ListVirtualIpStatuses(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2634,7 +2634,7 @@ type ClientInterface interface {
 
 	// ReplaceVirtualIpWithBody Replace a virtual IP's settings
 	//
-	// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2643,7 +2643,7 @@ type ClientInterface interface {
 
 	// ReplaceVirtualIp Replace a virtual IP's settings
 	//
-	// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4762,7 +4762,7 @@ func (c *Client) GetVersion(ctx context.Context, reqEditors ...RequestEditorFn) 
 
 // ListVirtualIpStatuses What the node that answers does about every virtual IP
 //
-// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself.
+// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
 //
 // Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
 func (c *Client) ListVirtualIpStatuses(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4862,7 +4862,7 @@ func (c *Client) GetVirtualIp(ctx context.Context, virtualIpId string, reqEditor
 
 // ReplaceVirtualIpWithBody Replace a virtual IP's settings
 //
-// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4881,7 +4881,7 @@ func (c *Client) ReplaceVirtualIpWithBody(ctx context.Context, virtualIpId strin
 
 // ReplaceVirtualIp Replace a virtual IP's settings
 //
-// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -10011,7 +10011,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListVirtualIpStatusesWithResponse What the node that answers does about every virtual IP
 	//
-	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself.
+	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10059,7 +10059,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceVirtualIpWithBodyWithResponse Replace a virtual IP's settings
 	//
-	// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10068,7 +10068,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceVirtualIpWithResponse Replace a virtual IP's settings
 	//
-	// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -21141,7 +21141,7 @@ func (c *ClientWithResponses) GetVersionWithResponse(ctx context.Context, reqEdi
 
 // ListVirtualIpStatusesWithResponse What the node that answers does about every virtual IP
 //
-// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself.
+// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -21225,7 +21225,7 @@ func (c *ClientWithResponses) GetVirtualIpWithResponse(ctx context.Context, virt
 
 // ReplaceVirtualIpWithBodyWithResponse Replace a virtual IP's settings
 //
-// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21240,7 +21240,7 @@ func (c *ClientWithResponses) ReplaceVirtualIpWithBodyWithResponse(ctx context.C
 
 // ReplaceVirtualIpWithResponse Replace a virtual IP's settings
 //
-// Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

@@ -154,11 +154,11 @@ For IPv4 and IPv6, create two. A second DNS server in the clients' settings is n
 | `name` | What you call it. |
 | `address` | One IPv4 or IPv6 address. Link-local ones are refused. |
 | `virtual_router_id` | A number from 1 to 255 that nothing else on the segment uses for VRRP. Routers and keepalived often have 1 or 51. An IPv4 and an IPv6 address can share one. |
-| `peers` | The own address of every node on that interface, this one included, all of the same kind as `address`. Set it where the network does not carry multicast, as in many clouds. It is empty at first, and the nodes then find each other by multicast. Add a new node here before it can take part. |
+| `node_addresses` | The own address of every node on that interface, this one included, all of the same kind as `address`. Set it where the network does not carry multicast, as in many clouds. It is empty at first, and the nodes then find each other by multicast. Add a new node here before it can take part. |
 | `preferred_nodes` | The IDs of up to 10 nodes that should hold the address, the most preferred first. It is empty at first, and the address then stays where it is until its holder stops. |
 | `take_back_after` | For how many seconds, from 1 to 86400, a more preferred node must have worked without a fault before it takes the address back. 300 at first. |
 
-A `PUT` with another `address`, `virtual_router_id` or `peers` starts a new election, during which nobody holds the address for about 2 seconds. The other settings change without one.
+A `PUT` with another `address`, `virtual_router_id` or `node_addresses` starts a new election, during which nobody holds the address for about 2 seconds. The other settings change without one.
 
 **Which node holds it?** Each node knows only about itself, so ask each one:
 
@@ -169,12 +169,14 @@ curl --user admin https://dns-1.example.com:8443/v1/virtual-ip-status
 | `state` | Meaning |
 |---|---|
 | `holding` | This node has the address. |
-| `ready` | It takes the address when the holder stops. |
+| `ready` | It takes the address when the holder stops. A `problem` here says why other nodes come before it. |
 | `unable` | It cannot, and `problem` says why. It still answers DNS on its own addresses. |
 
 **When the address moves.** Each node asks its own DNS four times a second for a name that it never forwards. After three failures it gives the address up. An upstream that is down is no reason to move, because it is down for the other nodes too. A holder that was killed or is stuck loses the address by itself after about 2 seconds, because the kernel removes it. A node that is stopped with SIGTERM hands it over at once, so an upgrade of one node at a time costs clients well under a second.
 
 **An unstable node** does not make the address bounce. Nobody takes it back from a node that works, except a more preferred one after `take_back_after`, and every fault starts that time again.
+
+**A node whose replicated state stopped,** because it met a [change it cannot read](#logs), still answers DNS, but from old zones and settings. So any node whose state works takes the address from it within about 2 seconds, without waiting for `take_back_after`. If no other node can hold the address, it keeps or takes it. `/v1/virtual-ip-status` still answers there, with the reason in `problem`, but only for the emergency admin, because the node can no longer check tokens and sessions. A node that only lacks quorum counts as working.
 
 **If the network splits,** each side has a holder and answers. When it is whole again, the holder that lost the cluster's leader gives way. In a cluster of two, both lose the leader, so either can.
 
@@ -953,7 +955,7 @@ There is only one, so use one block for it. Deleting it, or changing `issuer` or
 
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
 
-**[Virtual IPs](#share-a-virtual-ip)** take `name`, `address` and `virtual_router_id`, all required, and optionally `peers`, `preferred_nodes` and `take_back_after`. The order of `peers` has no meaning, while `preferred_nodes` has the most preferred node first. Each node's network interface stays in its bootstrap file:
+**[Virtual IPs](#share-a-virtual-ip)** take `name`, `address` and `virtual_router_id`, all required, and optionally `node_addresses`, `preferred_nodes` and `take_back_after`. The order of `node_addresses` has no meaning, while `preferred_nodes` has the most preferred node first. Each node's network interface stays in its bootstrap file:
 
 ```hcl
 resource "cadastre_virtual_ip" "lan" {

@@ -70,12 +70,12 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 
 	// A start that fails here must not leave a cluster behind in data_dir.
 	var apiListeners []net.Listener
-	var dnsListeners []*wire.Listener
+	dnsService := &dnsService{log: log}
 	defer func() {
 		for _, listener := range apiListeners {
 			listener.Close()
 		}
-		for _, listener := range dnsListeners {
+		for _, listener := range dnsService.listeners {
 			listener.Close()
 		}
 	}()
@@ -91,7 +91,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		if err != nil {
 			return fmt.Errorf("dns.listen: %w", err)
 		}
-		dnsListeners = append(dnsListeners, listener)
+		dnsService.listeners = append(dnsService.listeners, listener)
 	}
 
 	var clusterListener net.Listener
@@ -142,7 +142,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings, dnsListeners, &own, lists, virtualIPs, log); err != nil {
+		if err := serveDNS(dnsContext, node, settings, dnsService, &own, lists, virtualIPs); err != nil {
 			stopped <- err
 		}
 	})
@@ -190,7 +190,8 @@ func stopServing(server *http.Server, log *slog.Logger) {
 // serveDNS answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, virtualIPs *vrrp.Manager, log *slog.Logger) error {
+func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, service *dnsService, own *ownResolver, lists *blocklists.Keeper, virtualIPs *vrrp.Manager) error {
+	log := service.log
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if err != nil {
@@ -226,36 +227,36 @@ func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, li
 	if err := lists.Start(ctx, filter); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
-	handlers := wire.Handlers{
+	service.handlers = wire.Handlers{
 		Query:     query.Handler(settings, zones, filter, lists, elsewhere),
 		Updates:   update.New(settings, node, log),
 		Transfers: update.NewTransferrer(settings, node, log),
 	}
-	stopped := make(chan error, len(listeners))
-	for _, listener := range listeners {
+	stopped := make(chan error, len(service.listeners))
+	for _, listener := range service.listeners {
 		log.Info("DNS listening", "address", listener.Addr())
-		go func() { stopped <- listener.Serve(serving, handlers, log) }()
+		go func() { stopped <- listener.Serve(serving, service.handlers, log) }()
 	}
-	var onVirtualIPs sync.WaitGroup
 	virtualIPs.Start(ctx, vrrp.Options{
 		NodeID: local.Node.ID, Interface: local.VirtualIP.Interface, Source: addresses,
-		Servers: selfCheckAddresses(listeners), Ask: checkSelf,
+		Servers: service.selfCheckAddresses(), Ask: checkSelf,
 		Serve: func(address netip.Addr) ([]netip.AddrPort, func(), error) {
-			return serveAlso(serving, &onVirtualIPs, address, listeners, handlers, log)
+			return service.serveAlso(serving, address)
 		},
-		Leader: func() string { return node.Status().LeaderID },
+		Leader:  func() string { return node.Status().LeaderID },
+		Stopped: node.StateFault,
 	})
 	go func() {
 		virtualIPs.Wait()
 		stopServing()
 	}()
 	log.Info("node ready", "node", local.Node.ID)
-	for range listeners {
+	for range service.listeners {
 		err = errors.Join(err, <-stopped)
 		stop()
 	}
 	virtualIPs.Wait()
-	onVirtualIPs.Wait()
+	service.onVirtualIPs.Wait()
 	return err
 }
 

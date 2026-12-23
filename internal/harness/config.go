@@ -35,6 +35,8 @@ type Config struct {
 	// Env is added to the environment of the node.
 	Env      []string
 	settings map[string]any
+	// binary replaces the one that Main built, if it is not empty.
+	binary string
 	// namespace is the network namespace of the node, if it has one of its own.
 	namespace string
 	// start starts the node's process in another way than usual, if it is not nil.

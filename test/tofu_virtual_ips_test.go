@@ -37,14 +37,14 @@ func TestTofuManagesVirtualIPs(t *testing.T) {
 	created := listVirtualIPs(t, node)
 	want := []client.VirtualIP{{
 		Id: created[0].Id, Name: "lan", Address: "192.0.2.53", VirtualRouterId: 53,
-		Peers: &[]string{}, PreferredNodes: &[]string{}, TakeBackAfter: new(int64(300)), Owner: emergencyAdmin,
+		NodeAddresses: &[]string{}, PreferredNodes: &[]string{}, TakeBackAfter: new(int64(300)), Owner: emergencyAdmin,
 	}}
 	if !reflect.DeepEqual(created, want) {
 		t.Fatalf("OpenTofu created %s, want %s", describe(created), describe(want))
 	}
 
 	full := strings.Replace(virtualIPs, "= 53\n", `= 54
-  peers             = ["192.0.2.2", "192.0.2.1"]
+  node_addresses    = ["192.0.2.2", "192.0.2.1"]
   preferred_nodes   = ["node-2", "node-1"]
   take_back_after   = 60
 `, 1)
@@ -52,10 +52,10 @@ func TestTofuManagesVirtualIPs(t *testing.T) {
 	requirePlan(t, tofu, map[string]string{"cadastre_virtual_ip.lan": "update"})
 	tofu.Apply()
 	got := listVirtualIPs(t, node)[0]
-	if got.Id != want[0].Id || got.VirtualRouterId != 54 || len(*got.Peers) != 2 || !reflect.DeepEqual(*got.PreferredNodes, []string{"node-2", "node-1"}) || *got.TakeBackAfter != 60 {
+	if got.Id != want[0].Id || got.VirtualRouterId != 54 || len(*got.NodeAddresses) != 2 || !reflect.DeepEqual(*got.PreferredNodes, []string{"node-2", "node-1"}) || *got.TakeBackAfter != 60 {
 		t.Errorf("after a change there is %s", describe(got))
 	}
-	// The order means something for the nodes, and nothing for the peers.
+	// The order means something for the nodes, and nothing for the addresses.
 	tofu.Write(strings.Replace(full, `"192.0.2.2", "192.0.2.1"`, `"192.0.2.1", "192.0.2.2"`, 1))
 	requirePlan(t, tofu, map[string]string{})
 	tofu.Write(strings.Replace(full, `"node-2", "node-1"`, `"node-1", "node-2"`, 1))
@@ -90,7 +90,7 @@ func TestTofuShowsVirtualIPMistakesInThePlan(t *testing.T) {
 	for reason, change := range map[string][2]string{
 		"is not an IP address":          {"192.0.2.53", "192.0.2.53/24"},
 		"is not from 1 to 255":          {"= 53", "= 256"},
-		"not both IPv4 or both IPv6":    {"= 53", "= 53\n  peers = [\"2001:db8::1\"]"},
+		"not both IPv4 or both IPv6":    {"= 53", "= 53\n  node_addresses = [\"2001:db8::1\"]"},
 		"with a letter or digit at":     {"= 53", "= 53\n  preferred_nodes = [\"dns 1\"]"},
 		"0 seconds is not from 1 to 86": {"= 53", "= 53\n  take_back_after = 0"},
 	} {

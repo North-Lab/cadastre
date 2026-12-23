@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"slices"
 	"time"
+
+	"github.com/North-Lab/cadastre/internal/virtualips"
 )
 
 const (
@@ -17,9 +19,12 @@ const (
 const (
 	givesUp        = 0
 	otherPriority  = 150
-	leastPreferred = 155
+	leastPreferred = mostPreferred - (virtualips.MaxPreferredNodes-1)*preferenceStep
 	preferenceStep = 5
 	mostPreferred  = 200
+
+	// A holder at or below this has a replicated state that stopped (ADR 0002).
+	highestStopped = 1 + (mostPreferred-otherPriority)/preferenceStep
 
 	// These are for a holder that is not in lasting touch with a leader.
 	lostLeadership   = 40
@@ -36,6 +41,11 @@ func priorityOf(node string, preferred []string) uint8 {
 		return uint8(max(leastPreferred, mostPreferred-place*preferenceStep))
 	}
 	return otherPriority
+}
+
+// stoppedPriority keeps the order among the nodes whose state stopped, below all others.
+func stoppedPriority(priority uint8) uint8 {
+	return 1 + (priority-otherPriority)/preferenceStep
 }
 
 type action int
@@ -58,6 +68,9 @@ type elector struct {
 	takeBackAfter time.Duration
 	// limit is the highest priority that this node may advertise now.
 	limit func() uint8
+	// stopped is whether this node's replicated state has stopped, so that its DNS
+	// answers from an old one.
+	stopped func() bool
 
 	holding bool
 	// due is when to take the address, or when to advertise next.
@@ -70,9 +83,9 @@ type elector struct {
 	steadySince time.Time
 }
 
-func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, steadySince, now time.Time) *elector {
+func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, stopped func() bool, steadySince, now time.Time) *elector {
 	e := &elector{
-		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit,
+		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit, stopped: stopped,
 		steadySince: steadySince, awakeAt: now, interval: advertisementInterval,
 	}
 	e.waitForHolder(now)
@@ -80,7 +93,11 @@ func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, li
 }
 
 func (e *elector) skew() time.Duration {
-	return time.Duration(256-int(e.priority)) * e.interval / 256
+	priority := e.priority
+	if e.stopped() {
+		priority = stoppedPriority(priority)
+	}
+	return time.Duration(256-int(priority)) * e.interval / 256
 }
 
 func (e *elector) waitForHolder(now time.Time) {
@@ -91,8 +108,26 @@ func (e *elector) waitForHolder(now time.Time) {
 // split, two nodes hold the address, and the one that was cut off must give way,
 // or an unstable network would move the address twice each time. Which one that was
 // shows in the contact with the leader of the cluster. No node needs a leader to
-// take the address or to keep it.
-func (e *elector) advertised() uint8 { return min(e.priority, e.limit()) }
+// take the address or to keep it. A node whose state stopped comes after all of these.
+func (e *elector) advertised() uint8 {
+	if e.stopped() {
+		return stoppedPriority(e.priority)
+	}
+	return min(e.priority, e.limit())
+}
+
+// takesFrom is whether to take the address from a holder that works.
+func (e *elector) takesFrom(priority uint8, now time.Time) bool {
+	switch {
+	case priority >= e.advertised():
+		return false
+	case priority <= highestStopped:
+		return !e.stopped() || e.steady(now)
+	default:
+		// A holder without a leader is no reason to move the address.
+		return priority > foundLongAgo && e.steady(now)
+	}
+}
 
 // wake is to be called at least once per advertisementInterval. It notices that this
 // process did not run for a while. Another node can then have the address, and the
@@ -158,8 +193,7 @@ func (e *elector) hear(now time.Time, from netip.Addr, priority uint8, interval 
 	switch {
 	case priority == givesUp:
 		e.due = now.Add(e.skew())
-	case priority >= e.advertised() || priority <= foundLongAgo || !e.steady(now):
-		// A holder without a leader is no reason to move the address.
+	case !e.takesFrom(priority, now):
 		e.interval = interval
 		e.waitForHolder(now)
 	}

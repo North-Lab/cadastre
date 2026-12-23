@@ -12,10 +12,19 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
+// dnsService is how this node answers DNS, on its own addresses and on virtual IPs.
+type dnsService struct {
+	log       *slog.Logger
+	listeners []*wire.Listener
+	// handlers are there once the node has loaded its state.
+	handlers     wire.Handlers
+	onVirtualIPs sync.WaitGroup
+}
+
 // selfCheckAddresses are where the node can reach its own listeners.
-func selfCheckAddresses(listeners []*wire.Listener) []netip.AddrPort {
+func (s *dnsService) selfCheckAddresses() []netip.AddrPort {
 	var addresses []netip.AddrPort
-	for _, listener := range listeners {
+	for _, listener := range s.listeners {
 		address := listener.AddrPort()
 		// A listener for all IPv6 addresses is one for IPv4 too, and a machine can be
 		// without IPv6.
@@ -39,9 +48,9 @@ func checkSelf(ctx context.Context, server netip.AddrPort) error {
 // serveAlso answers on an address that the machine has just got, at every port that
 // no listener has for all addresses. After stop, serving ends once every query has
 // its answer.
-func serveAlso(ctx context.Context, serving *sync.WaitGroup, address netip.Addr, listeners []*wire.Listener, handlers wire.Handlers, log *slog.Logger) (servers []netip.AddrPort, stop func(), err error) {
+func (s *dnsService) serveAlso(ctx context.Context, address netip.Addr) (servers []netip.AddrPort, stop func(), err error) {
 	ctx, stop = context.WithCancel(ctx)
-	for _, port := range portsWithout(address, listeners) {
+	for _, port := range portsWithout(address, s.listeners) {
 		server := netip.AddrPortFrom(address, port)
 		listener, err := wire.Listen(server)
 		if err != nil {
@@ -49,10 +58,10 @@ func serveAlso(ctx context.Context, serving *sync.WaitGroup, address netip.Addr,
 			return nil, nil, fmt.Errorf("answering DNS on the virtual IP: %w", err)
 		}
 		servers = append(servers, server)
-		serving.Go(func() {
+		s.onVirtualIPs.Go(func() {
 			// The health check notices when it stops by itself.
-			if err := listener.Serve(ctx, handlers, log); err != nil {
-				log.Error("DNS on the virtual IP stopped", "address", server, "error", err)
+			if err := listener.Serve(ctx, s.handlers, s.log); err != nil {
+				s.log.Error("DNS on the virtual IP stopped", "address", server, "error", err)
 			}
 		})
 	}

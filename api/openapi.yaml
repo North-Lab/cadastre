@@ -1570,10 +1570,7 @@ components:
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
-        owner:
-          $ref: "#/components/schemas/Owner"
-          description: Who created the virtual IP or took it over. Nobody else can change or delete it.
-        peers:
+        node_addresses:
           description: The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
           examples:
             - - 192.0.2.1
@@ -1583,6 +1580,9 @@ components:
             type: string
           maxItems: 32
           type: array
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the virtual IP or took it over. Nobody else can change or delete it.
         preferred_nodes:
           description: The IDs of the nodes that should hold the address, the most preferred first. Without any, it stays where it is until its holder stops.
           examples:
@@ -1639,7 +1639,7 @@ components:
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
-        peers:
+        node_addresses:
           description: The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
           examples:
             - - 192.0.2.1
@@ -1686,7 +1686,7 @@ components:
         name:
           type: string
         problem:
-          description: Why the node cannot take the address.
+          description: Why the node cannot take the address, or why every other node that can comes before it.
           type: string
         state:
           description: Whether this node holds the address, would take it if its holder stopped, or cannot take it.
@@ -7135,7 +7135,7 @@ paths:
       summary: The version of Cadastre the node runs
   /v1/virtual-ip-status:
     get:
-      description: The nodes elect the holder among themselves without the replicated state, so each node knows only about itself.
+      description: The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
       operationId: list-virtual-ip-statuses
       responses:
         "200":
@@ -7431,7 +7431,7 @@ paths:
       tags:
         - Virtual IPs
     put:
-      description: Another address, virtual_router_id or list of peers starts a new election, during which nobody holds the address for about 2 seconds.
+      description: Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
       operationId: replace-virtual-ip
       parameters:
         - in: path

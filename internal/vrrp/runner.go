@@ -3,6 +3,7 @@ package vrrp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -24,6 +25,19 @@ const (
 )
 
 var errNoInterface = errors.New("virtual_ip.interface is not set in the bootstrap file of this node")
+
+// network is the interface of this node as the election for one virtual IP needs it.
+type network interface {
+	source() netip.Addr
+	inspect() (changed bool, err error)
+	hold(lifetime time.Duration) error
+	drop() error
+	announce() error
+	send(advertisement) error
+	// receive fails with errForeign for a packet to ignore, and else for good.
+	receive() (packet []byte, source, destination netip.Addr, err error)
+	close()
+}
 
 // runner takes part in the election for one virtual IP.
 type runner struct {
@@ -56,7 +70,7 @@ func (m *Manager) newRunner(v virtualips.VirtualIP) *runner {
 func (r *runner) adopt(v virtualips.VirtualIP) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if v.Address != r.wanted.Address || v.RouterID != r.wanted.RouterID || !slices.Equal(v.Peers, r.wanted.Peers) {
+	if v.Address != r.wanted.Address || v.RouterID != r.wanted.RouterID || !slices.Equal(v.NodeAddresses, r.wanted.NodeAddresses) {
 		return false
 	}
 	r.wanted = v
@@ -137,111 +151,149 @@ func (r *runner) takePart(ctx context.Context) error {
 		r.steadySince = healthySince
 	}
 	v, priority, takeBackAfter := r.settings()
-	port, err := openPort(r.manager.options.Interface, v.IP(), v.PeerIPs(), r.manager.addresses())
+	port, err := r.manager.open(r.manager.options.Interface, v.IP(), v.NodeIPs(), r.manager.addresses())
 	if err != nil {
 		return err
 	}
-	listening, stopListening := context.WithCancel(context.Background())
 	defer port.close()
+	listening, stopListening := context.WithCancel(context.Background())
 	defer stopListening()
-	advertisements := make(chan heard)
-	go r.listen(listening, port, v, advertisements)
+	advertisements, deaf := make(chan heard), make(chan error, 1)
+	go func() { deaf <- r.listen(listening, port, v, advertisements) }()
 
-	e := newElector(port.source(), priority, takeBackAfter, r.manager.highestPriority, r.steadySince, time.Now())
-	defer func() { r.steadySince = e.steadySince }()
+	p := &participation{
+		runner: r, port: port, virtualIP: v,
+		elector: newElector(port.source(), priority, takeBackAfter, r.manager.highestPriority, r.manager.stateStopped, r.steadySince, time.Now()),
+	}
+	defer func() { r.steadySince = p.elector.steadySince }()
 	r.report(nil)
-	var held *tenure
-	say := func(priority uint8) error {
-		return port.send(advertisement{uint8(v.RouterID), priority, advertisementInterval, []netip.Addr{v.IP()}})
-	}
-	// The address goes first, so that the next holder never shares it.
-	giveUp := func(reason string) {
-		if held == nil {
-			return
-		}
-		dropped := port.drop()
-		r.manager.setStatus(v.ID, Status{State: Ready})
-		if reason != "" {
-			dropped = errors.Join(dropped, say(givesUp))
-		} else {
-			reason = "another node has it, or can have it because this one did not run for a while"
-		}
-		held.end()
-		held = nil
-		r.log().Info("this node no longer holds the virtual IP", "reason", reason)
-		if dropped != nil {
-			r.log().Warn("the virtual IP was not handed over cleanly", "error", dropped)
-		}
-	}
-	act := func(a action) error {
-		switch a {
-		case takeAddress:
-			if held, err = r.take(port, v.IP()); err != nil {
-				return err
-			}
-			e.took(time.Now())
-			r.manager.setStatus(v.ID, Status{State: Holding})
-			r.log().Info("this node holds the virtual IP")
-		case advertise:
-			if err := port.hold(addressLifetime); err != nil {
-				return err
-			}
-		case dropAddress:
-			giveUp("")
-			return nil
-		default:
-			return nil
-		}
-		if err := say(e.advertised()); err != nil {
-			return err
-		}
-		return held.announce(port)
-	}
+	return p.run(ctx, advertisements, deaf)
+}
 
+// participation is one time of taking part, from opening the port to closing it.
+type participation struct {
+	*runner
+	port      network
+	virtualIP virtualips.VirtualIP
+	elector   *elector
+	// held is nil while another node has the address.
+	held *tenure
+}
+
+func (p *participation) run(ctx context.Context, advertisements <-chan heard, deaf <-chan error) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	inspect := time.NewTicker(retryInterval)
 	defer inspect.Stop()
 	for {
-		problem, _, healthChanged := r.manager.health.state()
+		problem, _, healthChanged := p.manager.health.state()
 		if problem != nil {
-			giveUp(problem.Error())
+			p.handOver(problem.Error())
 			return problem
 		}
-		timer.Reset(time.Until(e.due))
+		timer.Reset(time.Until(p.elector.due))
 		var failed error
 		select {
 		case <-ctx.Done():
-			giveUp("the node is stopping, or the virtual IP was changed")
+			p.handOver("the node is stopping, or the virtual IP was changed")
 			return nil
 		case <-healthChanged:
-		case <-r.adopted:
-			_, e.priority, e.takeBackAfter = r.settings()
+		case <-p.adopted:
+			_, p.elector.priority, p.elector.takeBackAfter = p.settings()
 		case a := <-advertisements:
-			wasHolding := e.holding
-			failed = act(e.hear(time.Now(), a.from, a.priority, a.interval))
-			if wasHolding && held != nil {
-				held.announcements = 0
-			}
+			failed = p.hear(a)
+		case failed = <-deaf:
 		case <-timer.C:
-			failed = act(e.tick(time.Now()))
+			failed = p.act(p.elector.tick(time.Now()))
 		case <-inspect.C:
-			var changed bool
-			if changed, failed = port.inspect(); failed == nil {
-				failed = act(e.wake(time.Now()))
-			}
-			if changed && held != nil {
-				held.announcements = 0
-			}
+			failed = p.inspect()
 		}
 		if failed != nil {
-			giveUp(failed.Error())
+			p.handOver(failed.Error())
 			return failed
 		}
 	}
 }
 
-func (r *runner) take(port *port, address netip.Addr) (*tenure, error) {
+func (p *participation) act(a action) error {
+	switch a {
+	case takeAddress:
+		held, err := p.take(p.port, p.virtualIP.IP())
+		if err != nil {
+			return err
+		}
+		p.held = held
+		p.elector.took(time.Now())
+		p.manager.setStatus(p.virtualIP.ID, Status{State: Holding})
+		p.log().Info("this node holds the virtual IP")
+	case advertise:
+		if err := p.port.hold(addressLifetime); err != nil {
+			return err
+		}
+	case dropAddress:
+		p.yield()
+		return nil
+	default:
+		return nil
+	}
+	if err := p.say(p.elector.advertised()); err != nil {
+		return err
+	}
+	return p.held.announce(p.port)
+}
+
+func (p *participation) hear(a heard) error {
+	wasHolding := p.elector.holding
+	err := p.act(p.elector.hear(time.Now(), a.from, a.priority, a.interval))
+	if wasHolding && p.held != nil {
+		p.held.announcements = 0
+	}
+	return err
+}
+
+func (p *participation) inspect() error {
+	changed, err := p.port.inspect()
+	if err != nil {
+		return err
+	}
+	err = p.act(p.elector.wake(time.Now()))
+	if changed && p.held != nil {
+		p.held.announcements = 0
+	}
+	return err
+}
+
+func (p *participation) say(priority uint8) error {
+	return p.port.send(advertisement{uint8(p.virtualIP.RouterID), priority, advertisementInterval, []netip.Addr{p.virtualIP.IP()}})
+}
+
+// handOver gives the address up, if this node has it, and lets another one take it at once.
+func (p *participation) handOver(reason string) {
+	p.release(reason, func() error { return p.say(givesUp) })
+}
+
+// yield gives the address up without a word, because another node has it.
+func (p *participation) yield() {
+	p.release("another node has it, or can have it because this one did not run for a while", func() error { return nil })
+}
+
+// release drops the address before it tells the others, so that the next holder never
+// shares it.
+func (p *participation) release(reason string, tell func() error) {
+	if p.held == nil {
+		return
+	}
+	err := errors.Join(p.port.drop(), tell())
+	p.manager.setStatus(p.virtualIP.ID, Status{State: Ready})
+	p.held.end()
+	p.held = nil
+	p.log().Info("this node no longer holds the virtual IP", "reason", reason)
+	if err != nil {
+		p.log().Warn("the virtual IP was not handed over cleanly", "error", err)
+	}
+}
+
+func (r *runner) take(port network, address netip.Addr) (*tenure, error) {
 	if err := port.hold(addressLifetime); err != nil {
 		return nil, err
 	}
@@ -262,7 +314,7 @@ func (t *tenure) end() {
 }
 
 // announce tells the clients where the address is now, several times at first.
-func (t *tenure) announce(port *port) error {
+func (t *tenure) announce(port network) error {
 	t.announcements++
 	if t.announcements > firstAnnouncements && t.announcements%announcementInterval != 0 {
 		return nil
@@ -270,16 +322,16 @@ func (t *tenure) announce(port *port) error {
 	return port.announce()
 }
 
-// listen passes on what the other nodes say about this virtual IP.
-func (r *runner) listen(ctx context.Context, port *port, v virtualips.VirtualIP, to chan<- heard) {
+// listen passes on what the other nodes say about this virtual IP, until the context
+// ends or the port fails. A node that no longer hears the holder would take the address too.
+func (r *runner) listen(ctx context.Context, port network, v virtualips.VirtualIP, to chan<- heard) error {
 	for {
 		packet, source, destination, err := port.receive()
 		if errors.Is(err, errForeign) {
 			continue
 		}
 		if err != nil {
-			// The port was closed, or inspect finds what is wrong with it.
-			return
+			return fmt.Errorf("listening for VRRP: %w", err)
 		}
 		a, err := decode(packet, source, destination)
 		if err == nil && int(a.routerID) != v.RouterID {
@@ -297,7 +349,7 @@ func (r *runner) listen(ctx context.Context, port *port, v virtualips.VirtualIP,
 		select {
 		case to <- heard{a, source}:
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		}
 	}
 }

@@ -385,6 +385,19 @@ func (n *Node) VirtualIPs() (virtualips.Reader, error) {
 	return n.state.virtualIPs, nil
 }
 
+// LastVirtualIPs also works once the state has stopped, because the node still takes
+// part in the elections for the virtual IPs that it knew then.
+func (n *Node) LastVirtualIPs() (virtualips.Reader, error) {
+	if !n.ready.Load() {
+		return nil, errLoading
+	}
+	return n.state.virtualIPs, nil
+}
+
+// StateFault returns the change or snapshot at which the replicated state stopped
+// (ADR 0002), or nil while it works. A node without quorum has none.
+func (n *Node) StateFault() error { return n.state.unreadable() }
+
 // Tokens returns the API tokens as this node knows them.
 func (n *Node) Tokens() (tokens.Reader, error) {
 	if err := n.checkLoaded(); err != nil {

@@ -5,6 +5,7 @@ package harness
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -45,12 +46,19 @@ func buildAndRun(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	binaryPath = filepath.Join(dir, "cadastre")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", binaryPath, "github.com/North-Lab/cadastre/cmd/cadastre")
-	if out, err := build.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "building cadastre: %v\n%s", err, out)
+	if err := build(binaryPath); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return m.Run()
+}
+
+func build(to string, flags ...string) error {
+	args := append([]string{"build", "-buildvcs=false", "-o", to}, flags...)
+	if out, err := exec.Command("go", append(args, "github.com/North-Lab/cadastre/cmd/cadastre")...).CombinedOutput(); err != nil {
+		return fmt.Errorf("building cadastre: %w\n%s", err, out)
+	}
+	return nil
 }
 
 type Result struct {
@@ -88,7 +96,7 @@ func (c *Config) command(args ...string) *exec.Cmd {
 }
 
 func (c *Config) commandContext(ctx context.Context, args ...string) *exec.Cmd {
-	command := append([]string{binaryPath}, args...)
+	command := append([]string{cmp.Or(c.binary, binaryPath)}, args...)
 	if c.namespace != "" {
 		command = append([]string{"ip", "netns", "exec", c.namespace}, command...)
 	}

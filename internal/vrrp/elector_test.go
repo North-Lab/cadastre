@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/North-Lab/cadastre/internal/virtualips"
 )
 
 // segment is a network whose nodes hear each other at once, unless they are cut off.
@@ -23,7 +25,9 @@ type simulated struct {
 	*elector
 	id           string
 	cut, stopped bool
-	contact      leaderContact
+	// outdated is whether its replicated state stopped.
+	outdated bool
+	contact  leaderContact
 }
 
 const step = 10 * time.Millisecond
@@ -33,7 +37,7 @@ func newSegment(preferred []string, takeBackAfter time.Duration, ids ...string) 
 	for i, id := range ids {
 		self := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
 		n := &simulated{id: id, contact: leaderContact{self: id}}
-		n.elector = newElector(self, priorityOf(id, preferred), takeBackAfter, func() uint8 { return n.contact.limit(s.now) }, s.now, s.now)
+		n.elector = newElector(self, priorityOf(id, preferred), takeBackAfter, func() uint8 { return n.contact.limit(s.now) }, func() bool { return n.outdated }, s.now, s.now)
 		s.nodes = append(s.nodes, n)
 	}
 	return s
@@ -108,7 +112,7 @@ func (s *segment) leaderOf(n *simulated) string {
 
 // restart is what the caller does after a node was down or unwell.
 func (s *segment) restart(n *simulated) {
-	n.elector = newElector(n.self, n.priority, n.takeBackAfter, n.limit, s.now, s.now)
+	n.elector = newElector(n.self, n.priority, n.takeBackAfter, n.limit, n.elector.stopped, s.now, s.now)
 	n.stopped = false
 }
 
@@ -128,6 +132,67 @@ func TestOneNodeHoldsTheAddress(t *testing.T) {
 	s.run(1900 * time.Millisecond)
 	if len(s.holders()) != 1 {
 		t.Fatalf("1.9 seconds after the holder died, %q hold the address", s.holders())
+	}
+}
+
+func TestEveryPlaceHasItsOwnPriority(t *testing.T) {
+	t.Parallel()
+	var preferred []string
+	for i := range virtualips.MaxPreferredNodes {
+		preferred = append(preferred, string(rune('a'+i)))
+	}
+	above, stoppedAbove := 256, lostLeadership
+	for _, node := range append(preferred, "none") {
+		priority := priorityOf(node, preferred)
+		stopped := stoppedPriority(priority)
+		if int(priority) >= above || priority <= foundLongAgo {
+			t.Errorf("node %q has the priority %d, and the one before it %d", node, priority, above)
+		}
+		if int(stopped) >= stoppedAbove || stopped > highestStopped || stopped == givesUp {
+			t.Errorf("node %q has the priority %d once its state stopped, and the one before it %d", node, stopped, stoppedAbove)
+		}
+		above, stoppedAbove = int(priority), int(stopped)
+	}
+}
+
+func TestNodeWhoseStateWorksComesBeforeOneWhoseStateStopped(t *testing.T) {
+	t.Parallel()
+	for name, noLeader := range map[string]bool{"with a leader": false, "without a leader": true} {
+		s := newSegment([]string{"a", "b"}, time.Hour, "a", "b", "c")
+		s.noLeader = noLeader
+		s.run(10 * time.Second)
+		s.require(t, name+", at first", "a")
+		s.node("a").outdated, s.node("b").outdated = true, true
+		s.run(3 * time.Second)
+		s.require(t, name+", after two states stopped", "c")
+		s.node("c").stopped = true
+		s.run(2 * time.Second)
+		s.require(t, name+", with no other node left", "a")
+		s.run(time.Minute)
+		s.restart(s.node("c"))
+		s.run(3 * time.Second)
+		s.require(t, name+", with a node again whose state works", "c")
+		s.node("a").outdated = false
+		s.run(time.Minute)
+		s.require(t, name+", once the state works again", "c")
+		if !slices.Equal(s.history, []string{"a", "c", "a", "c"}) {
+			t.Errorf("%s: the address went to %q", name, s.history)
+		}
+	}
+}
+
+func TestAddressStaysWhereItIsWhenEveryStateStopped(t *testing.T) {
+	t.Parallel()
+	s := newSegment(nil, time.Second, "a", "b", "c")
+	s.run(10 * time.Second)
+	holder := s.holders()[0]
+	for _, n := range s.nodes {
+		n.outdated = true
+	}
+	s.run(time.Hour)
+	s.require(t, "after every state stopped", holder)
+	if len(s.history) != 1 {
+		t.Errorf("the address went to %q", s.history)
 	}
 }
 

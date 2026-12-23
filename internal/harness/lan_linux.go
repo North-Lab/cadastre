@@ -108,6 +108,21 @@ func (l *LAN) Dial(ctx context.Context, network, address string) (net.Conn, erro
 	return dialIn(ctx, l.client, network, address)
 }
 
+// ListenPacket opens a socket of the client, such as one for "ip4:112".
+func (l *LAN) ListenPacket(network, address string) net.PacketConn {
+	l.t.Helper()
+	var connection net.PacketConn
+	err := inNamespace(l.client, func() (err error) {
+		connection, err = net.ListenPacket(network, address)
+		return err
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() { connection.Close() })
+	return connection
+}
+
 // RunAt runs a command beside the node.
 func (l *LAN) RunAt(config *Config, name string, args ...string) string {
 	l.t.Helper()

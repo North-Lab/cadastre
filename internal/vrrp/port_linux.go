@@ -3,7 +3,6 @@ package vrrp
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -32,14 +30,14 @@ type port struct {
 	device  *net.Interface
 	virtual netip.Addr
 	own     netip.Addr
-	// peers are the other nodes. Without any, everyone gets each advertisement.
-	peers []netip.Addr
-	four  *ipv4.PacketConn
-	six   *ipv6.PacketConn
-	conn  net.PacketConn
+	// others are the other nodes. Without any, everyone gets each advertisement.
+	others []netip.Addr
+	four   *ipv4.PacketConn
+	six    *ipv6.PacketConn
+	conn   net.PacketConn
 }
 
-func openPort(device string, virtual netip.Addr, peers, allVirtual []netip.Addr) (*port, error) {
+func openPort(device string, virtual netip.Addr, nodeAddresses, allVirtual []netip.Addr) (*port, error) {
 	if err := checkCapabilities(); err != nil {
 		return nil, err
 	}
@@ -54,11 +52,11 @@ func openPort(device string, virtual netip.Addr, peers, allVirtual []netip.Addr)
 	if err := p.checkFree(); err != nil {
 		return nil, err
 	}
-	if p.own, err = p.chooseSource(peers, allVirtual); err != nil {
+	if p.own, err = p.chooseSource(nodeAddresses, allVirtual); err != nil {
 		return nil, err
 	}
-	p.peers = slices.DeleteFunc(slices.Clone(peers), func(a netip.Addr) bool { return a == p.own })
-	if err := p.listen(len(peers) == 0); err != nil {
+	p.others = slices.DeleteFunc(slices.Clone(nodeAddresses), func(a netip.Addr) bool { return a == p.own })
+	if err := p.listen(len(nodeAddresses) == 0); err != nil {
 		p.close()
 		return nil, fmt.Errorf("opening VRRP on %s: %w", device, err)
 	}
@@ -150,8 +148,8 @@ func (p *port) checkFree() error {
 }
 
 // chooseSource returns the address that the other nodes know this one by: the
-// interface's one among the peers or, with multicast, the one that RFC 9568 says.
-func (p *port) chooseSource(peers, allVirtual []netip.Addr) (netip.Addr, error) {
+// interface's one in nodeAddresses or, with multicast, the one that RFC 9568 says.
+func (p *port) chooseSource(nodeAddresses, allVirtual []netip.Addr) (netip.Addr, error) {
 	assigned, err := addressesOf(p.device)
 	if err != nil {
 		return netip.Addr{}, err
@@ -160,13 +158,13 @@ func (p *port) chooseSource(peers, allVirtual []netip.Addr) (netip.Addr, error) 
 		if address.Is4() != p.virtual.Is4() || slices.Contains(allVirtual, address) {
 			continue
 		}
-		if len(peers) > 0 && slices.Contains(peers, address) || len(peers) == 0 && (address.Is4() || address.IsLinkLocalUnicast()) {
+		if len(nodeAddresses) > 0 && slices.Contains(nodeAddresses, address) || len(nodeAddresses) == 0 && (address.Is4() || address.IsLinkLocalUnicast()) {
 			return address, nil
 		}
 	}
 	switch {
-	case len(peers) > 0:
-		return netip.Addr{}, fmt.Errorf("no address of the network interface %q is among the peers of the virtual IP", p.device.Name)
+	case len(nodeAddresses) > 0:
+		return netip.Addr{}, fmt.Errorf("no address of the network interface %q is in node_addresses of the virtual IP", p.device.Name)
 	case p.virtual.Is4():
 		return netip.Addr{}, fmt.Errorf("the network interface %q has no IPv4 address of its own", p.device.Name)
 	default:
@@ -219,7 +217,7 @@ func (p *port) close() {
 }
 
 func (p *port) send(a advertisement) error {
-	destinations := p.peers
+	destinations := p.others
 	if len(destinations) == 0 && p.virtual.Is4() {
 		destinations = []netip.Addr{everyone4}
 	} else if len(destinations) == 0 {
@@ -241,7 +239,7 @@ func (p *port) send(a advertisement) error {
 			sent = true
 		}
 	}
-	// One peer that cannot be reached says nothing about this node.
+	// One node that cannot be reached says nothing about this node.
 	if sent {
 		return nil
 	}
@@ -273,7 +271,7 @@ func (p *port) receive() (packet []byte, source, destination netip.Addr, err err
 	destination, _ = netip.AddrFromSlice(to)
 	source, destination = source.Unmap(), destination.Unmap()
 	// Only a sender on the same segment can make a packet arrive with this limit.
-	if hops != hopLimit || source == p.own || source.BitLen() != p.own.BitLen() || len(p.peers) > 0 && !slices.Contains(p.peers, source) {
+	if hops != hopLimit || source == p.own || source.BitLen() != p.own.BitLen() || len(p.others) > 0 && !slices.Contains(p.others, source) {
 		return nil, source, destination, errForeign
 	}
 	return buffer[:n], source, destination, nil
@@ -325,119 +323,4 @@ func (p *port) advertiseNeighbor() error {
 		[]byte{targetLinkLayerAddress, 1}, p.device.HardwareAddr)
 	_, err = six.WriteTo(message, &ipv6.ControlMessage{Src: p.virtual.AsSlice(), IfIndex: p.device.Index}, &net.IPAddr{IP: allNodes6.AsSlice()})
 	return err
-}
-
-// hold adds the address, or makes the kernel keep it for longer.
-func (p *port) hold(lifetime time.Duration) error {
-	if err := changeAddress(unix.RTM_NEWADDR, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, p.device.Index, p.virtual, lifetime); err != nil {
-		return fmt.Errorf("adding %s to %s: %w", p.virtual, p.device.Name, err)
-	}
-	return nil
-}
-
-func (p *port) drop() error {
-	err := changeAddress(unix.RTM_DELADDR, 0, p.device.Index, p.virtual, 0)
-	if err == nil || errors.Is(err, unix.EADDRNOTAVAIL) || errors.Is(err, unix.ENODEV) {
-		return nil
-	}
-	return fmt.Errorf("removing %s from %s: %w", p.virtual, p.device.Name, err)
-}
-
-type assignedAddress struct {
-	address netip.Addr
-	device  int
-	valid   time.Duration
-}
-
-func listAddresses() ([]assignedAddress, error) {
-	table, err := syscall.NetlinkRIB(unix.RTM_GETADDR, unix.AF_UNSPEC)
-	if err != nil {
-		return nil, err
-	}
-	messages, err := syscall.ParseNetlinkMessage(table)
-	if err != nil {
-		return nil, err
-	}
-	var all []assignedAddress
-	for _, message := range messages {
-		if message.Header.Type != unix.RTM_NEWADDR || len(message.Data) < unix.SizeofIfAddrmsg {
-			continue
-		}
-		attributes, err := syscall.ParseNetlinkRouteAttr(&message)
-		if err != nil {
-			return nil, err
-		}
-		a := assignedAddress{device: int(binary.NativeEndian.Uint32(message.Data[4:]))}
-		for _, attribute := range attributes {
-			switch attribute.Attr.Type {
-			case unix.IFA_LOCAL:
-				a.address, _ = netip.AddrFromSlice(attribute.Value)
-			case unix.IFA_ADDRESS:
-				if !a.address.IsValid() {
-					a.address, _ = netip.AddrFromSlice(attribute.Value)
-				}
-			case unix.IFA_CACHEINFO:
-				a.valid = time.Duration(binary.NativeEndian.Uint32(attribute.Value[4:])) * time.Second
-			}
-		}
-		all = append(all, a)
-	}
-	return all, nil
-}
-
-// changeAddress sends one request to the kernel's rtnetlink and waits for the answer.
-func changeAddress(kind, flags uint16, device int, address netip.Addr, lifetime time.Duration) error {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
-		return err
-	}
-	native := binary.NativeEndian
-	family, preferred := uint8(unix.AF_INET), uint32(lifetime/time.Second)
-	if address.Is6() {
-		// A deprecated address is not used for the node's own connections (RFC 4862).
-		family, preferred = unix.AF_INET6, 0
-	}
-	attribute := func(kind uint16, value []byte) []byte {
-		header := native.AppendUint16(native.AppendUint16(nil, uint16(unix.SizeofRtAttr+len(value))), kind)
-		return append(header, value...)
-	}
-	body := []byte{family, uint8(address.BitLen()), 0, unix.RT_SCOPE_UNIVERSE}
-	body = native.AppendUint32(body, uint32(device))
-	body = append(body, attribute(unix.IFA_LOCAL, address.AsSlice())...)
-	body = append(body, attribute(unix.IFA_ADDRESS, address.AsSlice())...)
-	if kind == unix.RTM_NEWADDR {
-		// Another node may still have the address, so looking for duplicates would fail.
-		body = append(body, attribute(unix.IFA_FLAGS, native.AppendUint32(nil, unix.IFA_F_NODAD|unix.IFA_F_NOPREFIXROUTE))...)
-		times := native.AppendUint32(native.AppendUint32(nil, preferred), uint32(lifetime/time.Second))
-		body = append(body, attribute(unix.IFA_CACHEINFO, append(times, make([]byte, 8)...))...)
-	}
-	request := native.AppendUint32(nil, uint32(unix.SizeofNlMsghdr+len(body)))
-	request = native.AppendUint16(request, kind)
-	request = native.AppendUint16(request, unix.NLM_F_REQUEST|unix.NLM_F_ACK|flags)
-	request = append(native.AppendUint32(request, 1), 0, 0, 0, 0)
-	if err := unix.Sendto(fd, append(request, body...), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
-		return err
-	}
-	answer := make([]byte, 4096)
-	n, _, err := unix.Recvfrom(fd, answer, 0)
-	if err != nil {
-		return err
-	}
-	messages, err := syscall.ParseNetlinkMessage(answer[:n])
-	if err != nil {
-		return err
-	}
-	for _, message := range messages {
-		if message.Header.Type == unix.NLMSG_ERROR && len(message.Data) >= 4 {
-			if code := int32(native.Uint32(message.Data)); code != 0 {
-				return unix.Errno(-code)
-			}
-			return nil
-		}
-	}
-	return errors.New("the kernel did not answer the request")
 }

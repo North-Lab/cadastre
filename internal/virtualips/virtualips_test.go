@@ -2,6 +2,7 @@ package virtualips_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,8 +32,8 @@ func TestCheckNamesTheFieldAtFault(t *testing.T) {
 		field  string
 	}{
 		"IPv4 with multicast": {func(*virtualips.VirtualIP) {}, ""},
-		"IPv6 with peers": {func(v *virtualips.VirtualIP) {
-			v.Address, v.Peers = "fd00::53", []string{"fd00::1", "fd00::2"}
+		"IPv6 with node addresses": {func(v *virtualips.VirtualIP) {
+			v.Address, v.NodeAddresses = "fd00::53", []string{"fd00::1", "fd00::2"}
 		}, ""},
 		"preferred nodes":        {func(v *virtualips.VirtualIP) { v.PreferredNodes = []string{"dns-1", "dns-2"} }, ""},
 		"bad name":               {func(v *virtualips.VirtualIP) { v.Name = "a b" }, "name"},
@@ -46,18 +47,23 @@ func TestCheckNamesTheFieldAtFault(t *testing.T) {
 		"large router ID":        {func(v *virtualips.VirtualIP) { v.RouterID = 256 }, "virtual_router_id"},
 		"no wait":                {func(v *virtualips.VirtualIP) { v.TakeBackAfter = 0 }, "take_back_after"},
 		"a wait of over a day":   {func(v *virtualips.VirtualIP) { v.TakeBackAfter = 86401 }, "take_back_after"},
-		"peer of another family": {func(v *virtualips.VirtualIP) { v.Peers = []string{"192.168.1.1", "fd00::1"} }, "peers[1]"},
-		"peer twice":             {func(v *virtualips.VirtualIP) { v.Peers = []string{"192.168.1.1", "192.168.1.1"} }, "peers[1]"},
-		"itself as a peer":       {func(v *virtualips.VirtualIP) { v.Peers = []string{"192.168.1.53"} }, "peers[0]"},
-		"bad node ID":            {func(v *virtualips.VirtualIP) { v.PreferredNodes = []string{"dns-1", "-"} }, "preferred_nodes[1]"},
-		"node twice":             {func(v *virtualips.VirtualIP) { v.PreferredNodes = []string{"dns-1", "dns-1"} }, "preferred_nodes[1]"},
-		"too many nodes":         {func(v *virtualips.VirtualIP) { v.PreferredNodes = strings.Split("a b c d e f g h i j k", " ") }, "preferred_nodes"},
+		"node of another family": {func(v *virtualips.VirtualIP) { v.NodeAddresses = []string{"192.168.1.1", "fd00::1"} }, "node_addresses[1]"},
+		"node address twice":     {func(v *virtualips.VirtualIP) { v.NodeAddresses = []string{"192.168.1.1", "192.168.1.1"} }, "node_addresses[1]"},
+		"itself as a node":       {func(v *virtualips.VirtualIP) { v.NodeAddresses = []string{"192.168.1.53"} }, "node_addresses[0]"},
+		"too many node addresses": {func(v *virtualips.VirtualIP) {
+			for i := range 33 {
+				v.NodeAddresses = append(v.NodeAddresses, fmt.Sprintf("192.168.2.%d", i+1))
+			}
+		}, "node_addresses"},
+		"bad node ID":    {func(v *virtualips.VirtualIP) { v.PreferredNodes = []string{"dns-1", "-"} }, "preferred_nodes[1]"},
+		"node twice":     {func(v *virtualips.VirtualIP) { v.PreferredNodes = []string{"dns-1", "dns-1"} }, "preferred_nodes[1]"},
+		"too many nodes": {func(v *virtualips.VirtualIP) { v.PreferredNodes = strings.Split("a b c d e f g h i j k", " ") }, "preferred_nodes"},
 	} {
 		wanted := lan()
 		test.change(&wanted)
 		err := wanted.Check()
 		var refusal *problem.Problem
-		if errors.As(err, &refusal); (err == nil) != (test.field == "") || refusal != nil && refusal.Field != test.field {
+		if errors.As(err, &refusal); (err == nil) != (test.field == "") || err != nil && (refusal == nil || refusal.Field != test.field) {
 			t.Errorf("%s: %v (%+v), want a fault in %q", name, err, refusal, test.field)
 		}
 	}
@@ -111,7 +117,7 @@ func TestEveryChangeAndRestoreTellsWhoFollows(t *testing.T) {
 		_, changed = store.Follow()
 	}
 	wanted := lan()
-	wanted.Peers, wanted.PreferredNodes = []string{"192.168.1.1"}, []string{"dns-1"}
+	wanted.NodeAddresses, wanted.PreferredNodes = []string{"192.168.1.1"}, []string{"dns-1"}
 	if err := create(t, store, wanted); err != nil {
 		t.Fatal(err)
 	}

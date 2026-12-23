@@ -589,7 +589,7 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		var virtualIP virtualips.VirtualIP
 		virtualIP, err = s.virtualIPs.VirtualIP(object.ID)
 		object.Name = virtualIP.Name
-		value = virtualIPValue{virtualIP, append([]string{}, virtualIP.Peers...), append([]string{}, virtualIP.PreferredNodes...)}
+		value = virtualIPValue{virtualIP, append([]string{}, virtualIP.NodeAddresses...), append([]string{}, virtualIP.PreferredNodes...)}
 	case audit.ClusterCA:
 		authority := s.nodes.Roster().Authority
 		if authority.SealedKey == "" {
@@ -671,7 +671,7 @@ type policyValue struct {
 // virtualIPValue always has both lists.
 type virtualIPValue struct {
 	virtualips.VirtualIP
-	Peers          []string `json:"peers"`
+	NodeAddresses  []string `json:"node_addresses"`
 	PreferredNodes []string `json:"preferred_nodes"`
 }
 
