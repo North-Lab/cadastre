@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"net/netip"
 	"slices"
 	"strings"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"codeberg.org/miekg/dns"
+
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
 // serveRaw answers each query on one port with the packets that respond gives.
@@ -182,51 +183,16 @@ func TestReceivedDataIsComparedAndHasATarget(t *testing.T) {
 // A signature covers the exact bytes of a record's data.
 func TestRecordDataPassesThroughUnchanged(t *testing.T) {
 	t.Parallel()
-	name := raw("Ns", "Example")
-	bytesOf := func(text string) []byte {
-		b, err := hex.DecodeString(strings.ReplaceAll(text, " ", ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	for description, test := range map[string]struct {
-		recordType uint16
-		data       []byte
-	}{
-		"TXT with every byte": {dns.TypeTXT, append([]byte{255}, func() []byte {
-			var b []byte
-			for i := range 255 {
-				b = append(b, byte(i+1))
-			}
-			return b
-		}()...)},
-		"empty TXT string": {dns.TypeTXT, []byte{0}},
-		"NS":               {dns.TypeNS, name},
-		"SOA":              {dns.TypeSOA, slices.Concat(name, raw("joe.north", "Example"), make([]byte, 20))},
-		"RRSIG":            {dns.TypeRRSIG, slices.Concat(bytesOf("0001 0d 02 0000003c 68000000 67000000 1234"), name, bytes.Repeat([]byte{0xA5}, 64))},
-		"NSEC":             {dns.TypeNSEC, slices.Concat(name, bytesOf("0006 400000000003 0101 40"))},
-		"NSEC3":            {dns.TypeNSEC3, bytesOf("01 01 0000 00 14 0102030405060708090a0b0c0d0e0f1011121314 0006 400000000002")},
-		"NSEC3 with salt":  {dns.TypeNSEC3, bytesOf("01 00 000a 04 aabbccdd 14 0102030405060708090a0b0c0d0e0f1011121314 0001 40")},
-		"DNSKEY":           {dns.TypeDNSKEY, slices.Concat(bytesOf("0101 03 0d"), bytes.Repeat([]byte{0x5A}, 64))},
-		"DS":               {dns.TypeDS, slices.Concat(bytesOf("1234 0d 02"), bytes.Repeat([]byte{0x11}, 32))},
-		"HTTPS":            {dns.TypeHTTPS, bytesOf("0001 00 0001 0006 02 6832 02 6833 0004 0004 c0000201 ff00 0003 010203")},
-		"HTTPS with ECH":   {dns.TypeHTTPS, bytesOf("0001 00 0003 0002 01bb 0005 0004 00ff00ff")},
-		"CAA":              {dns.TypeCAA, append([]byte{0, 5}, "issueletsencrypt.org; a=\"b\\c\""...)},
-		"NAPTR":            {dns.TypeNAPTR, slices.Concat([]byte{0, 1, 0, 2, 1, 'u', 2, 'E', '\\', 3, '!', '"', '!'}, name)},
-		"LOC":              {dns.TypeLOC, bytesOf("00 12 16 13 8b0d2c8c 7ff8fca5 00989680")},
-		"an unknown type":  {64999, []byte{0, 1, 2, '.', '\\', '"', 0xFF}},
-		"unknown, empty":   {64999, nil},
-	} {
+	for description, test := range fuzztest.RecordData() {
 		server := serveRaw(t, func(query []byte) [][]byte {
-			return [][]byte{answerTo(query, 0, 1, record(toQuestion, test.recordType, dns.ClassINET, 60, test.data...))}
+			return [][]byte{answerTo(query, 0, 1, record(toQuestion, test.Type, dns.ClassINET, 60, test.Data...))}
 		})
-		got, err := exchangeSoon(t, server, Query{Name: "www.example.", Type: Type(test.recordType)})
+		got, err := exchangeSoon(t, server, Query{Name: "www.example.", Type: Type(test.Type)})
 		if err != nil || len(got.Answer) != 1 {
 			t.Errorf("%s: got %+v, %v", description, got, err)
 			continue
 		}
-		if got.Answer[0].Data.Type() != Type(test.recordType) {
+		if got.Answer[0].Data.Type() != Type(test.Type) {
 			t.Errorf("%s: type %d", description, got.Answer[0].Data.Type())
 		}
 		m := dns.Msg{Answer: toRRs(got.Answer)}
@@ -234,8 +200,8 @@ func TestRecordDataPassesThroughUnchanged(t *testing.T) {
 			t.Errorf("%s: %v", description, err)
 			continue
 		}
-		if !bytes.HasSuffix(m.Data, test.data) {
-			t.Errorf("%s:\n got %x\nwant %x", description, m.Data, test.data)
+		if !bytes.HasSuffix(m.Data, test.Data) {
+			t.Errorf("%s:\n got %x\nwant %x", description, m.Data, test.Data)
 		}
 	}
 }
