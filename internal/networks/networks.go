@@ -135,7 +135,8 @@ func (s *Store) GroupOf(client netip.Addr) (group ClientGroup, found bool) {
 	defer s.mu.RUnlock()
 	for _, r := range s.ranges {
 		if r.addresses.Contains(client) {
-			return r.group, true
+			group, err := s.held.groups.Get(r.groupID)
+			return group, err == nil
 		}
 	}
 	return ClientGroup{}, false
@@ -143,7 +144,7 @@ func (s *Store) GroupOf(client netip.Addr) (group ClientGroup, found bool) {
 
 type groupRange struct {
 	addresses netip.Prefix
-	group     ClientGroup
+	groupID   string
 }
 
 // rangesOfGroups has the most specific first. It also checks what the objects
@@ -161,7 +162,7 @@ func (s state) rangesOfGroups() ([]groupRange, error) {
 				return nil, conflict(fmt.Sprintf("the client groups %q and %q both have the range %s, so its clients would be in two groups", other, g.Name, r))
 			}
 			groupOf[r] = g.Name
-			all = append(all, groupRange{r, g})
+			all = append(all, groupRange{r, g.ID})
 		}
 	}
 	slices.SortStableFunc(all, func(a, b groupRange) int { return cmp.Compare(b.addresses.Bits(), a.addresses.Bits()) })

@@ -88,3 +88,15 @@ func TestBlockedNameErrorDoesNotDenyAllowedNamesBelowIt(t *testing.T) {
 		}
 	}
 }
+
+func TestFilteringWithoutAnUpstream(t *testing.T) {
+	t.Parallel()
+	filter := filterWith(t, filtering.Policy{Block: []string{"bad.example"}, BlockedAnswer: filtering.NXDOMAIN})
+	handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, answerer{false})
+	for name, want := range map[wire.Name]wire.Code{"bad.example.": wire.NameError, "www.example.": wire.Refused} {
+		got := handler(wire.Query{Name: name, Type: wire.TypeA, Client: netip.MustParseAddr("10.0.0.1")})
+		if got.Code != want || got.RecursionAvailable {
+			t.Errorf("%s: %+v, want code %s and no recursion", name, got, want)
+		}
+	}
+}

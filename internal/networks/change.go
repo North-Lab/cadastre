@@ -146,7 +146,5 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	next := s.read()
 	next.networks = next.networks.RenameOwner(from, to)
 	next.groups = next.groups.RenameOwner(from, to)
-	// The stored ranges have copies of the groups. Owners do not make them invalid.
-	ranges, _ := next.rangesOfGroups()
-	s.replace(next, ranges)
+	s.replace(next, s.ranges)
 }
