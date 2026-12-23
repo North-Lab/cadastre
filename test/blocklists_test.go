@@ -245,8 +245,8 @@ func TestBadUpdateLeavesTheLastGoodCopyInUse(t *testing.T) {
 		t.Helper()
 		requireStatus(t, "changing the URL", http.StatusOK, url)(node.AdminClient().ReplaceBlocklistWithResponse(t.Context(), list.Id, client.BlocklistSettings{Name: "ads", Url: url}))
 	}
-	replace(host.url("/ads#absent"))
 	host.answerWith(http.NotFound)
+	replace(host.url("/ads#absent"))
 	if got := download(t, node, list.Id); !strings.Contains(lastError(got), "404") || got.Domains != good.Domains {
 		t.Errorf("while the new URL does not work, the status is %s", describe(got))
 	}
