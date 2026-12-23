@@ -108,8 +108,24 @@ func (a acceptance) coversName(name wire.Name) bool {
 	return ok && len(labels) > 0
 }
 
-// withoutComment cuts text at a # that starts a word outside quotes.
 func withoutComment(text string) string {
+	if start := commentStart(text); start >= 0 {
+		return strings.TrimSpace(text[:start])
+	}
+	return text
+}
+
+// escapeComment keeps a name in a value that starts with # from being read as a
+// comment.
+func escapeComment(text string) string {
+	for start := commentStart(text); start >= 0; start = commentStart(text) {
+		text = text[:start] + `\035` + text[start+1:]
+	}
+	return text
+}
+
+// commentStart finds a # that starts a word outside quotes.
+func commentStart(text string) int {
 	quoted := false
 	for i := 0; i < len(text); i++ {
 		switch text[i] {
@@ -119,9 +135,9 @@ func withoutComment(text string) string {
 			quoted = !quoted
 		case '#':
 			if !quoted && (i == 0 || text[i-1] == ' ' || text[i-1] == '\t') {
-				return strings.TrimSpace(text[:i])
+				return i
 			}
 		}
 	}
-	return text
+	return -1
 }

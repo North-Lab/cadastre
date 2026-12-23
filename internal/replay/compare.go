@@ -83,7 +83,7 @@ func valueOf(data wire.Data) value {
 		text := fmt.Sprintf("%s %s (serial) %d %d %d %d", soa.PrimaryServer.Key().ZoneFileText(), strings.ToLower(soa.Mailbox.ZoneFileText()), soa.Refresh, soa.Retry, soa.Expire, soa.NegativeTTL)
 		return value{text: text, steady: text}
 	}
-	v := value{text: data.Canonical()}
+	v := value{text: escapeComment(data.Canonical())}
 	v.steady = v.text
 	if address, ok := data.Address(); ok {
 		v.addresses, v.steady = []netip.Addr{address}, ""

@@ -397,6 +397,8 @@ func TestReplayTellsRotatingAddressesBehindALocalAliasFromLocalOnes(t *testing.T
 		"shop.int. A":    alias("shop.int.", "web.int.", 1),
 		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 1))),
 		"moved.int. A":   alias("moved.int.", "a.example.", 1),
+		"deep.int. A":    authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "a.int."), addressRecord("a.int.", 60, 1))),
+		"a.int. A":       authoritative(replying(addressRecord("a.int.", 60, 1))),
 	})
 	new := startServer(t, answers{
 		"blog.int. A":    alias("blog.int.", "cdn.example.", 2),
@@ -404,9 +406,12 @@ func TestReplayTellsRotatingAddressesBehindALocalAliasFromLocalOnes(t *testing.T
 		"shop.int. A":    alias("shop.int.", "web.int.", 2),
 		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 2))),
 		"moved.int. A":   alias("moved.int.", "b.example.", 2),
+		"deep.int. A":    authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "b.int."), addressRecord("b.int.", 60, 2))),
+		"b.int. A":       authoritative(replying(addressRecord("b.int.", 60, 2))),
 	})
-	result := replay(t, old.address, new.address, capture(t, "blog.int A", "shop.int A", "moved.int A"))
+	result := replay(t, old.address, new.address, capture(t, "blog.int A", "shop.int A", "moved.int A", "deep.int A"))
 	requireReport(t, result, 3,
+		"different-local-answer deep.int. A 192.0.2.1 => 192.0.2.2",
 		"different-local-answer moved.int. A 192.0.2.1 => 192.0.2.2",
 		"different-local-answer shop.int. A 192.0.2.1 => 192.0.2.2",
 	)
@@ -416,22 +421,25 @@ func TestReplayTellsRotatingAddressesBehindALocalAliasFromLocalOnes(t *testing.T
 func TestAcceptedLinesCoverNoMoreThanTheySay(t *testing.T) {
 	t.Parallel()
 	old := startServer(t, answers{
-		"*.example. A":     replying(addressRecord("*.example.", 60, 1)),
-		"other.example. A": replying(addressRecord("other.example.", 60, 1)),
-		"*. A":             replying(addressRecord("*.", 60, 1)),
-		"txt.example. TXT": replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{`a " # b`}})),
+		"*.example. A":      replying(addressRecord("*.example.", 60, 1)),
+		"other.example. A":  replying(addressRecord("other.example.", 60, 1)),
+		"*. A":              replying(addressRecord("*.", 60, 1)),
+		"txt.example. TXT":  replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{`a " # b`}})),
+		"hash.example. PTR": replying(resource("hash.example.", 60, &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName("#x.example.")})),
 	})
 	new := startServer(t, answers{
-		"txt.example. TXT": replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{"c"}})),
+		"txt.example. TXT":  replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{"c"}})),
+		"hash.example. PTR": replying(resource("hash.example.", 60, &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName("#y.example.")})),
 	})
-	wildcards := capture(t, "*.example A", "* A", "txt.example TXT")
-	first := replay(t, old.address, new.address, wildcards)
+	captured := capture(t, "*.example A", "* A", "txt.example TXT", "hash.example PTR")
+	first := replay(t, old.address, new.address, captured)
 	requireReport(t, first, 3,
 		`missing-name-on-new \042. A # old: 192.0.2.1; new: NXDOMAIN`,
 		`missing-name-on-new \042.example. A # old: 192.0.2.1; new: NXDOMAIN`,
+		`different-answer hash.example. PTR \035x.example. => \035y.example.`,
 		`different-answer txt.example. TXT "a \" # b" => "c"`,
 	)
 	accepted := writeFile(t, "accepted", strings.ReplaceAll(first.Stdout, `=> "c"`, `=> "c"  # a comment`))
-	requireReport(t, replay(t, old.address, new.address, "-accept", accepted, wildcards, capture(t, "other.example A")), 3,
+	requireReport(t, replay(t, old.address, new.address, "-accept", accepted, captured, capture(t, "other.example A")), 3,
 		"missing-name-on-new other.example. A # old: 192.0.2.1; new: NXDOMAIN")
 }

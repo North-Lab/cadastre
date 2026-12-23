@@ -99,17 +99,18 @@ func (r *replayer) compareOnce(ctx context.Context, q Question) difference {
 	}
 	// Behind a CNAME in a zone of the server, only the target's own answer says
 	// whether that is in such a zone too.
-	for _, a := range []answer{old, new} {
-		if !a.authoritative || len(a.aliases) == 0 {
-			continue
-		}
-		oldTarget, newTarget := r.ask(ctx, Question{a.aliases[len(a.aliases)-1], q.Type})
-		if compare(oldTarget, newTarget) == DifferentLocalAnswer {
-			d.cause = DifferentLocalAnswer
-		}
-		break
+	if r.hasLocalTarget(ctx, r.old, old, q.Type) || r.hasLocalTarget(ctx, r.new, new, q.Type) {
+		d.cause = DifferentLocalAnswer
 	}
 	return d
+}
+
+func (r *replayer) hasLocalTarget(ctx context.Context, server wire.Client, a answer, recordType wire.Type) bool {
+	if !a.authoritative || len(a.aliases) == 0 {
+		return false
+	}
+	<-r.turns
+	return r.askOne(ctx, server, Question{a.aliases[len(a.aliases)-1], recordType}).authoritative
 }
 
 // ask asks both servers at the same time. One that does not answer is asked
