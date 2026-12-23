@@ -1,15 +1,19 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -91,6 +95,35 @@ func (c *Config) DropCapabilities(capabilities ...uintptr) {
 		return <-result
 	}
 }
+
+// Freeze keeps the node from doing anything, until it is killed or thawed. The signal
+// alone is not enough, because the node can still answer before it takes effect.
+func (n *Node) Freeze() {
+	n.t.Helper()
+	n.cmd.Process.Signal(syscall.SIGSTOP)
+	for start := time.Now(); !n.isFrozen(); time.Sleep(time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			n.t.Fatal("the node still runs 5 seconds after SIGSTOP")
+		}
+	}
+}
+
+func (n *Node) isFrozen() bool {
+	threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/stat", n.PID()))
+	if err != nil || len(threads) == 0 {
+		return false
+	}
+	for _, thread := range threads {
+		stat, err := os.ReadFile(thread)
+		// The state follows the name, which is in parentheses.
+		if err != nil || !bytes.HasPrefix(stat[bytes.LastIndexByte(stat, ')')+1:], []byte(" T")) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) Thaw() { n.cmd.Process.Signal(syscall.SIGCONT) }
 
 // CutOff takes the node from the segment, without a sign of that on its interface.
 func (l *LAN) CutOff(config *Config) {

@@ -260,11 +260,6 @@ func (n *Node) Restart() {
 // Kill ends the node without a chance to clean up.
 func (n *Node) Kill() { n.kill() }
 
-// Freeze keeps the node from doing anything, until it is killed or thawed.
-func (n *Node) Freeze() { n.cmd.Process.Signal(syscall.SIGSTOP) }
-
-func (n *Node) Thaw() { n.cmd.Process.Signal(syscall.SIGCONT) }
-
 // RequireExit waits until the node stops by itself, and returns its exit code.
 func (n *Node) RequireExit() int {
 	n.t.Helper()
