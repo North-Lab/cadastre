@@ -51,6 +51,7 @@ type Reader interface {
 	Keys() []Key
 	Key(id string) (Key, error)
 	Named(name wire.Name) (Key, error)
+	WasUsed(signature string) bool
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.
@@ -131,6 +132,14 @@ func (s *Store) Limits(id string) (Key, Limits, error) {
 // clockTolerance is by how much the clocks of two nodes may differ before one
 // forgets a signature that the other still accepts.
 const clockTolerance = 5 * time.Minute
+
+// WasUsed reports whether Use would refuse a signature now, and changes nothing.
+func (s *Store) WasUsed(signature string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, used := s.used[signature]
+	return used
+}
 
 // Use remembers a signature until it is too old to be accepted, and reports
 // whether it is new. The times are those of the node that got it, so that every

@@ -41,6 +41,9 @@ func (a Algorithm) Check() error {
 
 // Key is a TSIG key.
 type Key struct {
+	// ID and Version are the Updater's own, to tell which secret was checked.
+	ID        string
+	Version   int64
 	Algorithm Algorithm
 	Secret    []byte
 }
@@ -102,7 +105,7 @@ func verify(m *dns.Msg, t *dns.TSIG, key Key) Code {
 func responseSignature(t *dns.TSIG, code Code) *dns.TSIG {
 	now := uint64(time.Now().Unix())
 	answer := rdata.TSIG{Algorithm: t.Algorithm, TimeSigned: now, Fudge: responseFudge, OrigID: t.OrigID}
-	if code.isAboutSignature() {
+	if code.IsAboutSignature() {
 		answer.Error = uint16(code)
 		answer.TimeSigned = t.TimeSigned
 	}
@@ -113,8 +116,8 @@ func responseSignature(t *dns.TSIG, code Code) *dns.TSIG {
 	return &dns.TSIG{Hdr: dns.Header{Name: t.Hdr.Name, Class: dns.ClassANY}, TSIG: answer}
 }
 
-// isAboutSignature reports whether the code goes in the TSIG record, beside
+// IsAboutSignature reports whether the code goes in the TSIG record, beside
 // NOTAUTH in the header.
-func (c Code) isAboutSignature() bool {
+func (c Code) IsAboutSignature() bool {
 	return c == BadKey || c == BadSignature || c == BadTime || c == BadTruncation
 }

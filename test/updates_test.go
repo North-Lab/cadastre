@@ -139,7 +139,7 @@ func TestUpdateWithoutAGoodSignatureIsRefused(t *testing.T) {
 		t.Errorf("a record after the signature answered %+v", got)
 	}
 	requireContent(t, "after refused messages", node, zone.Id)
-	if log := node.StopAndReadLog(); strings.Count(log, "a DNS update was refused before") != 1 || !strings.Contains(log, `"client":"127.0.0.1"`) {
+	if log := node.StopAndReadLog(); strings.Count(log, "a DNS update was refused for its signature or form") != 1 || !strings.Contains(log, `"client":"127.0.0.1"`) {
 		t.Errorf("the log does not say once that updates were refused: %s", log)
 	}
 }

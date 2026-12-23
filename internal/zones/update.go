@@ -301,9 +301,12 @@ func (z *zone) checkPrerequisites(prerequisites []parsedPrerequisite) *Outcome {
 	}
 	for _, p := range prerequisites {
 		at := place{p.name, p.recordType}
-		if p.condition == SetHolds && !sameData(z.values(at), wanted[at]) {
+		values, isLeft := wanted[at]
+		if isLeft && !sameData(z.values(at), values) {
 			return refuse(wire.SetNotInUse, "a prerequisite failed: %q has other %s values", p.name, p.recordType)
 		}
+		// Comparing once for each value would block every lookup for seconds.
+		delete(wanted, at)
 	}
 	return nil
 }

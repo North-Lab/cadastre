@@ -12,8 +12,8 @@ import (
 type Updater interface {
 	// Allows reports whether the client may ask for anything.
 	Allows(client netip.Addr) bool
-	// Key finds the key of that name.
-	Key(name Name) (Key, bool)
+	// Key finds the key of that name. The code is Success or what to answer.
+	Key(name Name) (Key, Code)
 	// Update makes an update with a good signature, and returns what to answer.
 	Update(Update) Code
 	// Refused is called for an update that does not get as far as Update. The
@@ -22,8 +22,10 @@ type Updater interface {
 }
 
 type Update struct {
-	Client netip.Addr
-	Key    Name
+	Client  netip.Addr
+	KeyName Name
+	// Key is the one that the signature was checked with.
+	Key Key
 	// Signature is the MAC in hexadecimal. No two messages have the same one.
 	Signature string
 	// ValidUntil is when the signature becomes too old.
@@ -93,18 +95,18 @@ func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg) {
 		refuse(FormatError, nil)
 		return
 	}
-	key, ok := s.updates.Key(name)
-	if !ok {
-		refuse(BadKey, nil)
+	key, code := s.updates.Key(name)
+	if code != Success {
+		refuse(code, nil)
 		return
 	}
 	switch code := verify(m, t, key); code {
 	case Success:
-	case BadTime, BadTruncation:
-		refuse(code, &key)
+	case FormatError:
+		refuse(code, nil)
 		return
 	default:
-		refuse(code, nil)
+		refuse(code, &key)
 		return
 	}
 	update, code := readUpdate(m, layout.dataSizes)
@@ -112,21 +114,24 @@ func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg) {
 		refuse(code, &key)
 		return
 	}
-	update.Client, update.Key, update.Signature = client, name, t.MAC
+	update.Client, update.KeyName, update.Key, update.Signature = client, name, key, t.MAC
 	update.ValidUntil = time.Unix(int64(t.TimeSigned)+int64(t.Fudge), 0)
 	s.replyToUpdate(w, m, s.updates.Update(update), t, &key)
 }
 
-// replyToUpdate signs the response if there is a key. A response about a bad
-// signature has the record t without a signature (RFC 8945, section 5.3.2).
+// replyToUpdate signs the response if there is a key. A response about a bad key
+// or signature has the record t without a signature (RFC 8945, section 5.3.2).
 func (s *server) replyToUpdate(w dns.ResponseWriter, m *dns.Msg, code Code, t *dns.TSIG, key *Key) {
+	if code == BadKey || code == BadSignature {
+		key = nil
+	}
 	becomeResponse(m)
 	response := Response{Code: code}
-	if code.isAboutSignature() {
+	if code.IsAboutSignature() {
 		response.Code = NotAuthoritative
 	}
 	fill(m, response)
-	if t != nil && (key != nil || code.isAboutSignature()) {
+	if t != nil && (key != nil || code.IsAboutSignature()) {
 		m.Pseudo = []dns.RR{responseSignature(t, code)}
 	}
 	err := m.Pack()

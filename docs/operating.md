@@ -277,7 +277,7 @@ external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc
   --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256
 ```
 
-**Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every update that has a good signature. For the others it logs only one a minute, because anyone can send those.
+**Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every new update that has a good signature. Of the others, such as one with a wrong signature or one that came before, it logs only one a minute, because anyone can send those.
 
 | Answer | Why |
 |---|---|

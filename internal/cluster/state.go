@@ -168,11 +168,14 @@ func (s *replicatedState) applyUpdate(u signedUpdate) (any, error) {
 		return nil, err
 	}
 	if !s.updateKeys.Use(u.Signature, u.Received, u.ValidUntil) {
-		return zones.Outcome{Code: wire.BadTime, Reason: "the same message came before"}, nil
+		return replayed, nil
 	}
 	key, limits, err := s.updateKeys.Limits(u.KeyID)
 	if err != nil {
 		return zones.Outcome{Code: wire.BadKey, Reason: err.Error()}, nil
+	}
+	if u.SecretVersion != key.SecretVersion {
+		return zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}, nil
 	}
 	return s.zones.ApplyUpdate(key.Identity(), limits, u.Update)
 }
