@@ -24,9 +24,12 @@ const (
 
 // Asked is one question to one upstream. Checks are not questions.
 type Asked struct {
-	Server  wire.Server
-	Outcome Outcome
-	Took    time.Duration
+	// Upstream is the name of the upstream that the question was meant for.
+	// Another one can have the same server.
+	Upstream string
+	Server   wire.Server
+	Outcome  Outcome
+	Took     time.Duration
 }
 
 func outcomeOf(response wire.Response, err error) Outcome {
@@ -53,15 +56,15 @@ func (a *Answerer) CacheUse() (entries, size, limit int) {
 	return entries, size, a.cache.limit
 }
 
-// InUse returns whether each configured upstream is in use. One that was never
-// asked is.
-func (a *Answerer) InUse() map[wire.Server]bool {
+// InUse returns whether each configured upstream is in use, by its name. One
+// that was never asked is.
+func (a *Answerer) InUse() map[string]bool {
 	a.upstreams.mu.Lock()
 	defer a.upstreams.mu.Unlock()
-	inUse := map[wire.Server]bool{}
+	inUse := map[string]bool{}
 	for _, server := range a.settings.Servers() {
-		u, known := a.upstreams.known[server]
-		inUse[server] = !known || !u.out.Load()
+		u, known := a.upstreams.known[server.Server]
+		inUse[server.Name] = !known || !u.out.Load()
 	}
 	return inUse
 }

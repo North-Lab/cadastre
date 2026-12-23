@@ -48,13 +48,33 @@ func metric(t *testing.T, scraped, series string) (value float64, found bool) {
 // requireMetrics waits for the values, because events are counted after the answer is sent.
 func requireMetrics(t *testing.T, node *harness.Node, want map[string]float64) {
 	t.Helper()
-	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
-		scraped, missing := scrape(t, node), ""
+	waitForMetrics(t, node, func(scraped string) (missing string) {
 		for series, value := range want {
 			if got, found := metric(t, scraped, series); !found || got != value {
 				missing += "\n" + series + " is " + strconv.FormatFloat(got, 'g', -1, 64) + ", want " + strconv.FormatFloat(value, 'g', -1, 64)
 			}
 		}
+		return missing
+	})
+}
+
+// requireCounted waits until a series is above zero.
+func requireCounted(t *testing.T, node *harness.Node, series string) {
+	t.Helper()
+	waitForMetrics(t, node, func(scraped string) string {
+		if got, _ := metric(t, scraped, series); got > 0 {
+			return ""
+		}
+		return "\n" + series + " is not above zero"
+	})
+}
+
+// waitForMetrics scrapes until nothing is missing.
+func waitForMetrics(t *testing.T, node *harness.Node, missingIn func(scraped string) string) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		scraped := scrape(t, node)
+		missing := missingIn(scraped)
 		if missing == "" {
 			return
 		}
@@ -70,7 +90,7 @@ func queries(result, reason string) string {
 
 func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		if strings.HasPrefix(q.Name(), "broken") {
 			return q.Negative(dnsmessage.RCodeServerFailure)
 		}
@@ -80,7 +100,7 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 	createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1"))
 	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}}).Id)
 
-	for _, name := range []string{"www.home.example.", "absent.home.example.", "secret-name.example.", "secret-name.example.", "ads.example.", "broken.example."} {
+	for _, name := range []string{"www.home.example.", "absent.home.example.", "secret-name.example.", "secret-name.example.", "ads.example.", "broken.example.", "broken.example."} {
 		askNode(t, node, clientQuery{name: name})
 	}
 	askNode(t, node, clientQuery{name: "uncached.example.", noRD: true})
@@ -89,20 +109,21 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 	// A request for a zone transfer is no query, so it is not in the counts below.
 	askNode(t, node, clientQuery{name: "home.example.", recordType: dnsmessage.TypeAXFR})
 	requireMetrics(t, node, map[string]float64{
-		queries("NOERROR", "local"):                             1,
-		queries("NXDOMAIN", "local"):                            1,
-		queries("NOERROR", "upstream"):                          1,
-		queries("NOERROR", "cache"):                             1,
-		queries("NOERROR", "blocked"):                           1,
-		queries("SERVFAIL", "upstreams-failed"):                 1,
-		queries("REFUSED", "recursion-not-requested"):           1,
-		queries("REFUSED", "unsupported"):                       1,
-		`cadastre_query_duration_seconds_count{reason="cache"}`: 1,
-		`cadastre_query_duration_seconds_count{reason="local"}`: 2,
-		`cadastre_upstream_queries_total{outcome="answered",upstream="` + upstream.address + `"}`:   1,
-		`cadastre_upstream_queries_total{outcome="error-code",upstream="` + upstream.address + `"}`: 1,
-		`cadastre_upstream_query_duration_seconds_count{upstream="` + upstream.address + `"}`:       2,
-		`cadastre_upstream_in_use{upstream="` + upstream.address + `"}`:                             1,
+		queries("NOERROR", "local"):    1,
+		queries("NXDOMAIN", "local"):   1,
+		queries("NOERROR", "upstream"): 1,
+		queries("NOERROR", "cache"):    1,
+		queries("NOERROR", "blocked"):  1,
+		// The second one is answered from the cache, but is no less a failure.
+		queries("SERVFAIL", "upstreams-failed"):                                 2,
+		queries("REFUSED", "recursion-not-requested"):                           1,
+		queries("REFUSED", "unsupported"):                                       1,
+		`cadastre_query_duration_seconds_count{reason="cache"}`:                 1,
+		`cadastre_query_duration_seconds_count{reason="local"}`:                 2,
+		`cadastre_upstream_queries_total{outcome="answered",upstream="fake"}`:   1,
+		`cadastre_upstream_queries_total{outcome="error-code",upstream="fake"}`: 1,
+		`cadastre_upstream_query_duration_seconds_count{upstream="fake"}`:       2,
+		`cadastre_upstream_in_use{upstream="fake"}`:                             1,
 		// The name that nobody could look up is remembered too.
 		`cadastre_cache_entries`:                         2,
 		`cadastre_node_ready`:                            1,
@@ -138,6 +159,9 @@ func TestReplicatedChangesAreEventsOncePerNode(t *testing.T) {
 		changes("record-set", "dns-update", "applied"): 1,
 		changes("zone", "api", "refused"):              1,
 	})
+	if scraped := scrape(t, node); strings.Contains(scraped, "cadastre_queries_total{") {
+		t.Errorf("a DNS update counts as a query:\n%s", scraped)
+	}
 
 	node.Restart()
 	createRecordSet(t, node, zone.Id, recordSet("new."+zone.Name, "A", 60, "192.0.2.1"))
@@ -151,7 +175,7 @@ func TestMetricsShowBlocklistVersionsAndUpstreamsOutOfUse(t *testing.T) {
 	t.Parallel()
 	const file = "ads.example\ntracker.example\n"
 	host := startListHost(t, map[string]string{"/ads": file})
-	node, upstream := startForwarding(t, answerForLists)
+	node, _ := startForwarding(t, answerForLists)
 	list := createBlocklist(t, node, "ads", host.url("/ads"))
 	broken := createBlocklist(t, node, "broken", host.url("/absent"))
 	version := fmt.Sprintf("%x", sha256.Sum256([]byte(file)))
@@ -167,8 +191,8 @@ func TestMetricsShowBlocklistVersionsAndUpstreamsOutOfUse(t *testing.T) {
 		`cadastre_blocklist_check_failed{blocklist="ads"}`:                  0,
 		`cadastre_blocklist_domains{blocklist="broken"}`:                    0,
 		`cadastre_blocklist_check_failed{blocklist="broken"}`:               1,
-		`cadastre_upstream_in_use{upstream="` + upstream.address + `"}`:     1,
-		`cadastre_upstream_in_use{upstream="` + silent.address + `"}`:       0,
+		`cadastre_upstream_in_use{upstream="fake"}`:                         1,
+		`cadastre_upstream_in_use{upstream="silent"}`:                       0,
 		queries("SERVFAIL", "upstreams-failed"):                             1,
 	})
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
@@ -20,7 +21,7 @@ type answerer struct{ enabled bool }
 func (a answerer) Enabled() bool { return a.enabled }
 
 func (a answerer) Answer(wire.Query) wire.Response {
-	return wire.Response{Code: fromUpstream, Reason: wire.FromUpstream}
+	return wire.Response{Code: fromUpstream, Reason: forward.FromUpstream}
 }
 
 func TestStepsOfAQuery(t *testing.T) {
@@ -64,16 +65,16 @@ func TestStepsOfAQuery(t *testing.T) {
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {
 		for enabled, want := range map[bool]wire.Code{false: test.alone, true: test.forwarding} {
-			reason := wire.FromLocalZone
+			reason := query.FromLocalZone
 			switch {
 			case test.client == outside:
-				reason = wire.ClientRefused
+				reason = query.ClientRefused
 			case !test.recordType.IsForOneAnswer():
 				reason = wire.Unsupported
 			case test.forwarding == fromUpstream && enabled:
-				reason = wire.FromUpstream
+				reason = forward.FromUpstream
 			case test.forwarding == fromUpstream:
-				reason = wire.NoUpstream
+				reason = forward.NoUpstream
 			}
 			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})

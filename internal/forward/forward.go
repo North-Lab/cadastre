@@ -41,9 +41,9 @@ const (
 type Settings interface {
 	// Route returns the upstreams to ask for a name in their order, and the domain
 	// of the forwarding rule that chose them, or "" without one.
-	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
+	Route(name wire.Name) (domain wire.Name, servers []wire.NamedServer)
 	// Servers returns every upstream that Route can return.
-	Servers() []wire.Server
+	Servers() []wire.NamedServer
 	// MaxStaleAge is how long after its TTL an answer may still be used.
 	MaxStaleAge() time.Duration
 }
@@ -67,7 +67,11 @@ type Answerer struct {
 	recheckDelay   time.Duration
 }
 
-var failure = wire.Response{Code: wire.ServerFailure, Reason: wire.UpstreamsFailed}
+var failure = wire.Response{Code: wire.ServerFailure, Reason: UpstreamsFailed}
+
+// isFailure reports whether a response is failure, perhaps with another reason.
+// It cannot be from an upstream, whose SERVFAIL counts as no answer (ADR 0007).
+func isFailure(response wire.Response) bool { return response.Code == wire.ServerFailure }
 
 // New returns an Answerer that asks upstreams until ctx ends. It publishes an
 // Asked for each question to one of them.
@@ -88,7 +92,7 @@ func (a *Answerer) Enabled() bool { return len(a.settings.Servers()) > 0 }
 func (a *Answerer) Answer(q wire.Query) wire.Response {
 	domain, servers := a.settings.Route(q.Name)
 	if len(servers) == 0 {
-		return wire.Response{Code: wire.Refused, Reason: wire.NoUpstream}
+		return wire.Response{Code: wire.Refused, Reason: NoUpstream}
 	}
 	r := route{domain, servers}
 	k := keyOf(q, r)
@@ -96,7 +100,7 @@ func (a *Answerer) Answer(q wire.Query) wire.Response {
 		return response
 	}
 	if !q.RecursionDesired {
-		return wire.Response{Code: wire.Refused, Reason: wire.RecursionNotRequested}
+		return wire.Response{Code: wire.Refused, Reason: RecursionNotRequested}
 	}
 	old, hasOld := a.stale(k)
 	if !hasOld {
@@ -115,8 +119,8 @@ func (a *Answerer) refreshOr(fallback wire.Response, tooLate <-chan time.Time, k
 	case a.waiting <- struct{}{}:
 	default:
 		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
-		if fallback.Code == wire.ServerFailure {
-			fallback.Reason = wire.Overloaded
+		if isFailure(fallback) {
+			fallback.Reason = Overloaded
 		}
 		return fallback
 	}
@@ -172,7 +176,7 @@ func (a *Answerer) refresh(k key, r route, q wire.Query) (response wire.Response
 		}
 		return wire.Response{}, err
 	}
-	response.Reason = wire.FromUpstream
+	response.Reason = FromUpstream
 	a.keep(k, response, seconds)
 	return response, nil
 }
@@ -217,7 +221,7 @@ func (a *Answerer) ask(r route, q wire.Query) (wire.Response, uint32, error) {
 		round, rest = rest, nil
 	}
 	for range rounds {
-		var silent []*upstream
+		var silent []choice
 		for i, u := range round {
 			response, seconds, err := a.exchange(ctx, a.share(ctx, len(round)-i+len(rest)), u, q)
 			if err == nil {
@@ -242,7 +246,7 @@ func (a *Answerer) share(ctx context.Context, upstreams int) time.Duration {
 	return min(a.attemptTimeout, time.Until(deadline)/time.Duration(upstreams))
 }
 
-func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstream, q wire.Query) (wire.Response, uint32, error) {
+func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u choice, q wire.Query) (wire.Response, uint32, error) {
 	attempt, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
@@ -250,7 +254,7 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 	took := time.Since(start)
 	publish := func(err error) {
 		if a.ctx.Err() == nil {
-			a.events.Publish(Asked{Server: u.server, Outcome: outcomeOf(response, err), Took: took})
+			a.events.Publish(Asked{Upstream: u.name, Server: u.server, Outcome: outcomeOf(response, err), Took: took})
 		}
 	}
 	if err != nil {
@@ -259,7 +263,7 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 		}
 		publish(err)
 		if !errors.Is(err, wire.ErrUnusable) {
-			a.upstreams.failed(u)
+			a.upstreams.failed(u.upstream)
 		}
 		return wire.Response{}, 0, err
 	}

@@ -140,24 +140,10 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 		go func() { stopped <- fmt.Errorf("the API stopped: %w", server.ServeTLS(listener, "", "")) }()
 	}
 
-	forwarding := func(*forward.Answerer) {}
-	if len(metricsListeners) > 0 {
-		collected := metrics.New(metrics.Sources{Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version()})
-		forwarding = collected.Forwarding
-		metricsServer := &http.Server{
-			Handler:           collected.Handler(log),
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       30 * time.Second,
-			WriteTimeout:      30 * time.Second,
-			IdleTimeout:       2 * time.Minute,
-			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
-		}
-		defer metricsServer.Close()
-		for _, listener := range metricsListeners {
-			log.Info("metrics listening", "address", listener.Addr().String())
-			go func() { stopped <- fmt.Errorf("the metrics stopped: %w", metricsServer.Serve(listener)) }()
-		}
-	}
+	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
+		Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version(),
+	}, log)
+	defer metricsServer.Close()
 
 	dnsContext, stopDNS := context.WithCancel(ctx)
 	var dns sync.WaitGroup
@@ -185,6 +171,29 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 		log.Warn("closed API connections that were still busy", "error", err)
 	}
 	return nil
+}
+
+// serveMetrics reports to stopped when the server stops. The function that it
+// returns is to be told what asks the upstreams. Without listeners, nothing is
+// collected.
+func serveMetrics(listeners []net.Listener, stopped chan<- error, sources metrics.Sources, log *slog.Logger) (*http.Server, func(*forward.Answerer)) {
+	if len(listeners) == 0 {
+		return &http.Server{}, func(*forward.Answerer) {}
+	}
+	collected := metrics.New(sources)
+	server := &http.Server{
+		Handler:           collected.Handler(log),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
+	}
+	for _, listener := range listeners {
+		log.Info("metrics listening", "address", listener.Addr().String())
+		go func() { stopped <- fmt.Errorf("the metrics stopped: %w", server.Serve(listener)) }()
+	}
+	return server, collected.Forwarding
 }
 
 func listen(addresses []string) (listeners []net.Listener, err error) {

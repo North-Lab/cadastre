@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -13,8 +12,17 @@ import (
 
 const queryLogID = string(client.QueryLogIdQueryLog)
 
-// queryLogResource always exists, as clientAccessResource does.
-type queryLogResource struct{ configured }
+type queryLogResource struct {
+	settingResource[queryLogModel, client.QueryLogSettings, client.QueryLog]
+}
+
+func newQueryLogResource() resource.Resource {
+	return &queryLogResource{setting[queryLogModel](settingAPI[client.QueryLogSettings]{
+		id: queryLogID, subject: "The setting for the query log", defaults: "its default",
+		create: (*client.Client).CreateQueryLog, replace: (*client.Client).ReplaceQueryLog,
+		get: (*client.Client).GetQueryLog, reset: (*client.Client).ResetQueryLog, takeOver: (*client.Client).TakeOverQueryLog,
+	})}
+}
 
 type queryLogModel struct {
 	ID       types.String `tfsdk:"id"`
@@ -37,90 +45,12 @@ func (r *queryLogResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
-func (r *queryLogResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
-// Create leaves it to the node to refuse when something else has set it,
-// as for client access.
-func (r *queryLogResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan queryLogModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	log, err := call[client.QueryLog](r.api.CreateQueryLog(ctx, plan.settings()))
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for the query log was not created", hintedSingletonImport(err, queryLogID))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newQueryLogModel(log, plan.Takeover))...)
-}
-
-func (r *queryLogResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state queryLogModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	log, err := call[client.QueryLog](r.api.GetQueryLog(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for the query log was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newQueryLogModel(log, state.Takeover))...)
-}
-
-func (r *queryLogResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan queryLogModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	log, err := changeOwned[client.QueryLog](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
-		return r.api.ReplaceQueryLog(ctx, plan.settings())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for the query log was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newQueryLogModel(log, plan.Takeover))...)
-}
-
-func (r *queryLogResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state queryLogModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetQueryLog(ctx) })
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for the query log was not reset to its default", err)
-	}
-}
-
-func (r *queryLogResource) takeOver(ctx context.Context) request {
-	return func() (*http.Response, error) { return r.api.TakeOverQueryLog(ctx) }
-}
-
-func (r *queryLogResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	const summary = "The setting for the query log was not imported"
-	if err := checkSettingID(queryLogID, req.ID); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	log, err := call[client.QueryLog](r.api.GetQueryLog(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newQueryLogModel(log, types.BoolNull()))...)
-}
+func (m queryLogModel) wantsTakeover() types.Bool { return m.Takeover }
 
 func (m queryLogModel) settings() client.QueryLogSettings {
 	return client.QueryLogSettings{Enabled: m.Enabled.ValueBool()}
 }
 
-func newQueryLogModel(l client.QueryLog, takeover types.Bool) queryLogModel {
-	return queryLogModel{types.StringValue(string(l.Id)), types.BoolValue(l.Enabled), takeover}
+func (m queryLogModel) showing(l client.QueryLog) queryLogModel {
+	return queryLogModel{types.StringValue(string(l.Id)), types.BoolValue(l.Enabled), m.Takeover}
 }

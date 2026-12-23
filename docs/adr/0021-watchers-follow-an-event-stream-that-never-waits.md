@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [events, metrics, logging, audit, raft]
-related: ["#21", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change"]
+related: ["#21", "#23", "cadastre/adr/0018-forwarding-rules-name-upstreams", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change"]
 supersedes: []
 ---
 
@@ -21,6 +21,10 @@ What happens in a node goes into one stream of events inside the process: each a
 
 **No node publishes a change twice.** Raft applies the changes on disk again after a restart. Those that were on disk when the node started are therefore no events. A change that was written but not yet applied when a node died is missing from its stream, which is better than telling a webhook everything since the last snapshot again. The audit history has every change.
 
+**A zone transfer is not a query, and no event.** Neither is a DNS update as such, only the change that it makes. The log has the transfers that are refused or break off. An event for each can be added when something needs it.
+
+**An upstream has the name in the metrics that the operator gave it**, as a blocklist does. The name comes from the choice of upstreams for each question (ADR 0018), so two upstreams with the same server are counted apart, although they share whether they are in use.
+
 **The metrics have their own address in the bootstrap file**, over HTTP and without credentials, because that is what collectors expect and the address already limits who can reach them. No label holds a client's address or a name that a client asked for. These have no limit, so anyone could fill the memory of the node and of the collector, and they tell who looks at what. The query log is for that, and it is off until someone turns it on.
 
 **Whether queries are logged is a replicated setting**, not one of the bootstrap file, so that it is changed through the API for every node at once (ADR 0006).
@@ -33,4 +37,5 @@ What happens in a node goes into one stream of events inside the process: each a
 ## Consequences
 
 - A node that gets a snapshot from the leader instead of single changes publishes nothing about what is in it. That cannot happen in a cluster of one. Joining nodes (#22) can bring it about, and webhooks must then decide whether the gap matters.
+- The changes on disk at a start are not only those that the node published before. Once nodes can join, a follower can stop with changes on disk that the cluster had not committed yet. When they are committed after the restart, the node applies them without an event. The leader can also replace them with other changes at the same indexes, and those are no events on this node either. No metric counts this. A cluster of one has only the case of a crash, above. Working out something better, such as remembering on disk which change was published last, is for #23.
 - `prometheus/client_golang` is a dependency. It also provides the metrics of the Go runtime and the process.

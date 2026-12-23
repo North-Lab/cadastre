@@ -51,6 +51,10 @@ func TestNodeWithoutQuorumIsHealthyAndReportsNoLeader(t *testing.T) {
 		t.Errorf("status %+v, want two nodes and no leader", status)
 	}
 
+	if got := node.Health(); got.Ready || got.HasLeader || got.Stopped || got.State == "leader" || got.NodeCount != 2 {
+		t.Errorf("health %+v, want two nodes, no leader and not ready", got)
+	}
+
 	zones := httptest.NewRequest(http.MethodGet, "/v1/zones", nil)
 	zones.SetBasicAuth("admin", "password")
 	response = httptest.NewRecorder()

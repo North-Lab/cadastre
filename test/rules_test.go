@@ -3,7 +3,6 @@ package test
 import (
 	"net/http"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -219,9 +218,7 @@ func TestExpiredAnswerIsServedWhileEveryUpstreamIsDown(t *testing.T) {
 	}
 	requireAnswer(t, ask(), "www.example. 30 A 192.0.2.1")
 
-	if scraped := scrape(t, node); !strings.Contains(scraped, queries("NOERROR", "stale")) {
-		t.Errorf("no stale answer is counted:\n%s", scraped)
-	}
+	requireCounted(t, node, queries("NOERROR", "stale"))
 
 	response, err := node.AdminClient().CreateStaleAnswersWithResponse(t.Context(), client.StaleAnswersSettings{MaxAge: 0})
 	requireStatus(t, "forbidding stale answers", http.StatusCreated, "stale-answers")(response, err)

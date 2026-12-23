@@ -24,8 +24,8 @@ type Sources struct {
 // state reads its values at each scrape, so that nothing is shown any more about
 // an upstream or a blocklist that is gone.
 type state struct {
-	sources   Sources
-	forwarder *atomic.Pointer[forward.Answerer]
+	sources  Sources
+	answerer *atomic.Pointer[forward.Answerer]
 }
 
 func describe(name, help string, labels ...string) *prometheus.Desc {
@@ -59,8 +59,6 @@ var (
 	linesLost  = describe("log_lines_lost_total", "Lines that are missing in the log because nothing read standard error fast enough. Lost lines of the query log are lost events.")
 )
 
-var raftStates = []string{"follower", "candidate", "leader", "shutdown"}
-
 // Describe tells the registry that the metrics differ from one scrape to the next.
 func (s *state) Describe(chan<- *prometheus.Desc) {}
 
@@ -76,7 +74,7 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 	health := s.sources.Node.Health()
 	gauge(nodeReady, truth(health.Ready))
 	gauge(stateStopped, truth(health.Stopped))
-	for _, name := range raftStates {
+	for _, name := range cluster.States() {
 		gauge(raftState, truth(name == health.State), name)
 	}
 	gauge(raftLeader, truth(health.HasLeader))
@@ -85,13 +83,13 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 	gauge(raftApplied, float64(health.AppliedIndex))
 	gauge(clusterNodes, float64(health.NodeCount))
 
-	if forwarder := s.forwarder.Load(); forwarder != nil {
-		entries, size, limit := forwarder.CacheUse()
+	if answerer := s.answerer.Load(); answerer != nil {
+		entries, size, limit := answerer.CacheUse()
 		gauge(cacheEntries, float64(entries))
 		gauge(cacheBytes, float64(size))
 		gauge(cacheLimit, float64(limit))
-		for server, inUse := range forwarder.InUse() {
-			gauge(upstreamUse, truth(inUse), server.String())
+		for name, inUse := range answerer.InUse() {
+			gauge(upstreamUse, truth(inUse), name)
 		}
 	}
 	s.collectBlocklists(gauge)

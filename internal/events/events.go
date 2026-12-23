@@ -3,9 +3,11 @@
 package events
 
 import (
+	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/North-Lab/cadastre/internal/queue"
 )
 
 // waitingLimit is how many events can wait for one consumer. It is enough for a
@@ -18,51 +20,25 @@ type Event any
 
 // Stream is safe for concurrent use.
 type Stream struct {
-	closing   chan struct{}
-	running   sync.WaitGroup
 	mu        sync.RWMutex
-	consumers []*consumer
+	consumers []consumer
 }
 
 type consumer struct {
-	name    string
-	wants   func(Event) bool
-	waiting chan Event
-	lost    atomic.Uint64
+	name   string
+	wants  func(Event) bool
+	events *queue.Queue[Event]
 }
 
-func NewStream() *Stream { return &Stream{closing: make(chan struct{})} }
+func NewStream() *Stream { return &Stream{} }
 
 // Consume calls handle for each event from now on that the consumer wants, one
 // after the other, until the stream closes. Only handle may take its time:
 // whoever publishes an event waits for wants.
 func (s *Stream) Consume(name string, wants func(Event) bool, handle func(Event)) {
-	c := &consumer{name: name, wants: wants, waiting: make(chan Event, waitingLimit)}
 	s.mu.Lock()
-	s.consumers = append(s.consumers, c)
-	s.mu.Unlock()
-	s.running.Go(func() {
-		for {
-			select {
-			case e := <-c.waiting:
-				handle(e)
-			case <-s.closing:
-				c.finish(handle)
-				return
-			}
-		}
-	})
-}
-
-func (c *consumer) finish(handle func(Event)) {
-	for {
-		select {
-		case e := <-c.waiting:
-			handle(e)
-		default:
-			return
-		}
-	}
+	defer s.mu.Unlock()
+	s.consumers = append(s.consumers, consumer{name, wants, queue.New(waitingLimit, handle)})
 }
 
 // Publish never waits for a consumer. One that is too far behind loses the event.
@@ -70,13 +46,8 @@ func (s *Stream) Publish(e Event) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, c := range s.consumers {
-		if !c.wants(e) {
-			continue
-		}
-		select {
-		case c.waiting <- e:
-		default:
-			c.lost.Add(1)
+		if c.wants(e) {
+			c.events.Offer(e)
 		}
 	}
 }
@@ -87,21 +58,19 @@ func (s *Stream) Lost() map[string]uint64 {
 	defer s.mu.RUnlock()
 	lost := map[string]uint64{}
 	for _, c := range s.consumers {
-		lost[c.name] = c.lost.Load()
+		lost[c.name] = c.events.Lost()
 	}
 	return lost
 }
 
 // Close gives the consumers a limited time to handle the events that wait.
 func (s *Stream) Close(limit time.Duration) {
-	close(s.closing)
-	finished := make(chan struct{})
-	go func() {
-		s.running.Wait()
-		close(finished)
-	}()
-	select {
-	case <-finished:
-	case <-time.After(limit):
+	s.mu.RLock()
+	consumers := slices.Clone(s.consumers)
+	s.mu.RUnlock()
+	var closing sync.WaitGroup
+	for _, c := range consumers {
+		closing.Go(func() { c.events.Close(limit) })
 	}
+	closing.Wait()
 }

@@ -393,9 +393,16 @@ func (n *Node) Status() Status {
 	return status
 }
 
+// States returns every state that Health can have.
+func States() []string {
+	return []string{stateName(raft.Follower), stateName(raft.Candidate), stateName(raft.Leader), stateName(raft.Shutdown)}
+}
+
+func stateName(s raft.RaftState) string { return strings.ToLower(s.String()) }
+
 // Health is how well the node takes part in the cluster.
 type Health struct {
-	// State is follower, candidate, leader or shutdown.
+	// State is one of States.
 	State     string
 	HasLeader bool
 	NodeCount int
@@ -411,7 +418,7 @@ type Health struct {
 func (n *Node) Health() Health {
 	status := n.Status()
 	return Health{
-		State:     strings.ToLower(n.raft.State().String()),
+		State:     stateName(n.raft.State()),
 		HasLeader: status.LeaderID != "", NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
 		CommitIndex: n.raft.CommitIndex(), AppliedIndex: n.raft.AppliedIndex(),
 		Ready: n.ready.Load(), Stopped: n.state.unreadable() != nil,

@@ -88,8 +88,8 @@ type Reader interface {
 	StaleAnswers() StaleAnswers
 	AuditRetention() AuditRetention
 	QueryLog() QueryLog
-	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
-	Servers() []wire.Server
+	Route(name wire.Name) (domain wire.Name, servers []wire.NamedServer)
+	Servers() []wire.NamedServer
 	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool
 }

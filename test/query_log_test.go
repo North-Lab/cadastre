@@ -91,6 +91,8 @@ func TestStuckLogReaderDelaysNoQuery(t *testing.T) {
 	node := harness.Start(t, harness.NewConfig(t))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
 	createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1"))
+	failing := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Negative(dnsmessage.RCodeServerFailure) })
+	createUpstream(t, node, "failing", failing.address)
 	setQueryLog(t, node, true)
 	resume := node.StopReadingLog()
 	defer resume()
@@ -113,13 +115,27 @@ func TestStuckLogReaderDelaysNoQuery(t *testing.T) {
 		}
 	}
 	requireMetrics(t, node, map[string]float64{queries("NOERROR", "local"): asked, `cadastre_events_lost_total{consumer="metrics"}`: 0})
+	// The node logs a warning about this one before it answers.
+	connection.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := connection.Write(clientQuery{name: "broken.example."}.pack(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Read(answer); err != nil {
+		t.Fatalf("a query that logs a problem was not answered while the log was stuck: %v", err)
+	}
+	requireMetrics(t, node, map[string]float64{queries("SERVFAIL", "upstreams-failed"): 1})
+	const all = asked + 1
 	lost, _ := metric(t, scrape(t, node), `cadastre_events_lost_total{consumer="query-log"}`)
-	if lost == 0 || lost >= asked {
+	if lost == 0 || lost >= all {
 		t.Errorf("%v events are counted as lost", lost)
 	}
 	resume()
-	if logged := len(loggedQueries(t, node.StopAndReadLog())); logged != asked-int(lost) {
-		t.Errorf("%d queries are in the log and %v were lost, of %d", logged, lost, asked)
+	log := node.StopAndReadLog()
+	if logged := len(loggedQueries(t, log)); logged != all-int(lost) {
+		t.Errorf("%d queries are in the log and %v were lost, of %d", logged, lost, all)
+	}
+	if !strings.Contains(log, "no upstream answered") {
+		t.Error("the problem is not in the log")
 	}
 }
 

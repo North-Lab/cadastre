@@ -6,22 +6,9 @@ import "time"
 // has anything in it that a client chose.
 type Reason string
 
+// These are the reasons of this package. Those who decide about answers have
+// their own.
 const (
-	FromLocalZone Reason = "local"
-	FromCache     Reason = "cache"
-	FromUpstream  Reason = "upstream"
-	// Stale is for an answer whose TTL has ended.
-	Stale   Reason = "stale"
-	Blocked Reason = "blocked"
-	// ClientRefused is for a client that client access does not have.
-	ClientRefused Reason = "client-refused"
-	NoUpstream    Reason = "no-upstream"
-	// RecursionNotRequested is for a name that is not in the cache, asked by a
-	// client that wants nobody else to be asked.
-	RecursionNotRequested Reason = "recursion-not-requested"
-	UpstreamsFailed       Reason = "upstreams-failed"
-	// Overloaded means that too many questions waited for upstreams already.
-	Overloaded  Reason = "overloaded"
 	Unsupported Reason = "unsupported"
 	Malformed   Reason = "malformed"
 	// Unpackable is for an answer that does not fit in any DNS message.

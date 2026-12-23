@@ -862,7 +862,9 @@ scrape_configs:
       - targets: ["192.0.2.1:9153"]
 ```
 
-Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it changes something or is refused as a change, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. No label has a client's address or a name that a client asked for. Names of upstreams and blocklists come from your settings. Counters start at zero when the node does.
+Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. No label has a client's address or a name that a client asked for. Upstreams and blocklists have the names that you gave them. Counters start at zero when the node does.
+
+Two upstreams can have the same server, under two names. A question then counts for the upstream that it was meant for: the default one, or the one that the forwarding rule names. Whether a server is in use concerns both, so `cadastre_upstream_in_use` is the same for them. An upstream with a new name starts new series. The log names the server of an upstream, not its name.
 
 | Metric | Meaning |
 |---|---|

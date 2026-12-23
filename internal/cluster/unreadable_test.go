@@ -254,6 +254,9 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 	if err := node.WaitUntilReady(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("waiting gave %v, want the unreadable change", err)
 	}
+	if got := node.Health(); !got.Stopped || got.Ready {
+		t.Errorf("health %+v, want a stopped state that is not ready", got)
+	}
 	if _, err := node.Zones(); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("reading the zones gave %v", err)
 	}

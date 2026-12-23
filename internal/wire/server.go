@@ -87,8 +87,9 @@ type Handlers struct {
 	Updates Updater
 	// Transfers is nil for a server that gives none.
 	Transfers Transferrer
-	// Answered is told about each query after its answer was sent, but not about
-	// updates and zone transfers. It can be nil, and must not wait for anything.
+	// Answered is told about each query once its answer was sent or could not be
+	// made, but not about updates and zone transfers. It can be nil, and must not
+	// wait for anything.
 	Answered func(Answered)
 }
 
@@ -328,15 +329,17 @@ func (s *server) pack(m *dns.Msg, response Response, limit int) (Response, error
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()
+	if err == nil && len(m.Data)-dns.MsgPrefixSize > limit {
+		// Leaving out part of a record set would look like a complete answer.
+		fill(m, Response{Code: response.Code, Authoritative: response.Authoritative, RecursionAvailable: response.RecursionAvailable})
+		m.Truncated = true
+		err = m.Pack()
+	}
 	if err != nil {
 		s.logUnpackable(m, err)
 		response = Response{Code: ServerFailure, Reason: Unpackable, RecursionAvailable: response.RecursionAvailable}
 		fill(m, response)
-		err = m.Pack()
-	} else if len(m.Data)-dns.MsgPrefixSize > limit {
-		// Leaving out part of a record set would look like a complete answer.
-		fill(m, Response{Code: response.Code, Authoritative: response.Authoritative, RecursionAvailable: response.RecursionAvailable})
-		m.Truncated = true
+		m.Truncated = false
 		err = m.Pack()
 	}
 	return response, err

@@ -37,7 +37,7 @@ type Metrics struct {
 	upstreamDuration *prometheus.HistogramVec
 	changes          *prometheus.CounterVec
 
-	forwarder atomic.Pointer[forward.Answerer]
+	answerer atomic.Pointer[forward.Answerer]
 }
 
 // New counts the events of the stream from now on.
@@ -62,41 +62,51 @@ func New(sources Sources) *Metrics {
 	}
 	m.registry.MustRegister(
 		m.queries, m.queryDuration, m.upstreamQueries, m.upstreamDuration, m.changes,
-		&state{sources: sources, forwarder: &m.forwarder},
+		&state{sources: sources, answerer: &m.answerer},
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
-	sources.Events.Consume(consumerName, isCounted, m.count)
+	isCounted := func(e events.Event) bool { return countingOf(e) != nil }
+	sources.Events.Consume(consumerName, isCounted, func(e events.Event) { countingOf(e)(m, e) })
 	return m
 }
 
 // Forwarding adds the state of the cache and the upstreams, which there is only
 // once the node has loaded its settings.
-func (m *Metrics) Forwarding(forwarder *forward.Answerer) { m.forwarder.Store(forwarder) }
+func (m *Metrics) Forwarding(answerer *forward.Answerer) { m.answerer.Store(answerer) }
 
-func isCounted(e events.Event) bool {
+// countingOf returns how an event is counted, or nil for one that is not.
+func countingOf(e events.Event) func(*Metrics, events.Event) {
 	switch e.(type) {
-	case wire.Answered, forward.Asked, audit.Entry:
-		return true
+	case wire.Answered:
+		return (*Metrics).countQuery
+	case forward.Asked:
+		return (*Metrics).countUpstreamQuery
+	case audit.Entry:
+		return (*Metrics).countChange
 	default:
-		return false
+		return nil
 	}
 }
 
-func (m *Metrics) count(e events.Event) {
-	switch e := e.(type) {
-	case wire.Answered:
-		m.queries.WithLabelValues(e.Code.String(), string(e.Reason)).Inc()
-		m.queryDuration.WithLabelValues(string(e.Reason)).Observe(e.Took.Seconds())
-	case forward.Asked:
-		m.upstreamQueries.WithLabelValues(e.Server.String(), string(e.Outcome)).Inc()
-		m.upstreamDuration.WithLabelValues(e.Server.String()).Observe(e.Took.Seconds())
-	case audit.Entry:
-		result := "applied"
-		if e.Refused != nil {
-			result = "refused"
-		}
-		m.changes.WithLabelValues(string(e.Object.Kind), string(e.Route), result).Inc()
+func (m *Metrics) countQuery(e events.Event) {
+	answered := e.(wire.Answered)
+	m.queries.WithLabelValues(answered.Code.String(), string(answered.Reason)).Inc()
+	m.queryDuration.WithLabelValues(string(answered.Reason)).Observe(answered.Took.Seconds())
+}
+
+func (m *Metrics) countUpstreamQuery(e events.Event) {
+	asked := e.(forward.Asked)
+	m.upstreamQueries.WithLabelValues(asked.Upstream, string(asked.Outcome)).Inc()
+	m.upstreamDuration.WithLabelValues(asked.Upstream).Observe(asked.Took.Seconds())
+}
+
+func (m *Metrics) countChange(e events.Event) {
+	entry := e.(audit.Entry)
+	result := "applied"
+	if entry.Refused != nil {
+		result = "refused"
 	}
+	m.changes.WithLabelValues(string(entry.Object.Kind), string(entry.Route), result).Inc()
 }
 
 // Handler serves the metrics at /metrics.

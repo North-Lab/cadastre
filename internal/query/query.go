@@ -5,8 +5,16 @@ import (
 	"net/netip"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
+)
+
+const (
+	FromLocalZone wire.Reason = "local"
+	Blocked       wire.Reason = "blocked"
+	// ClientRefused is for a client that client access does not have.
+	ClientRefused wire.Reason = "client-refused"
 )
 
 // Access says which clients may ask.
@@ -32,7 +40,7 @@ type Answerer interface {
 func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
-			return wire.Response{Code: wire.Refused, Reason: wire.ClientRefused}
+			return wire.Response{Code: wire.Refused, Reason: ClientRefused}
 		}
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
@@ -57,14 +65,14 @@ func Unfiltered(local zones.Reader, elsewhere Answerer) wire.Handler {
 
 func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer, forwards bool) wire.Response {
 	found, elsewhereName := local.Lookup(q)
-	found.Reason = wire.FromLocalZone
+	found.Reason = FromLocalZone
 	if elsewhereName == "" {
 		return found
 	}
 	q.Name = elsewhereName
 	ask := func(q wire.Query) wire.Response {
 		if !forwards {
-			return wire.Response{Code: wire.Refused, Reason: wire.NoUpstream}
+			return wire.Response{Code: wire.Refused, Reason: forward.NoUpstream}
 		}
 		return elsewhere.Answer(q)
 	}

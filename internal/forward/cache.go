@@ -91,8 +91,8 @@ func (c *cache) get(k key) (wire.Response, bool) {
 	c.mu.Unlock()
 
 	response := e.response
-	if response.Code != wire.ServerFailure {
-		response.Reason = wire.FromCache
+	if !isFailure(response) {
+		response.Reason = FromCache
 	}
 	response.Answer = aged(response.Answer, age)
 	response.Authority = aged(response.Authority, age)
@@ -123,7 +123,7 @@ func (c *cache) stale(k key, maxAge time.Duration) (staleAnswer, bool) {
 		c.mu.Unlock()
 		return staleAnswer{}, false
 	}
-	if expiredFor >= maxAge || e.response.Code == wire.ServerFailure {
+	if expiredFor >= maxAge || isFailure(e.response) {
 		c.remove(element)
 		c.mu.Unlock()
 		return staleAnswer{}, false
@@ -132,7 +132,7 @@ func (c *cache) stale(k key, maxAge time.Duration) (staleAnswer, bool) {
 	found := staleAnswer{k, e.response, e.stored, now.Before(e.heldUntil)}
 	c.mu.Unlock()
 
-	found.response.Reason = wire.Stale
+	found.response.Reason = Stale
 	found.response.Answer = withStaleTTL(found.response.Answer)
 	found.response.Authority = withStaleTTL(found.response.Authority)
 	// The upstream's verdict held for the TTL, and nothing has confirmed it since.
