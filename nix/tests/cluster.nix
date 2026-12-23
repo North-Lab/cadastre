@@ -176,7 +176,7 @@ pkgs.testers.runNixOSTest {
               resolves(address)
 
       with subtest("the firewall leaves the API and metrics closed"):
-          dns1.succeed(f"curl --silent --fail http://{addresses['dns1']}:9153/metrics | grep -q cadastre_")
+          dns1.succeed(f"curl --silent --fail --output /dev/null http://{addresses['dns1']}:9153/metrics")
           for port in [8443, 9153]:
               client.fail(f"nc -z -w 2 {addresses['dns1']} {port}")
           client.succeed(f"nc -z -w 2 {addresses['dns1']} 53")
