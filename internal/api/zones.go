@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"reflect"
-	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -72,22 +70,9 @@ func registerZones(api huma.API, node *cluster.Node) {
 		zoneURL       = zonesURL + "/{zone_id}"
 		recordSetsURL = zoneURL + "/record-sets"
 		recordSetURL  = recordSetsURL + "/{record_set_id}"
-		repeatable    = "Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict."
 	)
 	operation := func(id, method, path, summary string, statuses ...int) huma.Operation {
-		return huma.Operation{
-			OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{zonesTag},
-			Errors: statuses,
-		}
-	}
-	creation := func(o huma.Operation, object reflect.Type) huma.Operation {
-		o.DefaultStatus = http.StatusCreated
-		o.Description = repeatable
-		o.Responses = map[string]*huma.Response{strconv.Itoa(http.StatusOK): {
-			Description: "The same object already existed",
-			Content:     map[string]*huma.MediaType{"application/json": {Schema: api.OpenAPI().Components.Schemas.Schema(object, true, "")}},
-		}}
-		return o
+		return newOperation(id, method, path, summary, zonesTag, statuses...)
 	}
 
 	registerProtected(api, operation("list-zones", http.MethodGet, zonesURL, "Every zone"),
@@ -103,7 +88,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[ZoneList]{list}, nil
 		})
 
-	registerProtected(api, creation(operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict), reflect.TypeFor[Zone]()),
+	registerProtected(api, creation[Zone](api, operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict)),
 		func(_ context.Context, in *body[ZoneSettings]) (*created[Zone], error) {
 			id := newID()
 			zone, err := changeZone(node, zones.CreateZone, id, in.Body)
@@ -157,7 +142,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[RecordSetList]{list}, nil
 		})
 
-	registerProtected(api, creation(operation("create-record-set", http.MethodPost, recordSetsURL, "Create a record set", http.StatusNotFound, http.StatusConflict), reflect.TypeFor[RecordSet]()),
+	registerProtected(api, creation[RecordSet](api, operation("create-record-set", http.MethodPost, recordSetsURL, "Create a record set", http.StatusNotFound, http.StatusConflict)),
 		func(_ context.Context, in *struct {
 			ZonePath
 			Body RecordSetSettings

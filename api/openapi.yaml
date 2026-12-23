@@ -64,6 +64,40 @@ components:
         - role
         - expires_at
       type: object
+    ClientAccess:
+      additionalProperties: false
+      properties:
+        allowed_ranges:
+          description: Address ranges, such as 192.0.2.0/24 or 2001:db8::/32. A client outside all of them is refused, for local zones too.
+          examples:
+            - - 192.168.0.0/16
+          items:
+            type: string
+          minItems: 1
+          type: array
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - client-access
+          type: string
+      required:
+        - id
+        - allowed_ranges
+      type: object
+    ClientAccessSettings:
+      additionalProperties: false
+      properties:
+        allowed_ranges:
+          description: Address ranges, such as 192.0.2.0/24 or 2001:db8::/32. A client outside all of them is refused, for local zones too.
+          examples:
+            - - 192.168.0.0/16
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - allowed_ranges
+      type: object
     CreatedAPIToken:
       additionalProperties: false
       properties:
@@ -317,6 +351,62 @@ components:
       required:
         - node_id
         - nodes
+      type: object
+    Upstream:
+      additionalProperties: false
+      properties:
+        address:
+          description: The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+          examples:
+            - 9.9.9.9
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
+          examples:
+            - quad9
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+      required:
+        - id
+        - name
+        - address
+      type: object
+    UpstreamList:
+      additionalProperties: false
+      properties:
+        upstreams:
+          items:
+            $ref: "#/components/schemas/Upstream"
+          type: array
+      required:
+        - upstreams
+      type: object
+    UpstreamSettings:
+      additionalProperties: false
+      properties:
+        address:
+          description: The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+          examples:
+            - 9.9.9.9
+          type: string
+        name:
+          description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
+          examples:
+            - quad9
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+      required:
+        - name
+        - address
       type: object
     Version:
       additionalProperties: false
@@ -689,6 +779,209 @@ paths:
       summary: Replace an API token's settings
       tags:
         - API tokens
+  /v1/client-access:
+    delete:
+      description: By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.
+      operationId: reset-client-access
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Allow the default clients again
+      tags:
+        - Client access
+    get:
+      operationId: get-client-access
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientAccess"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Which clients may ask
+      tags:
+        - Client access
+    post:
+      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+      operationId: create-client-access
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClientAccessSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientAccess"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Set which clients may ask, unless it is already set
+      tags:
+        - Client access
+    put:
+      operationId: replace-client-access
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClientAccessSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientAccess"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Replace which clients may ask
+      tags:
+        - Client access
   /v1/health:
     get:
       description: About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -745,6 +1038,308 @@ paths:
         - emergencyAdmin: []
         - apiToken: []
       summary: The cluster as this node sees it
+  /v1/upstreams:
+    get:
+      operationId: list-upstreams
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpstreamList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Every upstream, in the order they are asked
+      tags:
+        - Upstreams
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+      operationId: create-upstream
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpstreamSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upstream"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upstream"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Create an upstream
+      tags:
+        - Upstreams
+  /v1/upstreams/{upstream_id}:
+    delete:
+      operationId: delete-upstream
+      parameters:
+        - in: path
+          name: upstream_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Delete an upstream
+      tags:
+        - Upstreams
+    get:
+      operationId: get-upstream
+      parameters:
+        - in: path
+          name: upstream_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upstream"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: One upstream
+      tags:
+        - Upstreams
+    put:
+      operationId: replace-upstream
+      parameters:
+        - in: path
+          name: upstream_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpstreamSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upstream"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Replace an upstream's settings
+      tags:
+        - Upstreams
   /v1/version:
     get:
       operationId: get-version

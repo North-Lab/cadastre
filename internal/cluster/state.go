@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -19,10 +20,11 @@ import (
 // as one from a newer version. Going on without it would give this node other
 // zones than the rest of the cluster.
 type replicatedState struct {
-	zones  *zones.Store
-	tokens *tokens.Store
-	log    *slog.Logger
-	fault  atomic.Pointer[error]
+	zones    *zones.Store
+	settings *settings.Store
+	tokens   *tokens.Store
+	log      *slog.Logger
+	fault    atomic.Pointer[error]
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -35,8 +37,9 @@ func (s *replicatedState) unreadable() error {
 
 // logEntry is one change to the replicated state. Exactly one field is set.
 type logEntry struct {
-	Zones  *zones.Change  `json:"zones,omitempty"`
-	Tokens *tokens.Change `json:"api_tokens,omitempty"`
+	Zones    *zones.Change    `json:"zones,omitempty"`
+	Settings *settings.Change `json:"settings,omitempty"`
+	Tokens   *tokens.Change   `json:"api_tokens,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -46,8 +49,9 @@ type result struct {
 }
 
 type snapshot struct {
-	Zones  zones.Snapshot  `json:"zones"`
-	Tokens tokens.Snapshot `json:"api_tokens"`
+	Zones    zones.Snapshot    `json:"zones"`
+	Settings settings.Snapshot `json:"settings"`
+	Tokens   tokens.Snapshot   `json:"api_tokens"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -72,6 +76,8 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	switch {
 	case entry.Zones != nil:
 		return s.zones.Apply(*entry.Zones)
+	case entry.Settings != nil:
+		return s.settings.Apply(*entry.Settings)
 	case entry.Tokens != nil:
 		return s.tokens.Apply(*entry.Tokens)
 	default:
@@ -85,7 +91,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.tokens.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -94,16 +100,17 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	if err := json.NewDecoder(from).Decode(&saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
-	// A fault in the tokens must not leave the zones replaced and the tokens not.
-	if err := tokens.NewStore().Restore(saved.Tokens); err != nil {
+	// Nothing is replaced until every store can read its part, or the node would
+	// hold a state that was never committed.
+	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
+	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
+	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
+	if err := errors.Join(zonesErr, settingsErr, tokensErr); err != nil {
 		return err
 	}
-	if err := s.zones.Restore(saved.Zones); err != nil {
-		return err
-	}
-	if err := s.tokens.Restore(saved.Tokens); err != nil {
-		return err
-	}
+	replaceZones()
+	replaceSettings()
+	replaceTokens()
 	s.fault.Store(nil)
 	return nil
 }

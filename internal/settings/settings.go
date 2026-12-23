@@ -1,0 +1,157 @@
+// Package settings holds which upstreams a cluster asks for names it does not
+// hold, and which clients may ask it anything. It is part of the replicated
+// state, so the same changes in the same order give the same settings on every
+// node.
+package settings
+
+import (
+	"cmp"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/North-Lab/cadastre/internal/problem"
+)
+
+// Upstream is an upstream as it was written.
+type Upstream struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// ClientAccess is which clients may ask, as it was written.
+type ClientAccess struct {
+	AllowedRanges []string `json:"allowed_ranges"`
+}
+
+// defaultAllowedRanges are the private, loopback, link-local and Tailscale
+// addresses (ADR 0007).
+func defaultAllowedRanges() []string {
+	return []string{
+		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+		"127.0.0.0/8", "::1/128",
+		"169.254.0.0/16", "fe80::/10",
+		"100.64.0.0/10",
+	}
+}
+
+// Reader is a Store without the means to change it.
+type Reader interface {
+	Upstreams() []Upstream
+	Upstream(id string) (Upstream, error)
+	ClientAccess() ClientAccess
+	Servers() []netip.AddrPort
+	Allows(client netip.Addr) bool
+}
+
+// Store is safe for concurrent use. The objects it returns must not be changed.
+type Store struct {
+	mu sync.RWMutex
+	// upstreams are in the order of their names.
+	upstreams []Upstream
+	servers   []netip.AddrPort
+	// access is nil while the defaults apply.
+	access  *ClientAccess
+	allowed []netip.Prefix
+}
+
+func NewStore() *Store {
+	s := &Store{}
+	s.resetClientAccess()
+	return s
+}
+
+func (s *Store) Upstreams() []Upstream {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.upstreams)
+}
+
+func (s *Store) Upstream(id string) (Upstream, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, err := s.find(id)
+	if err != nil {
+		return Upstream{}, err
+	}
+	return s.upstreams[i], nil
+}
+
+func (s *Store) find(id string) (int, error) {
+	i := slices.IndexFunc(s.upstreams, func(u Upstream) bool { return u.ID == id })
+	if i < 0 {
+		return 0, problem.New(problem.NotFound, "", fmt.Sprintf("there is no upstream with the ID %q", id))
+	}
+	return i, nil
+}
+
+func (s *Store) ClientAccess() ClientAccess {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.access == nil {
+		return ClientAccess{defaultAllowedRanges()}
+	}
+	return *s.access
+}
+
+// Servers returns the address of each upstream, in the order to ask them.
+func (s *Store) Servers() []netip.AddrPort {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.servers
+}
+
+// Allows reports whether a client with this address may ask.
+func (s *Store) Allows(client netip.Addr) bool {
+	client = client.Unmap().WithZone("")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.ContainsFunc(s.allowed, func(p netip.Prefix) bool { return p.Contains(client) })
+}
+
+type Snapshot struct {
+	Upstreams    []Upstream    `json:"upstreams"`
+	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+}
+
+func (s *Store) Snapshot() Snapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return Snapshot{append([]Upstream{}, s.upstreams...), s.access}
+}
+
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces every setting and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+	restored := NewStore()
+	for _, u := range snapshot.Upstreams {
+		if _, err := restored.createUpstream(u); err != nil {
+			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
+		}
+	}
+	if snapshot.ClientAccess != nil {
+		if _, err := restored.replaceClientAccess(*snapshot.ClientAccess); err != nil {
+			return nil, fmt.Errorf("client access: %w", err)
+		}
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.upstreams, s.servers = restored.upstreams, restored.servers
+		s.access, s.allowed = restored.access, restored.allowed
+	}, nil
+}
+
+func (s *Store) setUpstreams(upstreams []Upstream) {
+	slices.SortFunc(upstreams, func(a, b Upstream) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	servers := make([]netip.AddrPort, len(upstreams))
+	for i, u := range upstreams {
+		servers[i], _ = parseServer(u.Address)
+	}
+	s.upstreams, s.servers = upstreams, servers
+}

@@ -21,6 +21,10 @@ const (
 	TypeDNAME = Type(dns.TypeDNAME)
 	TypeDS    = Type(dns.TypeDS)
 	TypeCAA   = Type(dns.TypeCAA)
+	TypeRRSIG = Type(dns.TypeRRSIG)
+	TypeNSEC  = Type(dns.TypeNSEC)
+	TypeNSEC3 = Type(dns.TypeNSEC3)
+	TypeOPT   = Type(dns.TypeOPT)
 	TypeIXFR  = Type(dns.TypeIXFR)
 	TypeAXFR  = Type(dns.TypeAXFR)
 	TypeANY   = Type(dns.TypeANY)
@@ -155,4 +159,12 @@ func ParseType(text string) (Type, error) {
 		return 0, fmt.Errorf("a record set cannot have the type %s: %s", text, reason)
 	}
 	return 0, fmt.Errorf("%q is not a supported record type", text)
+}
+
+// IsForOneAnswer reports whether a question of this type asks for records that
+// fit in one answer. The others are transfers and types that only have a
+// meaning between two servers (RFC 6895, section 3.1).
+func (t Type) IsForOneAnswer() bool {
+	const firstMeta, lastMeta = 128, 255
+	return t != 0 && t != TypeOPT && (t < firstMeta || t > lastMeta || t == TypeANY)
 }

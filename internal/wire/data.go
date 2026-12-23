@@ -13,7 +13,8 @@ import (
 type Data struct {
 	rr     dns.RR
 	target Name
-	// canonical is the same for every spelling of a value.
+	// canonical is the canonical form of a value that was parsed. A received one
+	// has none, because it would double the memory that the cache needs.
 	canonical string
 }
 
@@ -46,11 +47,84 @@ func checkOneValue(text string) error {
 	return nil
 }
 
+func targetOf(rr dns.RR) Name {
+	switch rr := rr.(type) {
+	case *dns.CNAME:
+		return Name(rr.Target)
+	case *dns.DNAME:
+		return Name(rr.Target)
+	case *dns.NS:
+		return Name(rr.Ns)
+	case *dns.MX:
+		return Name(rr.Mx)
+	}
+	return ""
+}
+
 // Target is the first name in a value, such as the one that a CNAME points to.
+// Received data has it only for a CNAME, DNAME, NS or MX.
 func (d Data) Target() Name { return d.target }
 
 // Equal reports whether two values of one type mean the same.
-func (d Data) Equal(other Data) bool { return d.canonical == other.canonical }
+func (d Data) Equal(other Data) bool {
+	a, errA := d.canonicalForm()
+	b, errB := other.canonicalForm()
+	return errA == nil && errB == nil && a == b
+}
+
+func (d Data) canonicalForm() (string, error) {
+	if d.canonical != "" {
+		return d.canonical, nil
+	}
+	return pack(canonicalForm(d.Type(), d.rr))
+}
+
+// Type is the type of the record that has this data.
+func (d Data) Type() Type { return questionType(d.rr) }
+
+// Signature returns what an RRSIG covers and who signed it.
+func (d Data) Signature() (covered Type, signer Name, ok bool) {
+	signature, ok := d.rr.(*dns.RRSIG)
+	if !ok {
+		return 0, "", false
+	}
+	return Type(signature.TypeCovered), Name(signature.SignerName), true
+}
+
+// NegativeTTL is how long the zone of an SOA lets others remember that a name
+// or type does not exist.
+func (d Data) NegativeTTL() (seconds uint32, ok bool) {
+	soa, ok := d.rr.(*dns.SOA)
+	if !ok {
+		return 0, false
+	}
+	return soa.Minttl, true
+}
+
+// MemorySize is about how many bytes the record's data takes in memory, and
+// never much less. A list can take far more there than in a message: an empty
+// TXT string is one byte in one and sixteen in the other.
+func (r Record) MemorySize() int {
+	const header, perString, perListItem, worstCase = 100, 16, 16, 32
+	size := header + 2*r.Data.rr.Len()
+	switch rr := r.Data.rr.(type) {
+	case *dns.A, *dns.AAAA, *dns.CNAME, *dns.DNAME, *dns.NS, *dns.PTR, *dns.MX, *dns.SOA, *dns.SRV,
+		*dns.DS, *dns.DNSKEY, *dns.RRSIG, *dns.RFC3597:
+		return size
+	case *dns.TXT:
+		size += perListItem * cap(rr.Txt)
+		for _, text := range rr.Txt {
+			size += perString + 2*len(text)
+		}
+		return size
+	case *dns.NSEC:
+		return size + 2*cap(rr.TypeBitMap)
+	case *dns.NSEC3:
+		return size + 2*cap(rr.TypeBitMap)
+	default:
+		return header + worstCase*rr.Len()
+	}
+}
 
 func (d Data) record(owner Name, ttl uint32) dns.RR {
 	rr := d.rr.Clone()

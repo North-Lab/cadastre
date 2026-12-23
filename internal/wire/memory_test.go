@@ -1,0 +1,72 @@
+package wire
+
+import (
+	"bytes"
+	"fmt"
+	"runtime"
+	"testing"
+
+	"codeberg.org/miekg/dns"
+)
+
+// It is not parallel, because it measures the memory of the whole process.
+func TestMemorySizeIsNotFarBelowWhatRecordsTake(t *testing.T) {
+	parameters := func() []byte {
+		b := []byte{0, 1, 0}
+		for key := range 5000 {
+			b = append(b, byte((key+1000)>>8), byte(key+1000), 0, 0)
+		}
+		return b
+	}()
+	bitmap := append(raw("example"), 0, 32)
+	bitmap = append(bitmap, bytes.Repeat([]byte{0xFF}, 32)...)
+	for name, test := range map[string]struct {
+		recordType uint16
+		data       []byte
+		count      int
+	}{
+		"address":             {dns.TypeA, []byte{192, 0, 2, 1}, 1000},
+		"empty TXT strings":   {dns.TypeTXT, make([]byte, 60000), 1},
+		"short TXT strings":   {dns.TypeTXT, bytes.Repeat([]byte{2, 1, 2}, 20000), 1},
+		"escaped TXT strings": {dns.TypeTXT, bytes.Repeat(append([]byte{255}, bytes.Repeat([]byte{1}, 255)...), 200), 1},
+		"NSEC with all types": {dns.TypeNSEC, bitmap, 500},
+		"HTTPS parameters":    {dns.TypeHTTPS, parameters, 1},
+		"CAA with escapes":    {dns.TypeCAA, append([]byte{0, 5, 'i', 's', 's', 'u', 'e'}, bytes.Repeat([]byte{1}, 3000)...), 10},
+		"unknown type":        {64999, make([]byte, 60000), 1},
+		"signature":           {dns.TypeRRSIG, append(append(make([]byte, 18), raw("example")...), make([]byte, 256)...), 200},
+	} {
+		packet := message(1, 0, raw("www", "example"), []byte{byte(test.recordType >> 8), byte(test.recordType), 0, 1})
+		packet[7] = byte(test.count)
+		packet[6] = byte(test.count >> 8)
+		for range test.count {
+			packet = append(packet, record(toQuestion, test.recordType, dns.ClassINET, 60, test.data...)...)
+		}
+		const copies = 20
+		held := make([][]Record, copies)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for i := range held {
+			m := &dns.Msg{Data: append(make([]byte, 2), packet...)}
+			if err := m.Unpack(); err != nil || len(m.Answer) != test.count {
+				t.Fatalf("%s: %v", name, err)
+			}
+			held[i] = fromRRs(m.Answer)
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		counted := 0
+		for _, records := range held {
+			for _, r := range records {
+				counted += r.MemorySize()
+			}
+		}
+		taken := int(after.HeapAlloc) - int(before.HeapAlloc)
+		ratio := fmt.Sprintf("%.2f", float64(taken)/float64(counted))
+		t.Logf("%s: %d bytes counted, %d taken, ratio %s", name, counted, taken, ratio)
+		if taken > counted*5/4 {
+			t.Errorf("%s: the count is too low", name)
+		}
+		runtime.KeepAlive(held)
+	}
+}

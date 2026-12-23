@@ -21,6 +21,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"missing object":          `{"zones":{"operation":"create-zone"}}`,
 		"unknown type":            `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
 		"unknown value":           `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
+		"unknown setting":         `{"settings":{"operation":"set-colour"}}`,
+		"missing upstream":        `{"settings":{"operation":"create-upstream"}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,

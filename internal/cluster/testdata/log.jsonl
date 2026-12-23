@@ -16,6 +16,14 @@
 {"zones":{"operation":"create-record-set","record_set":{"id":"https","zone_id":"z1","name":"types.home.example","type":"HTTPS","ttl":60,"values":["1 . port=8443 alpn=h2,h3"]}}}
 {"zones":{"operation":"create-record-set","record_set":{"id":"sshfp","zone_id":"z1","name":"types.home.example","type":"SSHFP","ttl":60,"values":["4 1 00112233445566778899AABBCCDDEEFF00112233"]}}}
 {"zones":{"operation":"create-record-set","record_set":{"id":"naptr","zone_id":"z1","name":"types.home.example","type":"NAPTR","ttl":60,"values":["100 10 \"s\" \"SIP+D2U\" \"\" ."]}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u1","name":"quad9","address":"9.9.9.9"}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u2","name":"old","address":"192.0.2.53"}}}
+{"settings":{"operation":"replace-upstream","upstream":{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}}}
+{"settings":{"operation":"delete-upstream","upstream":{"id":"u2","name":"","address":""}}}
+{"settings":{"operation":"reset-client-access"}}
+{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}
+{"settings":{"operation":"reset-client-access"}}
+{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}
 {"api_tokens":{"operation":"create-token","token":{"id":"t1","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"}}}
 {"api_tokens":{"operation":"create-token","token":{"id":"t2","name":"gone","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000002"}}}
 {"api_tokens":{"operation":"replace-token","token":{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00"}}}
