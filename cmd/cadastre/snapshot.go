@@ -68,7 +68,7 @@ func restore(bootstrapFile, file string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("the snapshot %s cannot be restored: %w", file, err)
 	}
-	err = cluster.Restore(cluster.RestoreOptions{DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets}, bytes.NewReader(state))
+	err = cluster.Restore(cluster.RestoreOptions{DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, TakenAt: header.TakenAt}, bytes.NewReader(state))
 	switch {
 	case errors.Is(err, cluster.ErrUnreadable):
 		return fmt.Errorf("the snapshot %s cannot be restored: %w; Cadastre %s took it, so use that version or a newer one", file, err, header.Version)

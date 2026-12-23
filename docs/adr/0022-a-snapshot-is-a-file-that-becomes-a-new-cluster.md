@@ -17,6 +17,8 @@ A snapshot is the replicated state of one moment, in the JSON that Raft's own sn
 
 **The roster, the join tokens and the cluster CA stay behind.** The first join token of the new cluster makes another CA (ADR 0019), so both clusters refuse each other's certificates, even at the same addresses and with the same node IDs. No other fence is needed.
 
+**The zones get higher serial numbers.** A server that copied a zone after the snapshot would take the restored one for older and keep what was discarded. The numbers rise by the seconds since the snapshot and an hour's worth more, which is ahead of any zone that changed less than once a second. That also works when the same snapshot is restored again later, which a fixed step would not.
+
 **Secrets stay encrypted.** The operator's encryption key is not in the file, and restoring says so when the key does not fit. A snapshot without update keys has no secret once the CA is gone, so any key will do.
 
 **The schedule is replicated, the directory is not.** When to take snapshots and how many to keep is one setting for the cluster, which OpenTofu manages (ADR 0006). Where they go is a path on one machine, so it is in the bootstrap file. A node without it takes none.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
@@ -35,13 +36,23 @@ type RestoreOptions struct {
 	DataDir string
 	ID      string
 	Secrets *sealed.Box
+	// TakenAt is when WriteSnapshot wrote the state.
+	TakenAt time.Time
+}
+
+// serialsRaised is more than the changes that a zone had since the snapshot, at one a
+// second and with an hour's worth to spare. Other servers may have copied the zone since,
+// and take a lower serial number for an older version. RFC 1982 allows steps below 2^31.
+func serialsRaised(since time.Duration) uint32 {
+	return uint32(min(max(since, 0)+time.Hour, (1<<31-1)*time.Second) / time.Second)
 }
 
 // Restore makes an empty data directory that of the only node of a new cluster, with a
 // state that WriteSnapshot wrote. It checks everything before it writes anything.
 //
 // The new cluster has no roster, join tokens or certificate authority. Its first join
-// token makes another authority, so no node of the old cluster can connect to it.
+// token makes another authority, so no node of the old cluster can connect to it. Its
+// zones have higher serial numbers.
 func Restore(options RestoreOptions, from io.Reader) error {
 	state := newReplicatedState(events.NewStream(), slog.New(slog.DiscardHandler))
 	if err := state.restore(io.NopCloser(from)); err != nil {
@@ -70,7 +81,9 @@ func Restore(options RestoreOptions, from io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return state.current().Persist(sink)
+	restored := state.current()
+	restored.Zones.RaiseSerials(serialsRaised(time.Since(options.TakenAt)))
+	return restored.Persist(sink)
 }
 
 // openEmpty refuses a data directory that already belongs to a node.

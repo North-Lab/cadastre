@@ -42,6 +42,8 @@ const (
 	shutdownTimeout      = 10 * time.Second
 	// flushTimeout is how long a stopping node waits for whatever reads its log.
 	flushTimeout = time.Second
+	// snapshotTimeout is how long a stopping node waits for a snapshot to be written.
+	snapshotTimeout = 5 * time.Second
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -260,6 +262,16 @@ type dnsService struct {
 	log        *slog.Logger
 }
 
+// waitForSnapshot gives up after a while, because the directory can be on a server that
+// is gone. A snapshot that is not finished has no name yet, so nothing uses it.
+func (s dnsService) waitForSnapshot(ended <-chan struct{}) {
+	select {
+	case <-ended:
+	case <-time.After(snapshotTimeout):
+		s.log.Warn("a snapshot was abandoned, because the node stops and its directory does not respond", "directory", s.snapshots.Directory)
+	}
+}
+
 // serve answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
@@ -285,11 +297,14 @@ func (s dnsService) serve(ctx context.Context) error {
 
 	querylog.Start(s.events, settings, s.queryLog)
 	defer s.lists.Wait()
-	var schedule sync.WaitGroup
-	defer schedule.Wait()
+	scheduleEnded := make(chan struct{})
+	defer s.waitForSnapshot(scheduleEnded)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	schedule.Go(func() { s.snapshots.Run(ctx, settings.SnapshotSchedule) })
+	go func() {
+		defer close(scheduleEnded)
+		s.snapshots.Run(ctx, settings.SnapshotSchedule)
+	}()
 	elsewhere := forward.New(ctx, settings, s.events, s.log)
 	s.forwarding(elsewhere)
 	s.own.start(query.Unfiltered(zones, elsewhere))

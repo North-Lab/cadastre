@@ -73,10 +73,12 @@ func TestScheduleFollowsTheClock(t *testing.T) {
 		t.Errorf("after a success the error is %q", k.Status().LastError)
 	}
 
-	// The clock was ahead until now.
-	at(-24*h, 18*h+retryDelay, -24*h)
-	at(-23*h, 18*h+retryDelay, -24*h)
+	// The clock was ahead until now. What it left counts once its time has come.
+	at(-24*h, 18*h+retryDelay, 12*h, -24*h)
+	at(-23*h, 18*h+retryDelay, 12*h, -24*h)
+	at(-18*h, 18*h+retryDelay, 12*h, -18*h, -24*h)
+	at(-12*h, 18*h+retryDelay, 12*h, -12*h, -18*h)
 
 	schedule.IntervalHours = 0
-	at(100*h, 18*h+retryDelay, -24*h)
+	at(100*h, 18*h+retryDelay, 12*h, -12*h, -18*h)
 }

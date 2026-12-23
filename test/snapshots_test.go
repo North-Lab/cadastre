@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -69,7 +71,19 @@ func mustRestore(t *testing.T, config *harness.Config, file string) {
 	}
 }
 
-// everything is what the API shows of the replicated state, except the nodes. It needs a
+var serialNumber = regexp.MustCompile(`"serial":\d+,?`)
+
+func serialOf(t *testing.T, node *harness.Node, zoneID string) int64 {
+	t.Helper()
+	response, err := node.AdminClient().GetZoneWithResponse(t.Context(), zoneID)
+	if err != nil || response.JSON200 == nil {
+		t.Fatalf("reading a zone: %v, %s", err, response.Body)
+	}
+	return int64(response.JSON200.Serial)
+}
+
+// everything is what the API shows of the replicated state, except the nodes and the
+// serial numbers, which a restored cluster raises. It needs a
 // token, because a login of the emergency admin after a start has an audit entry.
 func everything(t *testing.T, node *harness.Node, token, zoneID string) map[string]string {
 	t.Helper()
@@ -91,7 +105,7 @@ func everything(t *testing.T, node *harness.Node, token, zoneID string) map[stri
 		var content bytes.Buffer
 		content.ReadFrom(response.Body)
 		response.Body.Close()
-		shown[path] = fmt.Sprint(response.StatusCode, content.String())
+		shown[path] = fmt.Sprint(response.StatusCode, serialNumber.ReplaceAllString(content.String(), ""))
 	}
 	return shown
 }
@@ -119,6 +133,7 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 	file := takeSnapshot(t, old[0])
 	want := everything(t, old[0], token.Value, zone)
 	createRecordSet(t, old[0], zone, recordSet("later.home.example", "A", 60, "192.0.2.2"))
+	discarded := serialOf(t, old[0], zone)
 	old[0].Stop()
 	old[1].Kill()
 
@@ -133,6 +148,9 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 				t.Errorf("%s is\n%s\nwant\n%s", path, got[path], want[path])
 			}
 		}
+	}
+	if got := serialOf(t, restored, zone); got <= discarded {
+		t.Errorf("the zone has the serial number %d, which servers with a copy of the discarded one, %d, take for older", got, discarded)
 	}
 	for name, count := range map[string]int{"www.home.example.": 1, "app.home.example.": 1, "later.home.example.": 0} {
 		if got := resolve(t, restored, name); len(got) != count {
@@ -313,6 +331,22 @@ func TestFailedSnapshotIsReported(t *testing.T) {
 	node.Restart()
 	node.RequireLogged("a snapshot was taken")
 	requireMetrics(t, node, map[string]float64{"cadastre_snapshot_failed": 0})
+}
+
+func TestNodeStopsWhileItsSnapshotDirectoryHangs(t *testing.T) {
+	t.Parallel()
+	config := withSnapshots(harness.NewConfig(t))
+	if err := os.Mkdir(config.Path("snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Opening a pipe that nobody reads waits forever, like a file on a lost server.
+	if err := syscall.Mkfifo(config.Path("snapshots/.cadastre-node-1-unfinished"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := harness.Start(t, config)
+	if log := node.StopAndReadLog(); !strings.Contains(log, "a snapshot was abandoned") {
+		t.Errorf("the log has nothing about the snapshot: %s", log)
+	}
 }
 
 func TestNodeWithoutADirectoryTakesNoSnapshots(t *testing.T) {

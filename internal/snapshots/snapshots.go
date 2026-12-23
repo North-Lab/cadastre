@@ -232,7 +232,13 @@ func (k *Keeper) follow(schedule settings.SnapshotSchedule) {
 		k.report(err)
 		return
 	}
-	latest := latestUntil(now, earlier)
+	// The clock was wrong for one from the future. Waiting for that time could take
+	// years, and one that counted as kept would push out a good one.
+	earlier = slices.DeleteFunc(earlier, func(s Snapshot) bool { return s.TakenAt.After(now) })
+	var latest time.Time
+	if len(earlier) > 0 {
+		latest = earlier[0].TakenAt
+	}
 	k.setLatest(latest)
 	if !latest.IsZero() && now.Sub(latest) < schedule.Interval() {
 		k.report(nil)
@@ -249,17 +255,6 @@ func (k *Keeper) follow(schedule settings.SnapshotSchedule) {
 func (k *Keeper) scheduled() ([]Snapshot, error) {
 	all, err := k.List()
 	return slices.DeleteFunc(all, func(s Snapshot) bool { return s.Reason != Scheduled }), err
-}
-
-// latestUntil ignores a snapshot from the future. The clock was wrong then, and waiting
-// for that time could take years.
-func latestUntil(now time.Time, latestFirst []Snapshot) time.Time {
-	for _, s := range latestFirst {
-		if !s.TakenAt.After(now) {
-			return s.TakenAt
-		}
-	}
-	return time.Time{}
 }
 
 func (k *Keeper) setLatest(at time.Time) {

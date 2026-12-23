@@ -158,11 +158,11 @@ curl --user admin -X POST $api/snapshots
 
 The first needs [a login](#log-in-as-yourself). `GET /v1/snapshots` lists what the node that answers has. Snapshots have no owner and no entry in the audit history.
 
-The node answers queries as usual meanwhile. A file gets its name, such as `cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot`, only once it is whole and on disk, so you can copy any `.snapshot` file at any time. The node goes by the name: it never deletes a file that you renamed, or one of another node.
+The node answers queries as usual meanwhile. A file gets its name, such as `cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot`, only once it is whole and on disk, so you can copy any `.snapshot` file at any time. The node goes by the name: it never deletes a file that you renamed, or one of another node. A snapshot dated in the future, which a wrong clock leaves behind, is neither counted nor deleted until then.
 
 **Protect the files.** The secrets of update keys in them are encrypted with [the encryption key](#the-encryption-key), and API tokens and sessions are only hashes. Everything else can be read, such as your zones and who changed what. Only the user of the service can read the files at first. Keep the encryption key somewhere else, but keep it: a snapshot with update keys cannot be restored without it.
 
-**If a scheduled snapshot fails,** because the disk is full for example, the node logs `a scheduled snapshot failed` with the reason and tries again every 5 minutes. It deletes old ones only after a new one succeeded. `last_error` in `GET /v1/snapshots` has the reason too. Let your monitoring watch both of these [metrics](#metrics), because a node that is off reports no failure. The second one is for a snapshot every 24 hours:
+**If a scheduled snapshot fails,** because the disk is full for example, the node logs `a scheduled snapshot failed` with the reason and tries again every 5 minutes. It deletes old ones only after a new one succeeded. `last_error` in `GET /v1/snapshots` has the reason too. A disk that hangs gives no error, and neither does a node that is off, so let your monitoring watch both of these [metrics](#metrics). The second one is for a snapshot every 24 hours:
 
 ```promql
 cadastre_snapshot_failed == 1
@@ -186,6 +186,8 @@ Restoring makes a new cluster of one node, which others can then join. Use it wh
 4. Empty the `data_dir` of each other node, and [join it](#run-three-nodes) with a new join token.
 
 API tokens, update keys, sessions and the history work as they did when the snapshot was taken. Whatever was changed later is gone, so a token that you revoked after that works again: revoke it once more. The emergency admin's password comes from the bootstrap file. Old join tokens do not work.
+
+Servers that [copied a zone](#let-dns-software-read-a-whole-zone) may have a version from after the snapshot. Restoring raises the serial number of every zone by the seconds since the snapshot and an hour more, so that they fetch the restored one. If the clock is wrong while you restore, or a zone changed more often than once a second, delete their copies.
 
 The command checks the whole snapshot before it writes anything. It refuses one that is damaged, that a newer version of Cadastre took in a form that this one cannot read, or whose secrets need another encryption key. If it is interrupted, run it again.
 
