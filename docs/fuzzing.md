@@ -25,6 +25,7 @@ To run one failed input again, use the command that the output gives, such as `g
 | `FuzzSignature` | A message with any signature | It changes nothing, and gets no records. |
 | `FuzzDotInsideALabel` | A message | No name that the DNS library decodes comes from other labels than its text says ([ADR 0001](adr/0001-go-with-miekg-dns-v2-behind-our-own-types.md)). |
 | `FuzzRecordValue` | A type and a value, as in an API request | It is refused with a reason, or served as an equal value, also after a restart. |
+| `FuzzCanonicalText` | A type and the bytes of a value, as a server sends them | A replay writes it as one line that is not empty. A type that Cadastre stores reads back as the same text, or is marked as one that cannot be written. |
 | `FuzzAnswerFromUpstream` | An upstream's answer | The client and the cache get only records that belong to the question, and the cache counts about the memory that they take. |
 | `FuzzList` | A blocklist file | It is refused, or read within its limits of size, domains and memory, and the same domains are read from every form of list. |
 

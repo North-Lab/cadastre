@@ -653,6 +653,110 @@ curl --user admin $api/blocklist-status
 
 **Addresses.** The node finds the host of a list in its own zones or through its [upstreams](#forward-other-names), never with the resolver of its machine, so it needs an upstream for a public list. Filtering does not apply to that. An `https` list needs a certificate that the system trusts, and is never fetched from an `http` address that it redirects to. A `url` cannot have a user name or a password.
 
+## Compare with the DNS server you replace
+
+`cadastre replay` asks two DNS servers the same captured queries and reports the answers that differ in a way that matters. Use it before you move clients from Technitium to Cadastre:
+
+```sh
+cadastre replay -old 192.0.2.2 -new 192.0.2.1 -accept accepted.txt queries.csv
+```
+
+It needs no login, and runs on any computer that both servers answer. It sends only ordinary queries over UDP, or TCP for a long answer, so it changes no setting or record on either server. Both do put the answers in their caches, ask their upstreams, and log the queries if they log any.
+
+| Flag | Meaning |
+|---|---|
+| `-old`, `-new` | The two servers, each an IP address with an optional port. |
+| `-accept` | A file with [differences that you accept](#accept-differences). |
+| `-rate` | How many questions each server gets in a second at most, 8 by default. One with a long answer goes out twice, over UDP and then TCP. |
+| `-timeout` | How long to wait for an answer, `5s` by default. A server that does not answer is asked once more. |
+| `-show-expected` | List the expected differences too, instead of only counting them. |
+
+**Technitium limits its clients.** As shipped, it answers one IPv4 address at most 600 queries a minute, and drops the rest, which the report would show as `no-answer-from-old`. The default rate stays below that, so 10,000 questions take about 20 minutes. To go faster, add the computer's address to the list that bypasses the limit, in Technitium's settings, and raise `-rate`.
+
+It ends with exit code 0 if there are no differences left to look at, 3 if there are, 2 if it was called in a wrong way, and 1 if it failed for another reason.
+
+### Captured queries
+
+A file is CSV. Its first line names the columns, in any order:
+
+```csv
+Domain,Type
+www.example.com,A
+nas.int.example.com,AAAA
+```
+
+`Type` is a name or a number. If there is a column `Class`, only the class `IN` is asked. Other columns are ignored. Each question is asked once, however often it is in the files. Zone transfers, `ANY` and lines that cannot be used are skipped, and the report counts them and says where the first one is.
+
+**[Special names](#names-that-never-leave-the-network) are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each special domain, such as `internal` or `local`. Cadastre answers these itself. Servers often treat these differently, and captured queries can lack them. The report marks a difference in one with `not captured`, as no client is known to have asked for it. It still counts for the exit code, until you accept it.
+
+**From Technitium.** This is the format that Technitium 13.4 and later export, so use its file as it is:
+
+1. Install the DNS app *Query Logs (Sqlite)*, if you have not, and let it log for some days. As shipped, it keeps only the last 10,000 queries and 7 days: raise `maxLogRecords` in its config first.
+2. In the web console, open *Logs*, then *Query Logs*, choose the app and a period, and select *Export*. Or use its API, with a token that may view logs:
+
+   ```sh
+   curl --fail --get http://192.0.2.2:5380/api/logs/export \
+     --data-urlencode "token=$TECHNITIUM_TOKEN" \
+     --data-urlencode "name=Query Logs (Sqlite)" \
+     --data-urlencode "classPath=QueryLogsSqlite.App" \
+     --data-urlencode "start=2026-12-16T00:00:00Z" \
+     --data-urlencode "end=2026-12-23T00:00:00Z" \
+     --output queries.csv
+   ```
+
+3. Do this on every server that clients ask, and give `cadastre replay` all the files.
+
+The file shows which device asked for what, so do not share it. A later export also has the queries of the replay itself: choose an `end` before it.
+
+**Which client asks matters.** Every question comes from the computer that runs the command, so both servers answer as they would for that computer. If you have several [client groups](#filter-by-client-group), run it once from each, with the queries of that group: add `clientIpAddress` to the export for a single device.
+
+### Read the report
+
+Each difference is one line with its cause, name and type, and what both servers said. The lines are grouped by cause:
+
+| Cause | Meaning |
+|---|---|
+| `blocked-by-old`, `blocked-by-new` | Only that server blocks the name. |
+| `blocked-differently` | Both block it, with different answers, such as `0.0.0.0` and `NXDOMAIN`. |
+| `missing-name-on-old`, `missing-name-on-new` | Only that server says that the name does not exist. |
+| `missing-records-on-old`, `missing-records-on-new` | Only that server says that the name has no records of the type. |
+| `different-local-answer` | The values differ, and one of them is a private or Tailscale address or comes from a zone that the server holds. |
+| `different-answer` | Any other values that differ. |
+| `error-from-old`, `error-from-new`, `error-from-both` | A server answered an error, such as `SERVFAIL`. When both do, nothing was compared. If both say `REFUSED` to everything, they do not let this computer ask. |
+| `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. For a local CNAME, that can be about its target, which is asked for separately and then named in front. |
+
+A difference counts only if it is still there when both are asked again. These are expected, so they are only counted:
+
+- different public addresses for a name, as content networks give, also inside `HTTPS` and `SVCB` records, and behind a local CNAME;
+- the same records, reached through other CNAMEs;
+- a difference that was gone when asked again. If there are many, a server fails now and then: see which with `-show-expected`.
+
+TTLs, the order of records, upper and lower case in names, and the serial number of a zone are not compared. Neither are flags, such as the one for a validated answer, nor records outside the answer section.
+
+A name counts as blocked if the answer is `0.0.0.0` or `::`, or if the server says so. Technitium does while *Allow TXT Blocking Report* is on, which it is by default. Without it, a name that Technitium blocks with `NXDOMAIN` looks like a missing name, and one that it blocks with an address of your own can even count as a rotating public address, so leave it on for the replay.
+
+### Accept differences
+
+A report is also a file of accepted differences: add its lines to your file, and later runs show only new ones. Lines that start with `#` are comments, so you can say why:
+
+```text
+# The NAS gets a new address with the move.
+different-local-answer nas.int.example.com. A 192.168.1.5 => 192.168.1.6
+# Cadastre has a stricter list.
+blocked-by-new *.ads.example.com *
+missing-name-on-new old-printer.int.example.com. A
+```
+
+A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. A comment can follow after a space and a `#`. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
+
+**Values that change by themselves** are not in the line, so that it still covers the difference tomorrow. `(public-address)` stands for one or more public addresses of any value, and an `HTTPS` or `SVCB` record is written without its public hints and `ech`. What the servers said comes after the `#`:
+
+```text
+different-local-answer www.example.com. A 192.168.1.5 => (public-address) # old: 192.168.1.5; new: 192.0.2.80
+```
+
+If a zone of the server has the name as a CNAME, `behind` and its target follow, with the next target too if that is a CNAME in such a zone, and so on. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
+
 ## Use OpenTofu
 
 The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:

@@ -17,7 +17,7 @@ Public authoritative DNS is not a goal.
 
 - `GLOSSARY.md`: the words this project uses.
 - `docs/adr/`: the decisions, and why.
-- `docs/operating.md`: how to run it, and how to manage it with OpenTofu.
+- `docs/operating.md`: how to run it, how to manage it with OpenTofu, and how to compare it with the server it replaces.
 - `docs/fuzzing.md`: how to look for input that breaks a node.
 - `api/openapi.yaml`: the API, generated from the code by `go generate ./...`.
 - GitHub Issues: the Spec for the current milestone, and its Tickets.

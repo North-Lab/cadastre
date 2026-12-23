@@ -11,7 +11,7 @@ const blockedTTL = 10
 var (
 	zeroIPv4 = wire.Must(wire.ParseData(wire.TypeA, "0.0.0.0"))
 	zeroIPv6 = wire.Must(wire.ParseData(wire.TypeAAAA, "::"))
-	nobody   = wire.Must(wire.ParseMailbox("nobody.invalid."))
+	nobody   = wire.Must(wire.ParseMailbox(filtering.BlockedMailbox))
 )
 
 // filtered asks elsewhere, unless the rules block the name or what the CNAMEs in

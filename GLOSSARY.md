@@ -221,3 +221,21 @@ _Avoid_: adlist, feed
 **Last good copy**:
 What a **Node** last downloaded and accepted of a **Blocklist**. The Node uses it until a better one arrives, and also after a restart. It is not **Replicated state**, so Nodes can have different ones for a while.
 _Avoid_: copy in use, stored copy, cached list
+
+### Replacing another server
+
+**Captured query**:
+A name and type that a client once asked another DNS server, as that server logged it.
+_Avoid_: log entry, sample
+
+**Replay**:
+Asking an old and a new DNS server the same **Captured queries**, and also about some **Special names**, to find the answers that would change.
+_Avoid_: comparison test, shadowing, mirroring
+
+**Accepted difference**:
+A difference between the two servers that someone knows about, so a **Replay** leaves it out of its report.
+_Avoid_: ignored, baseline, allowlist
+
+**Expected difference**:
+A difference that a **Replay** only counts, because it says nothing about the new server, such as another address of a content network. Nobody has to accept it.
+_Avoid_: noise, harmless difference

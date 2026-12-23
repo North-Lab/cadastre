@@ -73,9 +73,12 @@ type Response struct {
 	RecursionAvailable bool
 	// AuthenticatedData is the AD flag. Only clients that know DNSSEC get it.
 	AuthenticatedData bool
-	Answer            []Record
-	Authority         []Record
-	Additional        []Record
+	// Blocked is whether an extended error says that the server withholds the answer
+	// (RFC 8914, sections 4.16 to 4.18). Only received responses have it.
+	Blocked    bool
+	Answer     []Record
+	Authority  []Record
+	Additional []Record
 }
 
 type Handler func(Query) Response
