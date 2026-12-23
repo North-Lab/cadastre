@@ -23,13 +23,21 @@ type fakeUpstream struct {
 func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) *fakeUpstream {
 	t.Helper()
 	u := &fakeUpstream{}
-	u.address = harness.StartUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+	u.address = harness.StartUpstream(t, u.recording(answer))
+	return u
+}
+
+// recording leaves out the checks, whose number depends on the time.
+func (u *fakeUpstream) recording(answer func(harness.UpstreamQuery) *dnsmessage.Message) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return answer(q)
+		}
 		u.mu.Lock()
 		u.asked = append(u.asked, q)
 		u.mu.Unlock()
 		return answer(q)
-	})
-	return u
+	}
 }
 
 // queries returns what the upstream was asked so far.
@@ -48,12 +56,17 @@ func (u *fakeUpstream) requireQueries(t *testing.T, after string, want int) {
 
 func createUpstream(t *testing.T, node *harness.Node, name, address string) client.Upstream {
 	t.Helper()
-	response, err := node.AdminClient().CreateUpstreamWithResponse(t.Context(), client.UpstreamSettings{Name: name, Address: address})
+	return createUpstreamWith(t, node, client.UpstreamSettings{Name: name, Address: address})
+}
+
+func createUpstreamWith(t *testing.T, node *harness.Node, settings client.UpstreamSettings) client.Upstream {
+	t.Helper()
+	response, err := node.AdminClient().CreateUpstreamWithResponse(t.Context(), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if response.JSON201 == nil {
-		t.Fatalf("creating the upstream %s answered %s: %s", name, response.Status(), response.Body)
+		t.Fatalf("creating the upstream %s answered %s: %s", settings.Name, response.Status(), response.Body)
 	}
 	return *response.JSON201
 }

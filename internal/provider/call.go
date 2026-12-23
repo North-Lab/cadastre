@@ -43,7 +43,8 @@ type object interface {
 	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess |
 		client.Network | client.ClientGroup | client.FilteringPolicy | client.DefaultFilteringPolicy |
 		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList |
-		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList
+		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList |
+		client.IdentityProvider
 }
 
 // isComplete tells the API's objects from other JSON, which decodes too.
@@ -77,6 +78,8 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.CreatedAPIToken:
 		return result.Id != "" && result.Value != ""
+	case client.IdentityProvider:
+		return result.Id != ""
 	case client.APITokenList:
 		return result.Tokens != nil
 	case client.ZoneList:

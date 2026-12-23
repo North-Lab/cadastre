@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -27,6 +28,7 @@ type replicatedState struct {
 	settings  *settings.Store
 	filtering *filtering.Store
 	tokens    *tokens.Store
+	identity  *identity.Store
 	log       *slog.Logger
 	fault     atomic.Pointer[error]
 }
@@ -48,6 +50,7 @@ type logEntry struct {
 	Settings  *settings.Change  `json:"settings,omitempty"`
 	Filtering *filtering.Change `json:"filtering,omitempty"`
 	Tokens    *tokens.Change    `json:"api_tokens,omitempty"`
+	Identity  *identity.Change  `json:"identity,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -61,6 +64,7 @@ type snapshot struct {
 	Settings  settings.Snapshot  `json:"settings"`
 	Filtering filtering.Snapshot `json:"filtering,omitzero"`
 	Tokens    tokens.Snapshot    `json:"api_tokens"`
+	Identity  identity.Snapshot  `json:"identity,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -108,6 +112,8 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 		return s.filtering.Apply(entry.Writer, *entry.Filtering)
 	case entry.Tokens != nil:
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
+	case entry.Identity != nil:
+		return s.identity.Apply(entry.Writer, *entry.Identity)
 	default:
 		return nil, errors.New("unknown kind of change")
 	}
@@ -129,6 +135,7 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 	s.settings.RenameOwner(from, to)
 	s.filtering.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
+	s.identity.RenameOwner(from, to)
 	renamed, err := s.tokens.Token(applied.Token.ID)
 	applied.Token = &renamed
 	return applied, err
@@ -140,7 +147,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -155,13 +162,15 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
 	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
-	if err := errors.Join(zonesErr, settingsErr, filteringErr, tokensErr); err != nil {
+	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
+	if err := errors.Join(zonesErr, settingsErr, filteringErr, tokensErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
 	replaceFiltering()
 	replaceTokens()
+	replaceIdentity()
 	s.fault.Store(nil)
 	return nil
 }

@@ -19,6 +19,7 @@ import (
 	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -71,7 +72,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), filtering: filtering.NewStore(), tokens: tokens.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), filtering: filtering.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -199,6 +200,14 @@ func (n *Node) Tokens() (tokens.Reader, error) {
 	return n.state.tokens, nil
 }
 
+// Identity returns the identity provider and the sessions as this node knows them.
+func (n *Node) Identity() (identity.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.identity, nil
+}
+
 func (n *Node) checkLoaded() error {
 	if err := n.state.unreadable(); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -266,6 +275,15 @@ func (n *Node) checkNewExpiry(change tokens.Change) error {
 		}
 	}
 	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
+}
+
+// ChangeIdentity does for the identity provider and the sessions what
+// ChangeZones does for the zones.
+func (n *Node) ChangeIdentity(writer owners.Owner, change identity.Change) (identity.Change, error) {
+	if err := change.Check(); err != nil {
+		return identity.Change{}, err
+	}
+	return apply[identity.Change](n, logEntry{Writer: writer, Identity: &change})
 }
 
 // apply returns the change as this node applied it. C is the type of the field

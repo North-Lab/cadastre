@@ -11,6 +11,10 @@ const usage = `usage: cadastre COMMAND
 
   serve [-bootstrap FILE]  run a node
   hash-password            read the emergency admin's password and print its hash
+  login [-url ADDRESS] [-ca-certificate-file FILE]
+                           log in with the identity provider
+  status                   show the node, and who you are logged in as
+  logout                   end the session
   version                  print the version
 `
 
@@ -22,10 +26,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "serve" {
 		return serveCommand(args[1:], stderr)
 	}
+	if len(args) > 0 && args[0] == "login" {
+		return loginCommand(args[1:], stdout, stderr)
+	}
 	if len(args) == 1 {
 		switch args[0] {
 		case "hash-password":
 			return hashPasswordCommand(stdin, stdout, stderr)
+		case "status":
+			return statusCommand(stdout, stderr)
+		case "logout":
+			return logoutCommand(stdout, stderr)
 		case "version":
 			fmt.Fprintln(stdout, "cadastre", version())
 			return 0

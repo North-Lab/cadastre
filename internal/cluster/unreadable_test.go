@@ -11,9 +11,11 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -38,6 +40,11 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
 		"unknown expiry":          `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
 		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"unknown login operation": `{"identity":{"operation":"suspend-provider"}}`,
+		"missing provider":        `{"identity":{"operation":"create-provider"}}`,
+		"unknown issuer":          `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"no groups":               `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
+		"session without a hash":  `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
 
 		"not only JSON":                   zone + `{}`,
 		"unknown field beside a kind":     `{"future":true,` + zone[1:],
@@ -50,6 +57,9 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in client access":  `{"settings":{"operation":"replace-client-access","client_access":{"future":true,"allowed_ranges":["192.0.2.0/24"]}}}`,
 		"unknown field in a token change": `{"api_tokens":{"future":true,"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		"unknown field in a token":        `{"api_tokens":{"operation":"create-token","token":{"future":true,"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
+		"unknown field in a login change": `{"identity":{"future":true,"operation":"delete-provider"}}`,
+		"unknown field in a provider":     `{"identity":{"operation":"create-provider","provider":{"future":true,"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"unknown field in a session":      `{"identity":{"operation":"create-session","session":{"future":true,"id":"s","hash":"1"}}}`,
 		"unknown field in a writer":       `{"writer":{"future":true,"kind":"api-token","name":"t"},` + zone[1:],
 		"unknown field in an owner":       `{"zones":{"operation":"create-zone","zone":{"id":"f","name":"f.example","soa":{"primary_server":"f.example","mailbox":"nobody.invalid"},"owner":{"future":true,"kind":"api-token","name":"t"}}}}`,
 	} {
@@ -90,7 +100,9 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"record_sets":[{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"name":"of-set","kind":"api-token"}}]}],` +
 		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1","owner":{"name":"of-upstream","kind":"api-token"}}],` +
 		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}}},` +
-		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}]}`
+		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}],` +
+		`"identity":{"provider":{"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"],"owner":{"name":"of-provider","kind":"api-token"}},` +
+		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}}`
 	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +121,10 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"an upstream's owner":        `{"name":"of-upstream"`,
 		"the owner of client access": `{"name":"of-access"`,
 		"a token's owner":            `{"name":"of-token"`,
+		"the identity part":          `{"provider":`,
+		"a provider":                 `{"issuer":`,
+		"a session":                  `{"id":"s"`,
+		"a provider's owner":         `{"name":"of-provider"`,
 	} {
 		if strings.Count(known, object) != 1 {
 			t.Fatalf("%s is not in the snapshot once", what)
@@ -136,8 +152,9 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 		{Zones: &zones.Change{Operation: zones.CreateZone, Zone: &zone}},
 		{Zones: &zones.Change{Operation: zones.CreateRecordSet, RecordSet: &set}},
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: "192.0.2.1"}}},
+		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "v", Name: "v", Address: "192.0.2.1", Protocol: wire.Plain}}},
 		{Settings: &settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{"192.0.2.0/24"}}}},
-		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: tokens.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
+		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: access.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
 		{Filtering: &filtering.Change{Operation: filtering.CreateNetwork, Network: &filtering.Network{ID: "n", Name: "n", AddressRange: "192.0.2.0/24"}}},
 		{Filtering: &filtering.Change{Operation: filtering.DeleteNetwork, Network: &filtering.Network{ID: "n"}}},
 	} {
@@ -151,11 +168,11 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot()}
+	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "filtering"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "identity", "filtering"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)

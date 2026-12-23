@@ -33,7 +33,8 @@ func TestTofuManagesUpstreams(t *testing.T) {
   address`, "9.9.9.9", "[2620:fe::fe]:53").Replace(quad9))
 	requirePlan(t, tofu, map[string]string{"cadastre_upstream.quad9": "update"})
 	tofu.Apply()
-	want := client.Upstream{Id: created.Id, Name: "dns.quad9.net", Address: "[2620:fe::fe]:53", Owner: emergencyAdmin}
+	want := created
+	want.Name, want.Address, want.Owner = "dns.quad9.net", "[2620:fe::fe]:53", emergencyAdmin
 	if got := listUpstreams(t, node); !reflect.DeepEqual(got, []client.Upstream{want}) {
 		t.Errorf("the upstreams are %+v, want %+v", got, want)
 	}
@@ -117,5 +118,80 @@ func TestTofuManagesClientAccess(t *testing.T) {
 	tofu.MustRun("destroy", "-auto-approve")
 	if got := allowedRanges(t, node); !slices.Equal(got, defaults) {
 		t.Errorf("after a destroy the ranges are %q, want %q", got, defaults)
+	}
+}
+
+const encryptedUpstreams = `
+resource "cadastre_upstream" "dot" {
+  name     = "quad9"
+  address  = "9.9.9.9"
+  protocol = "dot"
+  tls_name = "dns.quad9.net"
+}
+
+resource "cadastre_upstream" "doh" {
+  name     = "nextdns"
+  address  = "45.90.28.0"
+  protocol = "doh"
+  tls_name = "dns.nextdns.io"
+  path     = "/abc123"
+}
+
+resource "cadastre_upstream" "router" {
+  name               = "router"
+  address            = "192.0.2.1"
+  mix_with_encrypted = true
+}
+`
+
+func TestTofuManagesEncryptedUpstreams(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, encryptedUpstreams)
+	tofu.Apply()
+	describeAll := func() string {
+		var all []string
+		for _, u := range listUpstreams(t, node) {
+			u.Id, u.Owner = "", nil
+			all = append(all, describe(u))
+		}
+		return strings.Join(all, "\n")
+	}
+	want := `{"address":"45.90.28.0","id":"","mix_with_encrypted":false,"name":"nextdns","path":"/abc123","protocol":"doh","tls_name":"dns.nextdns.io"}
+{"address":"9.9.9.9","id":"","mix_with_encrypted":false,"name":"quad9","protocol":"dot","tls_name":"dns.quad9.net"}
+{"address":"192.0.2.1","id":"","mix_with_encrypted":true,"name":"router","protocol":"plain"}`
+	if got := describeAll(); got != want {
+		t.Errorf("the upstreams are\n%s\nwant\n%s", got, want)
+	}
+
+	for resource, name := range map[string]string{"dot": "quad9", "doh": "nextdns", "router": "router"} {
+		tofu.MustRun("state", "rm", "cadastre_upstream."+resource)
+		tofu.MustRun("import", "cadastre_upstream."+resource, name)
+	}
+	tofu.RequireEmptyPlan()
+
+	for reason, change := range map[string][2]string{
+		"needs the name that its certificate has": {`tls_name = "dns.quad9.net"`, ""},
+		"plain DNS has no TLS":                    {`protocol = "dot"`, ""},
+		"must be plain, dot or doh":               {`protocol = "dot"`, `protocol = "doq"`},
+		"leave it out":                            {`path     = "/abc123"`, `path = ""`},
+		"must start with /":                       {`"/abc123"`, `"abc123"`},
+	} {
+		tofu.Write(strings.Replace(encryptedUpstreams, change[0], change[1], 1))
+		if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(strings.Join(strings.Fields(errs[0].Detail), " "), reason) {
+			t.Errorf("want %q: %+v", reason, errs)
+		}
+	}
+
+	tofu.Write(strings.NewReplacer(`"/abc123"`, `""`, `"dns.nextdns.io"`, `""`).Replace(encryptedUpstreams))
+	if errs := tofu.Refused("plan"); len(errs) != 2 {
+		t.Errorf("two empty settings gave %+v, want an error for each", errs)
+	}
+
+	tofu.Write(strings.NewReplacer("  path     = \"/abc123\"\n", "", "  mix_with_encrypted = true\n", "").Replace(encryptedUpstreams))
+	requirePlan(t, tofu, map[string]string{"cadastre_upstream.doh": "update", "cadastre_upstream.router": "update"})
+	tofu.Apply()
+	want = strings.NewReplacer(`"path":"/abc123",`, "", "true", "false").Replace(want)
+	if got := describeAll(); got != want {
+		t.Errorf("after a change the upstreams are\n%s\nwant\n%s", got, want)
 	}
 }
