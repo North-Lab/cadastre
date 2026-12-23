@@ -103,6 +103,43 @@ func TestThreeNodesGiveTheSameAnswers(t *testing.T) {
 	}
 }
 
+func TestThreeNodesGiveTheSameTransfer(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 3)
+	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	reverse := createZone(t, nodes[0], client.ZoneSettings{Name: "2.0.192.in-addr.arpa"})
+	_, key := createUpdateKey(t, nodes[1], client.NewUpdateKey{Name: "tool", Zones: []string{zone.Name, reverse.Name}, ZoneTransfers: new(true)})
+	waitForSame(t, nodes, func(n *harness.Node) any { keys, _ := listUpdateKeys(t, n); return keys })
+
+	want := createLargeZone(t, nodes[2], zone.Id)
+	var wantReverse []string
+	for i, node := range nodes {
+		set := recordSet(fmt.Sprintf("a%d.home.example", i), "A", 60, fmt.Sprintf("192.0.2.%d", 20-i), "192.0.2.30")
+		set.ReverseRecords = new(true)
+		createRecordSet(t, node, zone.Id, set)
+		name := fmt.Sprintf("u%d.home.example.", i)
+		key.update(t, node, "an update to "+name, updateOf("home.example.", addA(name, byte(50+i))), codeSuccess)
+		want = append(want,
+			fmt.Sprintf("a%d.home.example. 60 A 192.0.2.%d", i, 20-i), fmt.Sprintf("a%d.home.example. 60 A 192.0.2.30", i),
+			fmt.Sprintf("%s 300 A 192.0.2.%d", name, 50+i))
+		wantReverse = append(wantReverse,
+			fmt.Sprintf("%d.2.0.192.in-addr.arpa. 60 PTR a%d.home.example.", 20-i, i), fmt.Sprintf("30.2.0.192.in-addr.arpa. 60 PTR a%d.home.example.", i))
+	}
+
+	requireSame := func(when string) {
+		t.Helper()
+		for name, records := range map[string][]string{zone.Name: want, reverse.Name: wantReverse} {
+			// It compares the serial number and each record in its place.
+			transfer := func(n *harness.Node) any { return key.transfer(t, n, transferRequest(name, dnsmessage.TypeAXFR)) }
+			waitForSame(t, nodes, transfer)
+			requireRecords(t, name+" "+when, transfer(nodes[0]).(transferred), records...)
+		}
+	}
+	requireSame("after changes on every node")
+	nodes[2].Restart()
+	requireSame("after a restart")
+}
+
 // waitForSame waits for the followers, which can hear of a change after the call
 // that made it on another node.
 func waitForSame(t *testing.T, nodes []*harness.Node, read func(*harness.Node) any) {
