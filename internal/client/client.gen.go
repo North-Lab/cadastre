@@ -494,6 +494,9 @@ type Zone struct {
 	// Examples: home.example.
 	Name string `json:"name"`
 
+	// Overlay Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+	Overlay *bool `json:"overlay,omitempty"`
+
 	// Owner Who created the zone or took it over. Nobody else can change or delete it, but others can have record sets in it.
 	Owner *Owner `json:"owner,omitempty"`
 
@@ -515,6 +518,9 @@ type ZoneSettings struct {
 	//
 	// Examples: home.example.
 	Name string `json:"name"`
+
+	// Overlay Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+	Overlay *bool `json:"overlay,omitempty"`
 
 	// Soa The settings of the zone's SOA record.
 	Soa *SOA `json:"soa,omitempty"`

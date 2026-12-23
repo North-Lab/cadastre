@@ -174,13 +174,36 @@ A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TY
 
 **NS.** Cadastre creates no NS records. Give the zone's own name an `NS` record set if something reads it. An `NS` record set on a name below that delegates the name: the node then refers clients to those servers and does not answer for anything under it.
 
-**CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME, even if there are upstreams. A name with a CNAME can have no other record set, so the zone's own name cannot have one.
+**CNAME.** The node follows a CNAME through all its zones, and then asks upstream for a target that they do not answer for. Without upstreams, the answer ends with the CNAME. A name with a CNAME can have no other record set, so the zone's own name cannot have one.
 
-**DNAME.** A `DNAME` record set redirects every name below its own to the same name below the target, but not its own name. No name below it can have record sets.
+**DNAME.** A `DNAME` record set redirects every name below its own to the same name below the target, but not its own name. The node follows it like a CNAME. No name below it can have record sets.
 
 **DS.** A `DS` record set belongs beside the `NS` record set that delegates a name, not at the zone's own name.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
+
+## Override part of a public domain
+
+A zone is authoritative unless you say otherwise: a name that it does not hold does not exist. An overlay zone asks the upstreams for such a name instead, so you can hold some names of a public domain at home and still reach the rest. It needs [an upstream](#forward-other-names); without one, the node refuses those names.
+
+```sh
+curl --user admin --json '{"name": "example.com", "overlay": true}' $api/zones
+curl --user admin --json '{"name": "nas.example.com", "type": "A", "ttl": 300, "values": ["192.0.2.20"]}' $api/zones/ZONE_ID/record-sets
+```
+
+Switch a zone either way with `PUT` and another `overlay`. Like every `PUT`, it replaces all the settings, so send the zone's `soa` too if you changed it. Leaving out `overlay` makes the zone authoritative. Devices can remember older answers until their TTL ends.
+
+An overlay holds a name that has a record set of any type:
+
+- **Other types of a held name are never asked upstream.** With only an `A` record set for `nas.example.com`, its `AAAA` answers "no data", so a public IPv6 address cannot bypass yours.
+- **A wildcard holds every name it matches**, and so hides the public ones. As in any zone, `*.example.com` does not match `b.example.com` or names below it once you hold `a.b.example.com`. An overlay asks upstream for those.
+- **The zone's own name** is asked upstream until you give it a record set, so the public website and mail servers of `example.com` keep working. The first record set there, even an `NS` one, hides all its public types. Copy those you need, such as `MX` and `TXT`. The SOA record is always the zone's own.
+- **A `DNAME` record set holds every name below its own**, and an `NS` record set below the zone's own name holds its name and every name below it.
+- **A more specific zone wins.** With an authoritative zone `lab.example.com` as well, nothing below that name is asked upstream.
+
+A public "does not exist" comes with the public zone's SOA, and one from your zone with your SOA, which tells you who answered. When a public name does not exist but your zones have names below it, the answer is "no data", because "does not exist" would deny those too. CNAMEs inside an upstream's answer lead to public records, even when your zone holds the target.
+
+**DNSSEC.** Local zones are not signed. If the public domain is, a client that validates DNSSEC itself rejects your overrides of it as forged, whichever server gives them. Most devices leave validation to their DNS server and are not affected. Some do it themselves, such as a Linux machine with `DNSSEC=yes` in systemd-resolved, or a resolver of its own that forwards to Cadastre. For those, turn validation off for the domain, or hold the names in a domain that is not signed. A record set at the zone's own name also hides the public `DNSKEY`, and then such clients reject every name in the domain.
 
 ## Owners
 
@@ -207,7 +230,7 @@ A zone that holds record sets of others is not deleted, unless its owner adds `?
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. Until you create one, the node refuses such names.
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names.
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -305,7 +328,7 @@ dig @192.0.2.1 www.home.example
 
 Give either a token or a password. One in the provider block wins over both environment variables.
 
-**Zones** have the settings of the API: `name` and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again.
+**Zones** have the settings of the API: `name`, `overlay`, which is false unless you set it, and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again. Changing `overlay` keeps the zone and its record sets.
 
 **Record sets** take `zone_id`, `name`, `ttl` and their values, all required. Seven types have a field of their own, without zone-file syntax. The field makes the type, so leave `type` out:
 
