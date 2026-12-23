@@ -23,7 +23,9 @@ const (
 	// fragments on any network (RFC 9715).
 	udpQuerySize = 1232
 	// What fits in one IPv4 packet with its headers.
-	maxUDPPayload     = 65507
+	maxUDPPayload = 65507
+	// Queries wait here while the node is busy for a moment. The system can allow less.
+	udpReceiveBuffer  = 1 << 20
 	maxTCPConnections = 512
 	tcpReadTimeout    = 5 * time.Second
 	tcpIdleTimeout    = 10 * time.Second
@@ -73,9 +75,12 @@ type Response struct {
 	RecursionAvailable bool
 	// AuthenticatedData is the AD flag. Only clients that know DNSSEC get it.
 	AuthenticatedData bool
-	Answer            []Record
-	Authority         []Record
-	Additional        []Record
+	// Blocked is whether an extended error says that the server withholds the answer
+	// (RFC 8914, sections 4.16 to 4.18). Only received responses have it.
+	Blocked    bool
+	Answer     []Record
+	Authority  []Record
+	Additional []Record
 }
 
 type Handler func(Query) Response
@@ -119,6 +124,11 @@ func listen(address netip.AddrPort) (*Listener, error) {
 	udp, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(address.Addr(), port)))
 	if err != nil {
 		tcp.Close()
+		return nil, err
+	}
+	if err := growReceiveBuffer(udp); err != nil {
+		tcp.Close()
+		udp.Close()
 		return nil, err
 	}
 	// On a wildcard address, a reply must leave from the address that was asked.

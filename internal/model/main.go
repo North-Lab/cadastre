@@ -29,7 +29,7 @@ const (
 const passes = "No error has been found."
 
 func main() {
-	large := flag.Bool("large", false, "check the large configurations instead, which takes hours")
+	large := flag.Bool("large", false, "check the large configurations instead, which takes an hour or more")
 	java := flag.String("java", "java", "the Java runtime")
 	memory := flag.String("memory", "2g", "how much memory TLC can use, as for java -Xmx")
 	flag.Usage = func() {

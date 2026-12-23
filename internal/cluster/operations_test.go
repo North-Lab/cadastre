@@ -107,6 +107,9 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	retention := func(operation settings.Operation, days int) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, AuditRetention: &settings.AuditRetention{MaxAgeDays: days, MaxSizeMiB: 1}}}
 	}
+	schedule := func(operation settings.Operation, hours int) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, SnapshotSchedule: &settings.SnapshotSchedule{IntervalHours: hours, Keep: 1}}}
+	}
 	network := func(operation networks.Operation, addressRange string) logEntry {
 		return logEntry{Networks: &networks.Change{Operation: operation, Network: &networks.Network{ID: "n", Name: "n", AddressRange: addressRange}}}
 	}
@@ -192,6 +195,10 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, retention(settings.ReplaceAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.TakeOverAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.ResetAuditRetention, 2), audit.AuditRetention},
+		{origin, schedule(settings.CreateSnapshotSchedule, 1), audit.SnapshotSchedule},
+		{origin, schedule(settings.ReplaceSnapshotSchedule, 2), audit.SnapshotSchedule},
+		{other, schedule(settings.TakeOverSnapshotSchedule, 2), audit.SnapshotSchedule},
+		{other, schedule(settings.ResetSnapshotSchedule, 2), audit.SnapshotSchedule},
 		{origin, network(networks.CreateNetwork, "192.0.2.0/24"), audit.Network},
 		{origin, network(networks.ReplaceNetwork, "198.51.100.0/24"), audit.Network},
 		{other, network(networks.TakeOverNetwork, "198.51.100.0/24"), audit.Network},

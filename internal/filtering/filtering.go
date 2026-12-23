@@ -16,6 +16,10 @@ import (
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
+// BlockedMailbox is the mailbox in the made-up SOA of a blocked answer. That SOA
+// belongs to the blocked name itself, and names it as its own primary server.
+const BlockedMailbox = "nobody.invalid."
+
 // BlockedAnswer is what a client gets for a blocked name.
 type BlockedAnswer string
 

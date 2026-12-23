@@ -39,6 +39,9 @@ You supply every secret that a node needs to start. Cadastre never generates or 
    [metrics]
    listen = ["192.0.2.1:9153"]
 
+   [snapshots]
+   directory = "/var/backups/cadastre"
+
    [emergency_admin]
    password_hash_file = "/etc/cadastre/admin.hash"
    ```
@@ -51,7 +54,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required except `metrics.listen` and `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `metrics.listen`, `cluster.address` and `snapshots.directory`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -63,6 +66,7 @@ Every setting is required except `metrics.listen` and `cluster.address`, and eve
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
 | `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
+| `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
 ## Run three nodes
@@ -127,11 +131,65 @@ Removing a node does not protect against someone who has stolen its disk with th
 
 ## The encryption key
 
-A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
+A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`. A [snapshot](#restore-a-snapshot) with update keys needs the same key.
 
 To change the key of a node that never made a join token, while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without secrets to decrypt accepts any key.
 
-Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed.
+Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed in place. A snapshot leaves the CA out, so you can build the cluster again with another key: delete every update key, take a snapshot, [restore it](#restore-a-snapshot) with a bootstrap file that has the new key, and create the update keys again.
+
+## Take snapshots
+
+A snapshot is one file with everything that the cluster agrees on: zones, settings, owners, credentials and the audit history. A new cluster can start from it. It does not have the nodes, join tokens and [cluster CA](#run-three-nodes), because a new cluster gets its own, or the cache, downloaded blocklists, logs, the bootstrap file, or the files that this one names.
+
+Each node with a `snapshots.directory` in its [bootstrap file](#the-bootstrap-file) takes one every 24 hours and keeps the last 7. The first comes as soon as the node runs. Give at least two nodes a directory, and copy the files to another machine, because a snapshot on the disk that broke is no help. To choose another schedule for all nodes, with up to 8784 hours between snapshots and up to 1000 kept:
+
+```sh
+curl --user admin -X PUT --json '{"interval_hours": 6, "keep": 28}' $api/snapshot-schedule
+```
+
+With `"interval_hours": 0` there are no scheduled snapshots. `DELETE` on the same address brings the first schedule back. Like client access, the schedule [belongs](#owners) to whoever sets it.
+
+To take one now, before an upgrade for example, use either of these. The node that you ask writes it to its own directory. The schedule never deletes it, so delete it yourself:
+
+```sh
+cadastre snapshot
+curl --user admin -X POST $api/snapshots
+```
+
+The first needs [a login](#log-in-as-yourself). `GET /v1/snapshots` lists what the node that answers has. Snapshots have no owner and no entry in the audit history.
+
+The node answers queries as usual meanwhile. A file gets its name, such as `cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot`, only once it is whole and on disk, so you can copy any `.snapshot` file at any time. The node goes by the name: it never deletes a file that you renamed, or one of another node. A snapshot dated in the future, which a wrong clock leaves behind, is neither counted nor deleted until then.
+
+**Protect the files.** The secrets of update keys in them are encrypted with [the encryption key](#the-encryption-key), and API tokens and sessions are only hashes. Everything else can be read, such as your zones and who changed what. Only the user of the service can read the files at first. Keep the encryption key somewhere else, but keep it: a snapshot with update keys cannot be restored without it.
+
+**If a scheduled snapshot fails,** because the disk is full for example, the node logs `a scheduled snapshot failed` with the reason and tries again every 5 minutes. It deletes old ones only after a new one succeeded. `last_error` in `GET /v1/snapshots` has the reason too. A disk that hangs gives no error, and neither does a node that is off, so let your monitoring watch both of these [metrics](#metrics). The second one is for a snapshot every 24 hours:
+
+```promql
+cadastre_snapshot_failed == 1
+time() - cadastre_snapshot_scheduled_timestamp_seconds > 2 * 24 * 3600
+```
+
+## Restore a snapshot
+
+Restoring makes a new cluster of one node, which others can then join. Use it when the whole cluster is lost, or to go back to an earlier state. If only one node is lost, [join another](#run-three-nodes) instead.
+
+1. Stop every node of the old cluster that still runs. They cannot connect to the new one, but they would go on answering DNS from the old state.
+2. Write a [bootstrap file](#the-bootstrap-file), or take that of an old node. `encryption_key_file` must have the key of the old cluster. `data_dir` must be empty or missing, so move an old one away. `node.id` and the addresses can be the old ones or others.
+3. Restore, as the user that the service runs as, and start the node:
+
+   ```sh
+   cadastre restore /var/backups/cadastre/cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot
+   cadastre serve
+   ```
+
+   `-bootstrap FILE`, before the snapshot, names a bootstrap file elsewhere.
+4. Empty the `data_dir` of each other node, and [join it](#run-three-nodes) with a new join token.
+
+API tokens, update keys, sessions and the history work as they did when the snapshot was taken. Whatever was changed later is gone, so a token that you revoked after that works again: revoke it once more. The emergency admin's password comes from the bootstrap file. Old join tokens do not work.
+
+Servers that [copied a zone](#let-dns-software-read-a-whole-zone) may have a version from after the snapshot. Restoring raises the serial number of every zone by the seconds since the snapshot and an hour more, so that they fetch the restored one. If the clock is wrong while you restore, or a zone changed more often than once a second, delete their copies.
+
+The command checks the whole snapshot before it writes anything. It refuses one that is damaged, that a newer version of Cadastre took in a form that this one cannot read, or whose secrets need another encryption key. If it is interrupted, run it again.
 
 ## Renew the certificate
 
@@ -401,12 +459,7 @@ An update is made completely or not at all, and raises the zone's serial number 
 
 **Change the secret** with `PUT` and a new `secret`. The old one stops working at once. `PUT` replaces all the other settings too, but without a `secret` it keeps the one that the key has. `secret_version` increases with each new secret.
 
-**ExternalDNS** needs `A`, `AAAA`, `CNAME` or whichever types your sources use, and `TXT` for its registry. It learns which records exist from a zone transfer, so its key also needs `"zone_transfers": true`:
-
-```sh
-external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc2136-zone=home.example \
-  --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256 --rfc2136-tsig-axfr
-```
+[ExternalDNS](#use-externaldns) and [OpenTofu's `hashicorp/dns` provider](#use-the-hashicorpdns-provider) have a section each.
 
 **Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every new update that has a good signature and reaches the zones. Of those that anyone could send, it logs only one a minute of each kind: updates with a wrong signature or form, and copies of a signed message, which include any update that could never be made, such as one that adds an SOA record.
 
@@ -447,6 +500,106 @@ If you delete a zone and create it again, its serial number starts at 1. Delete 
 | `SERVFAIL` | The node is sending 32 zones on this address already, has not loaded its state, or has a record so large that it does not fit in a message with its signature. The log says which. |
 
 The node logs `a zone transfer was refused` with the reason, at most once a minute. A client that stops reading for 4 seconds loses its connection, and the log then says `a zone transfer broke off`, also at most once a minute.
+
+## Use ExternalDNS
+
+ExternalDNS works with its `rfc2136` provider. If it wrote to another DNS server before, change only the server and the key. Cadastre is tested with version 0.24.0.
+
+It learns which records exist from a [zone transfer](#let-dns-software-read-a-whole-zone), so its key needs `zone_transfers`. `types` needs those that your sources make, usually `A`, `AAAA` or `CNAME`, and `TXT`, in which it remembers what it made:
+
+```sh
+secret=$(openssl rand -base64 32)
+curl --user admin --json '{"name": "external-dns", "zones": ["home.example"], "types": ["A", "TXT"], "zone_transfers": true, "secret": "'"$secret"'"}' $api/update-keys
+kubectl -n external-dns create secret generic rfc2136-tsig --from-literal=keyname=external-dns --from-literal=algorithm=hmac-sha256 --from-literal=secret="$secret"
+```
+
+These are values for its Helm chart, for the routes of one Gateway:
+
+```yaml
+provider:
+  name: rfc2136
+env:
+  - name: EXTERNAL_DNS_RFC2136_TSIG_KEYNAME
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: keyname}}
+  - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: secret}}
+  - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET_ALG
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: algorithm}}
+sources: [gateway-httproute]
+gatewayNamespace: gateways
+domainFilters: [home.example]
+policy: sync
+registry: txt
+txtOwnerId: k8s-lan
+txtPrefix: _extdns.
+extraArgs:
+  - --gateway-name=edge
+  - --rfc2136-host=192.0.2.1
+  - --rfc2136-port=53
+  - --rfc2136-zone=home.example
+  - --rfc2136-axfr
+  - --rfc2136-min-ttl=5m
+```
+
+**`--rfc2136-min-ttl`** is the TTL of every record set whose source sets none or a lower one. Without it, a source that sets none gets the TTL 0, and no client caches the answer. If a source sets a lower one, ExternalDNS sends its record set again at each interval, which changes nothing on the node.
+
+**Record sets of others.** ExternalDNS skips a name that has a record set which, going by its TXT records, is not its own. Neither its log at the normal level nor the node's says so. If a route's name keeps another address, look at the `owner` of its record set. To give the name to ExternalDNS, [take the record set over](#owners) and delete it.
+
+If ExternalDNS does try to change another owner's record set, for example without its registry, the node refuses that and logs whose it is. ExternalDNS sends up to 50 changes in one update, so one refused change stops the others with it, and it tries again at each interval.
+
+**A new key** must have the name of the old one, or ExternalDNS can no longer change what it made.
+
+## Use the hashicorp/dns provider
+
+The `hashicorp/dns` provider of OpenTofu manages record sets with DNS updates. Configuration that you have for another DNS server works after you change the server and the key. Cadastre is tested with version 3.6.2. For new configuration, [Cadastre's own provider](#use-opentofu) can do more, such as creating zones and keys.
+
+```sh
+secret=$(openssl rand -base64 32)
+curl --user admin --json '{"name": "tofu", "zones": ["home.example"], "secret": "'"$secret"'"}' $api/update-keys
+```
+
+```hcl
+terraform {
+  required_providers {
+    dns = {
+      source  = "hashicorp/dns"
+      version = "~> 3.6"
+    }
+  }
+}
+
+provider "dns" {
+  update {}
+}
+
+resource "dns_a_record_set" "int_wildcard" {
+  zone      = "home.example."
+  name      = "*.int"
+  addresses = ["192.0.2.50"]
+  ttl       = 300
+}
+```
+
+The server and the key come from the environment:
+
+```sh
+export DNS_UPDATE_SERVER=192.0.2.1
+export DNS_UPDATE_TRANSPORT=tcp
+export DNS_UPDATE_KEYNAME=tofu.
+export DNS_UPDATE_KEYALGORITHM=hmac-sha256
+export DNS_UPDATE_KEYSECRET="$secret"
+tofu apply
+```
+
+The key's name needs the dot at its end here. The provider knows `hmac-sha256` and `hmac-sha512`, but not `hmac-sha384`.
+
+**A state from another server** still fits. The first plan finds none of the record sets in an empty zone, and creates them all.
+
+**Use TCP.** The provider sends updates over UDP unless you set `DNS_UPDATE_TRANSPORT=tcp`. Over UDP an update can have at most 1232 bytes, about 25 addresses, and a larger one fails with `FORMERR`. If an answer is lost, the provider repeats the update without a signature and reports `REFUSED`, although the first one may have worked.
+
+**Another TTL** makes the provider delete the record set and create it again, so the name does not exist for a moment.
+
+**Record sets of others**, such as those of ExternalDNS in the same zone, are safe: creating, changing or deleting one fails with `REFUSED`, and the node's log names the owner. The provider has no takeover, so [take the record set over](#owners) through the API. That makes you the owner and not the key, so delete it then, and let the provider create it.
 
 ## See who changed what
 
@@ -653,9 +806,113 @@ curl --user admin $api/blocklist-status
 
 **Addresses.** The node finds the host of a list in its own zones or through its [upstreams](#forward-other-names), never with the resolver of its machine, so it needs an upstream for a public list. Filtering does not apply to that. An `https` list needs a certificate that the system trusts, and is never fetched from an `http` address that it redirects to. A `url` cannot have a user name or a password.
 
+## Compare with the DNS server you replace
+
+`cadastre replay` asks two DNS servers the same captured queries and reports the answers that differ in a way that matters. Use it before you move clients from Technitium to Cadastre:
+
+```sh
+cadastre replay -old 192.0.2.2 -new 192.0.2.1 -accept accepted.txt queries.csv
+```
+
+It needs no login, and runs on any computer that both servers answer. It sends only ordinary queries over UDP, or TCP for a long answer, so it changes no setting or record on either server. Both do put the answers in their caches, ask their upstreams, and log the queries if they log any.
+
+| Flag | Meaning |
+|---|---|
+| `-old`, `-new` | The two servers, each an IP address with an optional port. |
+| `-accept` | A file with [differences that you accept](#accept-differences). |
+| `-rate` | How many questions each server gets in a second at most, 8 by default. One with a long answer goes out twice, over UDP and then TCP. |
+| `-timeout` | How long to wait for an answer, `5s` by default. A server that does not answer is asked once more. |
+| `-show-expected` | List the expected differences too, instead of only counting them. |
+
+**Technitium limits its clients.** As shipped, it answers one IPv4 address at most 600 queries a minute, and drops the rest, which the report would show as `no-answer-from-old`. The default rate stays below that, so 10,000 questions take about 20 minutes. To go faster, add the computer's address to the list that bypasses the limit, in Technitium's settings, and raise `-rate`.
+
+It ends with exit code 0 if there are no differences left to look at, 3 if there are, 2 if it was called in a wrong way, and 1 if it failed for another reason.
+
+### Captured queries
+
+A file is CSV. Its first line names the columns, in any order:
+
+```csv
+Domain,Type
+www.example.com,A
+nas.int.example.com,AAAA
+```
+
+`Type` is a name or a number. If there is a column `Class`, only the class `IN` is asked. Other columns are ignored. Each question is asked once, however often it is in the files. Zone transfers, `ANY` and lines that cannot be used are skipped, and the report counts them and says where the first one is.
+
+**[Special names](#names-that-never-leave-the-network) are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each special domain, such as `internal` or `local`. Cadastre answers these itself. Servers often treat these differently, and captured queries can lack them. The report marks a difference in one with `not captured`, as no client is known to have asked for it. It still counts for the exit code, until you accept it.
+
+**From Technitium.** This is the format that Technitium 13.4 and later export, so use its file as it is:
+
+1. Install the DNS app *Query Logs (Sqlite)*, if you have not, and let it log for some days. As shipped, it keeps only the last 10,000 queries and 7 days: raise `maxLogRecords` in its config first.
+2. In the web console, open *Logs*, then *Query Logs*, choose the app and a period, and select *Export*. Or use its API, with a token that may view logs:
+
+   ```sh
+   curl --fail --get http://192.0.2.2:5380/api/logs/export \
+     --data-urlencode "token=$TECHNITIUM_TOKEN" \
+     --data-urlencode "name=Query Logs (Sqlite)" \
+     --data-urlencode "classPath=QueryLogsSqlite.App" \
+     --data-urlencode "start=2026-12-16T00:00:00Z" \
+     --data-urlencode "end=2026-12-23T00:00:00Z" \
+     --output queries.csv
+   ```
+
+3. Do this on every server that clients ask, and give `cadastre replay` all the files.
+
+The file shows which device asked for what, so do not share it. A later export also has the queries of the replay itself: choose an `end` before it.
+
+**Which client asks matters.** Every question comes from the computer that runs the command, so both servers answer as they would for that computer. If you have several [client groups](#filter-by-client-group), run it once from each, with the queries of that group: add `clientIpAddress` to the export for a single device.
+
+### Read the report
+
+Each difference is one line with its cause, name and type, and what both servers said. The lines are grouped by cause:
+
+| Cause | Meaning |
+|---|---|
+| `blocked-by-old`, `blocked-by-new` | Only that server blocks the name. |
+| `blocked-differently` | Both block it, with different answers, such as `0.0.0.0` and `NXDOMAIN`. |
+| `missing-name-on-old`, `missing-name-on-new` | Only that server says that the name does not exist. |
+| `missing-records-on-old`, `missing-records-on-new` | Only that server says that the name has no records of the type. |
+| `different-local-answer` | The values differ, and one of them is a private or Tailscale address or comes from a zone that the server holds. |
+| `different-answer` | Any other values that differ. |
+| `error-from-old`, `error-from-new`, `error-from-both` | A server answered an error, such as `SERVFAIL`. When both do, nothing was compared. If both say `REFUSED` to everything, they do not let this computer ask. |
+| `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. For a local CNAME, that can be about its target, which is asked for separately and then named in front. |
+
+A difference counts only if it is still there when both are asked again. These are expected, so they are only counted:
+
+- different public addresses for a name, as content networks give, also inside `HTTPS` and `SVCB` records, and behind a local CNAME;
+- the same records, reached through other CNAMEs;
+- a difference that was gone when asked again. If there are many, a server fails now and then: see which with `-show-expected`.
+
+TTLs, the order of records, upper and lower case in names, and the serial number of a zone are not compared. Neither are flags, such as the one for a validated answer, nor records outside the answer section.
+
+A name counts as blocked if the answer is `0.0.0.0` or `::`, or if the server says so. Technitium does while *Allow TXT Blocking Report* is on, which it is by default. Without it, a name that Technitium blocks with `NXDOMAIN` looks like a missing name, and one that it blocks with an address of your own can even count as a rotating public address, so leave it on for the replay.
+
+### Accept differences
+
+A report is also a file of accepted differences: add its lines to your file, and later runs show only new ones. Lines that start with `#` are comments, so you can say why:
+
+```text
+# The NAS gets a new address with the move.
+different-local-answer nas.int.example.com. A 192.168.1.5 => 192.168.1.6
+# Cadastre has a stricter list.
+blocked-by-new *.ads.example.com *
+missing-name-on-new old-printer.int.example.com. A
+```
+
+A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. A comment can follow after a space and a `#`. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
+
+**Values that change by themselves** are not in the line, so that it still covers the difference tomorrow. `(public-address)` stands for one or more public addresses of any value, and an `HTTPS` or `SVCB` record is written without its public hints and `ech`. What the servers said comes after the `#`:
+
+```text
+different-local-answer www.example.com. A 192.168.1.5 => (public-address) # old: 192.168.1.5; new: 192.0.2.80
+```
+
+If a zone of the server has the name as a CNAME, `behind` and its target follow, with the next target too if that is a CNAME in such a zone, and so on. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, the snapshot schedule, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -805,6 +1062,15 @@ resource "cadastre_query_log" "lab" {
 }
 ```
 
+**The [snapshot schedule](#take-snapshots)** takes `interval_hours` and `keep`, both required. There is only one of it too, and deleting its block brings the first schedule back:
+
+```hcl
+resource "cadastre_snapshot_schedule" "lab" {
+  interval_hours = 6
+  keep           = 28
+}
+```
+
 **[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
 ```hcl
@@ -928,6 +1194,7 @@ tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_query_log.lab query-log
+tofu import cadastre_snapshot_schedule.lab snapshot-schedule
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
@@ -970,6 +1237,8 @@ Two upstreams can have the same server, under two names. A question then counts 
 | `cadastre_blocklist_downloaded_timestamp_seconds{blocklist}` | When it was downloaded. |
 | `cadastre_blocklist_checked_timestamp_seconds{blocklist}`, `cadastre_blocklist_check_failed{blocklist}` | When the list was last checked since the start, and 1 if that failed. |
 | `cadastre_changes_total{object,route,result}` | New entries of the [audit history](#see-who-changed-what), `applied` or `refused`, by the kind of object. Logins of the emergency admin are among them. |
+| `cadastre_snapshot_failed` | 1 if the last [scheduled snapshot](#take-snapshots) of the node failed. Only a node with a `snapshots.directory` has this and the next one. |
+| `cadastre_snapshot_scheduled_timestamp_seconds` | When the node took its latest scheduled snapshot. |
 | `cadastre_node_ready` | 1 once the node has loaded its state. |
 | `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
 | `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
@@ -1009,6 +1278,19 @@ sum(rate(cadastre_queries_total{reason="cache"}[5m])) / sum(rate(cadastre_querie
 
 When a CNAME in your own zones leads elsewhere, the reason is that of the answer from there.
 
+### Lost queries on a busy node
+
+Queries over UDP wait in a buffer of the system while the node is busy for a moment, such as when it replaces a large blocklist. The system drops those that do not fit, so the node's metrics cannot count them. `RcvbufErrors` in `/proc/net/snmp` does, for all programs on the machine.
+
+Cadastre asks for 1 MiB, unless `net.core.rmem_default` gives it as much already, but Linux gives no more than `net.core.rmem_max`, which is often about 200 KiB. If `RcvbufErrors` rises, raise the limit as root, and restart the node:
+
+```sh
+echo net.core.rmem_max=1048576 > /etc/sysctl.d/60-cadastre.conf
+sysctl --system
+```
+
+[Performance](performance.md) has what a node can take, and how to measure it.
+
 ## Log every query
 
 The query log is off at first, because it shows who looks at what. This turns it on for every node:
@@ -1027,4 +1309,4 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 
 ## Logs
 
-The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

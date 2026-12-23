@@ -294,6 +294,21 @@ func (e SessionRole) Valid() bool {
 	}
 }
 
+// Defines values for SnapshotScheduleId.
+const (
+	SnapshotScheduleIdSnapshotSchedule SnapshotScheduleId = "snapshot-schedule"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotScheduleId enum.
+func (e SnapshotScheduleId) Valid() bool {
+	switch e {
+	case SnapshotScheduleIdSnapshotSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StaleAnswersId.
 const (
 	StaleAnswersIdStaleAnswers StaleAnswersId = "stale-answers"
@@ -479,7 +494,7 @@ type AuditHistory struct {
 type AuditObject struct {
 	Id *string `json:"id,omitempty"`
 
-	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
+	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
 	//
 	// Examples: record-set
 	Kind string `json:"kind"`
@@ -1259,6 +1274,68 @@ type Session struct {
 // SessionRole defines model for Session.Role.
 type SessionRole string
 
+// Snapshot defines model for Snapshot.
+type Snapshot struct {
+	// Kind scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+	//
+	// Examples: scheduled
+	Kind string `json:"kind"`
+
+	// Name The name of the file in the node's snapshots.directory.
+	//
+	// Examples: cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
+	Name      string    `json:"name"`
+	SizeBytes int64     `json:"size_bytes"`
+	TakenAt   time.Time `json:"taken_at"`
+}
+
+// SnapshotList defines model for SnapshotList.
+type SnapshotList struct {
+	// LastError Why the last scheduled snapshot of this node failed. Absent if it did not.
+	LastError *string `json:"last_error,omitempty"`
+
+	// NodeId The node that answered.
+	NodeId string `json:"node_id"`
+
+	// Snapshots The latest first.
+	Snapshots []Snapshot `json:"snapshots"`
+}
+
+// SnapshotSchedule defines model for SnapshotSchedule.
+type SnapshotSchedule struct {
+	// Id Always the same, because there is only one.
+	Id SnapshotScheduleId `json:"id"`
+
+	// IntervalHours Hours from one scheduled snapshot to the next. 0 means that none are taken.
+	//
+	// Examples: 24
+	IntervalHours int32 `json:"interval_hours"`
+
+	// Keep How many scheduled snapshots each node keeps. It deletes the oldest after it has taken a new one.
+	//
+	// Examples: 7
+	Keep int32 `json:"keep"`
+
+	// Owner Who set the schedule or took it over. Nobody else can change or reset it. The default has no owner, and anyone can replace it.
+	Owner *Owner `json:"owner,omitempty"`
+}
+
+// SnapshotScheduleId Always the same, because there is only one.
+type SnapshotScheduleId string
+
+// SnapshotScheduleSettings defines model for SnapshotScheduleSettings.
+type SnapshotScheduleSettings struct {
+	// IntervalHours Hours from one scheduled snapshot to the next. 0 means that none are taken.
+	//
+	// Examples: 24
+	IntervalHours int32 `json:"interval_hours"`
+
+	// Keep How many scheduled snapshots each node keeps. It deletes the oldest after it has taken a new one.
+	//
+	// Examples: 7
+	Keep int32 `json:"keep"`
+}
+
 // StaleAnswers defines model for StaleAnswers.
 type StaleAnswers struct {
 	// Id Always the same, because there is only one.
@@ -1294,6 +1371,24 @@ type Status struct {
 
 	// Nodes Every node in the cluster.
 	Nodes []NodeStatus `json:"nodes"`
+}
+
+// TakenSnapshot defines model for TakenSnapshot.
+type TakenSnapshot struct {
+	// Kind scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+	//
+	// Examples: scheduled
+	Kind string `json:"kind"`
+
+	// Name The name of the file in the node's snapshots.directory.
+	//
+	// Examples: cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
+	Name string `json:"name"`
+
+	// NodeId The node that has the file.
+	NodeId    string    `json:"node_id"`
+	SizeBytes int64     `json:"size_bytes"`
+	TakenAt   time.Time `json:"taken_at"`
 }
 
 // UpdateKey defines model for UpdateKey.
@@ -1573,6 +1668,12 @@ type ReplaceQueryLogJSONRequestBody = QueryLogSettings
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = NewSession
 
+// CreateSnapshotScheduleJSONRequestBody defines body for CreateSnapshotSchedule for application/json ContentType.
+type CreateSnapshotScheduleJSONRequestBody = SnapshotScheduleSettings
+
+// ReplaceSnapshotScheduleJSONRequestBody defines body for ReplaceSnapshotSchedule for application/json ContentType.
+type ReplaceSnapshotScheduleJSONRequestBody = SnapshotScheduleSettings
+
 // CreateStaleAnswersJSONRequestBody defines body for CreateStaleAnswers for application/json ContentType.
 type CreateStaleAnswersJSONRequestBody = StaleAnswersSettings
 
@@ -1760,7 +1861,7 @@ type ClientInterface interface {
 
 	// CreateAuditRetentionWithBody Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1769,7 +1870,7 @@ type ClientInterface interface {
 
 	// CreateAuditRetention Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1796,7 +1897,7 @@ type ClientInterface interface {
 
 	// TakeOverAuditRetention Become the owner of audit retention
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/audit-retention/takeover (the `TakeOverAuditRetention` operationId).
 	TakeOverAuditRetention(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1885,7 +1986,7 @@ type ClientInterface interface {
 
 	// CreateClientAccessWithBody Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1894,7 +1995,7 @@ type ClientInterface interface {
 
 	// CreateClientAccess Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1917,7 +2018,7 @@ type ClientInterface interface {
 
 	// TakeOverClientAccess Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 	TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2316,7 +2417,7 @@ type ClientInterface interface {
 
 	// CreateQueryLogWithBody Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2325,7 +2426,7 @@ type ClientInterface interface {
 
 	// CreateQueryLog Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2348,7 +2449,7 @@ type ClientInterface interface {
 
 	// TakeOverQueryLog Become the owner of the setting for the query log
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/query-log/takeover (the `TakeOverQueryLog` operationId).
 	TakeOverQueryLog(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2385,6 +2486,71 @@ type ClientInterface interface {
 	// Corresponds with POST /v1/session (the `CreateSession` operationId).
 	CreateSession(ctx context.Context, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ResetSnapshotSchedule Go back to the default schedule
+	//
+	// By default, each node takes a snapshot every 24 hours and keeps 7 of them.
+	//
+	// Corresponds with DELETE /v1/snapshot-schedule (the `ResetSnapshotSchedule` operationId).
+	ResetSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetSnapshotSchedule When the nodes take snapshots by themselves
+	//
+	// Corresponds with GET /v1/snapshot-schedule (the `GetSnapshotSchedule` operationId).
+	GetSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateSnapshotScheduleWithBody Set when the nodes take snapshots by themselves, unless that is already set
+	//
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+	CreateSnapshotScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateSnapshotSchedule Set when the nodes take snapshots by themselves, unless that is already set
+	//
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+	CreateSnapshotSchedule(ctx context.Context, body CreateSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceSnapshotScheduleWithBody Replace when the nodes take snapshots by themselves
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+	ReplaceSnapshotScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceSnapshotSchedule Replace when the nodes take snapshots by themselves
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+	ReplaceSnapshotSchedule(ctx context.Context, body ReplaceSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverSnapshotSchedule Become the owner of the snapshot schedule
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
+	//
+	// Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
+	TakeOverSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListSnapshots The snapshots that the node that answers has
+	//
+	// Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list.
+	//
+	// Corresponds with GET /v1/snapshots (the `ListSnapshots` operationId).
+	ListSnapshots(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeSnapshot Take a snapshot now
+	//
+	// Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.
+	//
+	// Corresponds with POST /v1/snapshots (the `TakeSnapshot` operationId).
+	TakeSnapshot(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ResetStaleAnswers Go back to the default age
 	//
 	// By default, an answer may be used for 1 day after its TTL.
@@ -2399,7 +2565,7 @@ type ClientInterface interface {
 
 	// CreateStaleAnswersWithBody Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2408,7 +2574,7 @@ type ClientInterface interface {
 
 	// CreateStaleAnswers Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2431,7 +2597,7 @@ type ClientInterface interface {
 
 	// TakeOverStaleAnswers Become the owner of the setting for stale answers
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/stale-answers/takeover (the `TakeOverStaleAnswers` operationId).
 	TakeOverStaleAnswers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2864,7 +3030,7 @@ func (c *Client) GetAuditRetention(ctx context.Context, reqEditors ...RequestEdi
 
 // CreateAuditRetentionWithBody Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2883,7 +3049,7 @@ func (c *Client) CreateAuditRetentionWithBody(ctx context.Context, contentType s
 
 // CreateAuditRetention Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2940,7 +3106,7 @@ func (c *Client) ReplaceAuditRetention(ctx context.Context, body ReplaceAuditRet
 
 // TakeOverAuditRetention Become the owner of audit retention
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/audit-retention/takeover (the `TakeOverAuditRetention` operationId).
 func (c *Client) TakeOverAuditRetention(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3159,7 +3325,7 @@ func (c *Client) GetClientAccess(ctx context.Context, reqEditors ...RequestEdito
 
 // CreateClientAccessWithBody Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3178,7 +3344,7 @@ func (c *Client) CreateClientAccessWithBody(ctx context.Context, contentType str
 
 // CreateClientAccess Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3231,7 +3397,7 @@ func (c *Client) ReplaceClientAccess(ctx context.Context, body ReplaceClientAcce
 
 // TakeOverClientAccess Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 func (c *Client) TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4200,7 +4366,7 @@ func (c *Client) GetQueryLog(ctx context.Context, reqEditors ...RequestEditorFn)
 
 // CreateQueryLogWithBody Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4219,7 +4385,7 @@ func (c *Client) CreateQueryLogWithBody(ctx context.Context, contentType string,
 
 // CreateQueryLog Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4272,7 +4438,7 @@ func (c *Client) ReplaceQueryLog(ctx context.Context, body ReplaceQueryLogJSONRe
 
 // TakeOverQueryLog Become the owner of the setting for the query log
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/query-log/takeover (the `TakeOverQueryLog` operationId).
 func (c *Client) TakeOverQueryLog(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4359,6 +4525,161 @@ func (c *Client) CreateSession(ctx context.Context, body CreateSessionJSONReques
 	return c.Client.Do(req)
 }
 
+// ResetSnapshotSchedule Go back to the default schedule
+//
+// By default, each node takes a snapshot every 24 hours and keeps 7 of them.
+//
+// Corresponds with DELETE /v1/snapshot-schedule (the `ResetSnapshotSchedule` operationId).
+func (c *Client) ResetSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetSnapshotScheduleRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetSnapshotSchedule When the nodes take snapshots by themselves
+//
+// Corresponds with GET /v1/snapshot-schedule (the `GetSnapshotSchedule` operationId).
+func (c *Client) GetSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSnapshotScheduleRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateSnapshotScheduleWithBody Set when the nodes take snapshots by themselves, unless that is already set
+//
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+func (c *Client) CreateSnapshotScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateSnapshotScheduleRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateSnapshotSchedule Set when the nodes take snapshots by themselves, unless that is already set
+//
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+func (c *Client) CreateSnapshotSchedule(ctx context.Context, body CreateSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateSnapshotScheduleRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceSnapshotScheduleWithBody Replace when the nodes take snapshots by themselves
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+func (c *Client) ReplaceSnapshotScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceSnapshotScheduleRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceSnapshotSchedule Replace when the nodes take snapshots by themselves
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+func (c *Client) ReplaceSnapshotSchedule(ctx context.Context, body ReplaceSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceSnapshotScheduleRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverSnapshotSchedule Become the owner of the snapshot schedule
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
+//
+// Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
+func (c *Client) TakeOverSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverSnapshotScheduleRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListSnapshots The snapshots that the node that answers has
+//
+// Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list.
+//
+// Corresponds with GET /v1/snapshots (the `ListSnapshots` operationId).
+func (c *Client) ListSnapshots(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSnapshotsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeSnapshot Take a snapshot now
+//
+// Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.
+//
+// Corresponds with POST /v1/snapshots (the `TakeSnapshot` operationId).
+func (c *Client) TakeSnapshot(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeSnapshotRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ResetStaleAnswers Go back to the default age
 //
 // By default, an answer may be used for 1 day after its TTL.
@@ -4393,7 +4714,7 @@ func (c *Client) GetStaleAnswers(ctx context.Context, reqEditors ...RequestEdito
 
 // CreateStaleAnswersWithBody Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4412,7 +4733,7 @@ func (c *Client) CreateStaleAnswersWithBody(ctx context.Context, contentType str
 
 // CreateStaleAnswers Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4465,7 +4786,7 @@ func (c *Client) ReplaceStaleAnswers(ctx context.Context, body ReplaceStaleAnswe
 
 // TakeOverStaleAnswers Become the owner of the setting for stale answers
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/stale-answers/takeover (the `TakeOverStaleAnswers` operationId).
 func (c *Client) TakeOverStaleAnswers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -7652,6 +7973,221 @@ func NewCreateSessionRequestWithBody(server string, contentType string, body io.
 	return req, nil
 }
 
+// NewResetSnapshotScheduleRequest constructs an http.Request for the ResetSnapshotSchedule method
+func NewResetSnapshotScheduleRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshot-schedule"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetSnapshotScheduleRequest constructs an http.Request for the GetSnapshotSchedule method
+func NewGetSnapshotScheduleRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshot-schedule"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateSnapshotScheduleRequest calls the generic CreateSnapshotSchedule builder with application/json body
+func NewCreateSnapshotScheduleRequest(server string, body CreateSnapshotScheduleJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateSnapshotScheduleRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateSnapshotScheduleRequestWithBody constructs an http.Request for the CreateSnapshotSchedule method, with any body, and a specified content type
+func NewCreateSnapshotScheduleRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshot-schedule"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReplaceSnapshotScheduleRequest calls the generic ReplaceSnapshotSchedule builder with application/json body
+func NewReplaceSnapshotScheduleRequest(server string, body ReplaceSnapshotScheduleJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReplaceSnapshotScheduleRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewReplaceSnapshotScheduleRequestWithBody constructs an http.Request for the ReplaceSnapshotSchedule method, with any body, and a specified content type
+func NewReplaceSnapshotScheduleRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshot-schedule"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewTakeOverSnapshotScheduleRequest constructs an http.Request for the TakeOverSnapshotSchedule method
+func NewTakeOverSnapshotScheduleRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshot-schedule/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListSnapshotsRequest constructs an http.Request for the ListSnapshots method
+func NewListSnapshotsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshots"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTakeSnapshotRequest constructs an http.Request for the TakeSnapshot method
+func NewTakeSnapshotRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/snapshots"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewResetStaleAnswersRequest constructs an http.Request for the ResetStaleAnswers method
 func NewResetStaleAnswersRequest(server string) (*http.Request, error) {
 	var err error
@@ -8941,7 +9477,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuditRetentionWithBodyWithResponse Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -8950,7 +9486,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuditRetentionWithResponse Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -8977,7 +9513,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverAuditRetentionWithResponse Become the owner of audit retention
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9084,7 +9620,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9093,7 +9629,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateClientAccessWithResponse Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9116,7 +9652,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverClientAccessWithResponse Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9577,7 +10113,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateQueryLogWithBodyWithResponse Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9586,7 +10122,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateQueryLogWithResponse Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9609,7 +10145,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverQueryLogWithResponse Become the owner of the setting for the query log
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9652,6 +10188,81 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /v1/session (the `CreateSession` operationId).
 	CreateSessionWithResponse(ctx context.Context, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateSessionResponse, error)
 
+	// ResetSnapshotScheduleWithResponse Go back to the default schedule
+	//
+	// By default, each node takes a snapshot every 24 hours and keeps 7 of them.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /v1/snapshot-schedule (the `ResetSnapshotSchedule` operationId).
+	ResetSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSnapshotScheduleResponse, error)
+
+	// GetSnapshotScheduleWithResponse When the nodes take snapshots by themselves
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/snapshot-schedule (the `GetSnapshotSchedule` operationId).
+	GetSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSnapshotScheduleResponse, error)
+
+	// CreateSnapshotScheduleWithBodyWithResponse Set when the nodes take snapshots by themselves, unless that is already set
+	//
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+	CreateSnapshotScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateSnapshotScheduleResponse, error)
+
+	// CreateSnapshotScheduleWithResponse Set when the nodes take snapshots by themselves, unless that is already set
+	//
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+	CreateSnapshotScheduleWithResponse(ctx context.Context, body CreateSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateSnapshotScheduleResponse, error)
+
+	// ReplaceSnapshotScheduleWithBodyWithResponse Replace when the nodes take snapshots by themselves
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+	ReplaceSnapshotScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceSnapshotScheduleResponse, error)
+
+	// ReplaceSnapshotScheduleWithResponse Replace when the nodes take snapshots by themselves
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+	ReplaceSnapshotScheduleWithResponse(ctx context.Context, body ReplaceSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceSnapshotScheduleResponse, error)
+
+	// TakeOverSnapshotScheduleWithResponse Become the owner of the snapshot schedule
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
+	TakeOverSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeOverSnapshotScheduleResponse, error)
+
+	// ListSnapshotsWithResponse The snapshots that the node that answers has
+	//
+	// Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/snapshots (the `ListSnapshots` operationId).
+	ListSnapshotsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListSnapshotsResponse, error)
+
+	// TakeSnapshotWithResponse Take a snapshot now
+	//
+	// Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/snapshots (the `TakeSnapshot` operationId).
+	TakeSnapshotWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeSnapshotResponse, error)
+
 	// ResetStaleAnswersWithResponse Go back to the default age
 	//
 	// By default, an answer may be used for 1 day after its TTL.
@@ -9670,7 +10281,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateStaleAnswersWithBodyWithResponse Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9679,7 +10290,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateStaleAnswersWithResponse Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9702,7 +10313,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverStaleAnswersWithResponse Become the owner of the setting for stale answers
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -16332,6 +16943,580 @@ func (r CreateSessionResponse) ContentType() string {
 	return ""
 }
 
+type ResetSnapshotScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ResetSnapshotScheduleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ResetSnapshotScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResetSnapshotScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResetSnapshotScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResetSnapshotScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetSnapshotScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SnapshotSchedule
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetSnapshotScheduleResponse) GetJSON200() *SnapshotSchedule {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetSnapshotScheduleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetSnapshotScheduleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetSnapshotScheduleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetSnapshotScheduleResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetSnapshotScheduleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetSnapshotScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSnapshotScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSnapshotScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetSnapshotScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateSnapshotScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *SnapshotSchedule
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateSnapshotScheduleResponse) GetJSON201() *SnapshotSchedule {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateSnapshotScheduleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateSnapshotScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateSnapshotScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateSnapshotScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateSnapshotScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReplaceSnapshotScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SnapshotSchedule
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReplaceSnapshotScheduleResponse) GetJSON200() *SnapshotSchedule {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReplaceSnapshotScheduleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ReplaceSnapshotScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReplaceSnapshotScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReplaceSnapshotScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReplaceSnapshotScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverSnapshotScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SnapshotSchedule
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverSnapshotScheduleResponse) GetJSON200() *SnapshotSchedule {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverSnapshotScheduleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverSnapshotScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverSnapshotScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverSnapshotScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverSnapshotScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListSnapshotsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SnapshotList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListSnapshotsResponse) GetJSON200() *SnapshotList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListSnapshotsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListSnapshotsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListSnapshotsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListSnapshotsResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListSnapshotsResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListSnapshotsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListSnapshotsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListSnapshotsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListSnapshotsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeSnapshotResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *TakenSnapshot
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r TakeSnapshotResponse) GetJSON201() *TakenSnapshot {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeSnapshotResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeSnapshotResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeSnapshotResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeSnapshotResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeSnapshotResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ResetStaleAnswersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -19222,7 +20407,7 @@ func (c *ClientWithResponses) GetAuditRetentionWithResponse(ctx context.Context,
 
 // CreateAuditRetentionWithBodyWithResponse Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -19237,7 +20422,7 @@ func (c *ClientWithResponses) CreateAuditRetentionWithBodyWithResponse(ctx conte
 
 // CreateAuditRetentionWithResponse Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -19282,7 +20467,7 @@ func (c *ClientWithResponses) ReplaceAuditRetentionWithResponse(ctx context.Cont
 
 // TakeOverAuditRetentionWithResponse Become the owner of audit retention
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -19467,7 +20652,7 @@ func (c *ClientWithResponses) GetClientAccessWithResponse(ctx context.Context, r
 
 // CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -19482,7 +20667,7 @@ func (c *ClientWithResponses) CreateClientAccessWithBodyWithResponse(ctx context
 
 // CreateClientAccessWithResponse Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -19523,7 +20708,7 @@ func (c *ClientWithResponses) ReplaceClientAccessWithResponse(ctx context.Contex
 
 // TakeOverClientAccessWithResponse Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -20326,7 +21511,7 @@ func (c *ClientWithResponses) GetQueryLogWithResponse(ctx context.Context, reqEd
 
 // CreateQueryLogWithBodyWithResponse Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20341,7 +21526,7 @@ func (c *ClientWithResponses) CreateQueryLogWithBodyWithResponse(ctx context.Con
 
 // CreateQueryLogWithResponse Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20382,7 +21567,7 @@ func (c *ClientWithResponses) ReplaceQueryLogWithResponse(ctx context.Context, b
 
 // TakeOverQueryLogWithResponse Become the owner of the setting for the query log
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -20455,6 +21640,135 @@ func (c *ClientWithResponses) CreateSessionWithResponse(ctx context.Context, bod
 	return ParseCreateSessionResponse(rsp)
 }
 
+// ResetSnapshotScheduleWithResponse Go back to the default schedule
+//
+// By default, each node takes a snapshot every 24 hours and keeps 7 of them.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /v1/snapshot-schedule (the `ResetSnapshotSchedule` operationId).
+func (c *ClientWithResponses) ResetSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSnapshotScheduleResponse, error) {
+	rsp, err := c.ResetSnapshotSchedule(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetSnapshotScheduleResponse(rsp)
+}
+
+// GetSnapshotScheduleWithResponse When the nodes take snapshots by themselves
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/snapshot-schedule (the `GetSnapshotSchedule` operationId).
+func (c *ClientWithResponses) GetSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSnapshotScheduleResponse, error) {
+	rsp, err := c.GetSnapshotSchedule(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSnapshotScheduleResponse(rsp)
+}
+
+// CreateSnapshotScheduleWithBodyWithResponse Set when the nodes take snapshots by themselves, unless that is already set
+//
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+func (c *ClientWithResponses) CreateSnapshotScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateSnapshotScheduleResponse, error) {
+	rsp, err := c.CreateSnapshotScheduleWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateSnapshotScheduleResponse(rsp)
+}
+
+// CreateSnapshotScheduleWithResponse Set when the nodes take snapshots by themselves, unless that is already set
+//
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/snapshot-schedule (the `CreateSnapshotSchedule` operationId).
+func (c *ClientWithResponses) CreateSnapshotScheduleWithResponse(ctx context.Context, body CreateSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateSnapshotScheduleResponse, error) {
+	rsp, err := c.CreateSnapshotSchedule(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateSnapshotScheduleResponse(rsp)
+}
+
+// ReplaceSnapshotScheduleWithBodyWithResponse Replace when the nodes take snapshots by themselves
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+func (c *ClientWithResponses) ReplaceSnapshotScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceSnapshotScheduleResponse, error) {
+	rsp, err := c.ReplaceSnapshotScheduleWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceSnapshotScheduleResponse(rsp)
+}
+
+// ReplaceSnapshotScheduleWithResponse Replace when the nodes take snapshots by themselves
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/snapshot-schedule (the `ReplaceSnapshotSchedule` operationId).
+func (c *ClientWithResponses) ReplaceSnapshotScheduleWithResponse(ctx context.Context, body ReplaceSnapshotScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceSnapshotScheduleResponse, error) {
+	rsp, err := c.ReplaceSnapshotSchedule(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceSnapshotScheduleResponse(rsp)
+}
+
+// TakeOverSnapshotScheduleWithResponse Become the owner of the snapshot schedule
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
+func (c *ClientWithResponses) TakeOverSnapshotScheduleWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeOverSnapshotScheduleResponse, error) {
+	rsp, err := c.TakeOverSnapshotSchedule(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverSnapshotScheduleResponse(rsp)
+}
+
+// ListSnapshotsWithResponse The snapshots that the node that answers has
+//
+// Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/snapshots (the `ListSnapshots` operationId).
+func (c *ClientWithResponses) ListSnapshotsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListSnapshotsResponse, error) {
+	rsp, err := c.ListSnapshots(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSnapshotsResponse(rsp)
+}
+
+// TakeSnapshotWithResponse Take a snapshot now
+//
+// Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/snapshots (the `TakeSnapshot` operationId).
+func (c *ClientWithResponses) TakeSnapshotWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeSnapshotResponse, error) {
+	rsp, err := c.TakeSnapshot(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeSnapshotResponse(rsp)
+}
+
 // ResetStaleAnswersWithResponse Go back to the default age
 //
 // By default, an answer may be used for 1 day after its TTL.
@@ -20485,7 +21799,7 @@ func (c *ClientWithResponses) GetStaleAnswersWithResponse(ctx context.Context, r
 
 // CreateStaleAnswersWithBodyWithResponse Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20500,7 +21814,7 @@ func (c *ClientWithResponses) CreateStaleAnswersWithBodyWithResponse(ctx context
 
 // CreateStaleAnswersWithResponse Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20541,7 +21855,7 @@ func (c *ClientWithResponses) ReplaceStaleAnswersWithResponse(ctx context.Contex
 
 // TakeOverStaleAnswersWithResponse Become the owner of the setting for stale answers
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -26285,6 +27599,478 @@ func ParseCreateSessionResponse(rsp *http.Response) (*CreateSessionResponse, err
 			return nil, err
 		}
 		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseResetSnapshotScheduleResponse parses an HTTP response from a ResetSnapshotScheduleWithResponse call
+func ParseResetSnapshotScheduleResponse(rsp *http.Response) (*ResetSnapshotScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResetSnapshotScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSnapshotScheduleResponse parses an HTTP response from a GetSnapshotScheduleWithResponse call
+func ParseGetSnapshotScheduleResponse(rsp *http.Response) (*GetSnapshotScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSnapshotScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SnapshotSchedule
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateSnapshotScheduleResponse parses an HTTP response from a CreateSnapshotScheduleWithResponse call
+func ParseCreateSnapshotScheduleResponse(rsp *http.Response) (*CreateSnapshotScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateSnapshotScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest SnapshotSchedule
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReplaceSnapshotScheduleResponse parses an HTTP response from a ReplaceSnapshotScheduleWithResponse call
+func ParseReplaceSnapshotScheduleResponse(rsp *http.Response) (*ReplaceSnapshotScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReplaceSnapshotScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SnapshotSchedule
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverSnapshotScheduleResponse parses an HTTP response from a TakeOverSnapshotScheduleWithResponse call
+func ParseTakeOverSnapshotScheduleResponse(rsp *http.Response) (*TakeOverSnapshotScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverSnapshotScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SnapshotSchedule
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListSnapshotsResponse parses an HTTP response from a ListSnapshotsWithResponse call
+func ParseListSnapshotsResponse(rsp *http.Response) (*ListSnapshotsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListSnapshotsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SnapshotList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeSnapshotResponse parses an HTTP response from a TakeSnapshotWithResponse call
+func ParseTakeSnapshotResponse(rsp *http.Response) (*TakeSnapshotResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeSnapshotResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest TakenSnapshot
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest ErrorModel

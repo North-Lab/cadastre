@@ -48,19 +48,25 @@ const (
 	ReplaceQueryLog  Operation = "replace-query-log"
 	ResetQueryLog    Operation = "reset-query-log"
 	TakeOverQueryLog Operation = "take-over-query-log"
+
+	CreateSnapshotSchedule   Operation = "create-snapshot-schedule"
+	ReplaceSnapshotSchedule  Operation = "replace-snapshot-schedule"
+	ResetSnapshotSchedule    Operation = "reset-snapshot-schedule"
+	TakeOverSnapshotSchedule Operation = "take-over-snapshot-schedule"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
 // must be able to read what an older version wrote. The writer chooses the ID
 // of a new object, because every node must give it the same one.
 type Change struct {
-	Operation      Operation       `json:"operation"`
-	Upstream       *Upstream       `json:"upstream,omitempty"`
-	ForwardingRule *ForwardingRule `json:"forwarding_rule,omitempty"`
-	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
-	StaleAnswers   *StaleAnswers   `json:"stale_answers,omitempty"`
-	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
-	QueryLog       *QueryLog       `json:"query_log,omitempty"`
+	Operation        Operation         `json:"operation"`
+	Upstream         *Upstream         `json:"upstream,omitempty"`
+	ForwardingRule   *ForwardingRule   `json:"forwarding_rule,omitempty"`
+	ClientAccess     *ClientAccess     `json:"client_access,omitempty"`
+	StaleAnswers     *StaleAnswers     `json:"stale_answers,omitempty"`
+	AuditRetention   *AuditRetention   `json:"audit_retention,omitempty"`
+	QueryLog         *QueryLog         `json:"query_log,omitempty"`
+	SnapshotSchedule *SnapshotSchedule `json:"snapshot_schedule,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -81,6 +87,8 @@ func (c Change) Check() error {
 		return c.AuditRetention.Check()
 	case CreateQueryLog, ReplaceQueryLog:
 		return c.QueryLog.Check()
+	case CreateSnapshotSchedule, ReplaceSnapshotSchedule:
+		return c.SnapshotSchedule.Check()
 	}
 	return nil
 }
@@ -99,9 +107,12 @@ func (c Change) checkForm() error {
 		hasObject = c.StaleAnswers != nil
 	case CreateAuditRetention, ReplaceAuditRetention:
 		hasObject = c.AuditRetention != nil
+	case CreateSnapshotSchedule, ReplaceSnapshotSchedule:
+		hasObject = c.SnapshotSchedule != nil
 	case CreateQueryLog, ReplaceQueryLog:
 		hasObject = c.QueryLog != nil
-	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers, ResetAuditRetention, TakeOverAuditRetention, ResetQueryLog, TakeOverQueryLog:
+	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers, ResetAuditRetention, TakeOverAuditRetention, ResetQueryLog, TakeOverQueryLog,
+		ResetSnapshotSchedule, TakeOverSnapshotSchedule:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -145,6 +156,9 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	}
 	ofQueryLog := func(l QueryLog, err error) (Change, error) {
 		return Change{Operation: c.Operation, QueryLog: &l}, err
+	}
+	ofSchedule := func(w SnapshotSchedule, err error) (Change, error) {
+		return Change{Operation: c.Operation, SnapshotSchedule: &w}, err
 	}
 	switch c.Operation {
 	case CreateUpstream:
@@ -195,6 +209,14 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 		return ofQueryLog(s.queryLog.takeOver(writer))
 	case ResetQueryLog:
 		return Change{Operation: c.Operation}, s.queryLog.reset(writer)
+	case CreateSnapshotSchedule:
+		return ofSchedule(s.schedule.create(c.SnapshotSchedule.ownedBy(writer)))
+	case ReplaceSnapshotSchedule:
+		return ofSchedule(s.schedule.replace(c.SnapshotSchedule.ownedBy(writer)))
+	case TakeOverSnapshotSchedule:
+		return ofSchedule(s.schedule.takeOver(writer))
+	case ResetSnapshotSchedule:
+		return Change{Operation: c.Operation}, s.schedule.reset(writer)
 	default:
 		return Change{}, unknownChange(c.Operation)
 	}
@@ -232,20 +254,23 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 
 // Owned is the part of the settings that one owner has.
 type Owned struct {
-	Upstreams                                            []Upstream
-	ForwardingRules                                      []ForwardingRule
-	ClientAccess, StaleAnswers, AuditRetention, QueryLog bool
+	Upstreams       []Upstream
+	ForwardingRules []ForwardingRule
+	// Singletons are the IDs of settings that there is only one of.
+	Singletons []string
 }
 
 // OwnedBy lists what RenameOwner would change.
 func (s *Store) OwnedBy(owner owners.Owner) Owned {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Owned{
-		Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner),
-		ClientAccess: s.access.isOwnedBy(owner), StaleAnswers: s.stale.isOwnedBy(owner), AuditRetention: s.retention.isOwnedBy(owner),
-		QueryLog: s.queryLog.isOwnedBy(owner),
+	owned := Owned{Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner)}
+	for _, one := range s.singletons() {
+		if one.isOwnedBy(owner) {
+			owned.Singletons = append(owned.Singletons, one.objectID())
+		}
 	}
+	return owned
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
@@ -253,10 +278,9 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	defer s.mu.Unlock()
 	s.upstreams = s.upstreams.RenameOwner(from, to)
 	s.rules = s.rules.RenameOwner(from, to)
-	s.access.renameOwner(from, to)
-	s.stale.renameOwner(from, to)
-	s.retention.renameOwner(from, to)
-	s.queryLog.renameOwner(from, to)
+	for _, one := range s.singletons() {
+		one.renameOwner(from, to)
+	}
 }
 
 func (s *Store) createAccess(wanted ClientAccess) (created ClientAccess, err error) {
@@ -324,7 +348,7 @@ func (u Upstream) server() (wire.Server, error) {
 	if !known {
 		return wire.Server{}, invalid("protocol", fmt.Errorf("the protocol is %q, and must be %s, %s or %s", protocol, wire.Plain, wire.DoT, wire.DoH))
 	}
-	address, err := parseAddress(u.Address, port)
+	address, err := addresses.ParseServer(u.Address, port)
 	if err != nil {
 		return wire.Server{}, invalid("address", err)
 	}
@@ -380,24 +404,6 @@ func checkTLSName(name string) error {
 		return fmt.Errorf("%q is not a host name, such as dns.example.com", name)
 	}
 	return nil
-}
-
-func parseAddress(text string, defaultPort uint16) (netip.AddrPort, error) {
-	server, err := netip.ParseAddrPort(text)
-	if err != nil {
-		address, err := netip.ParseAddr(text)
-		if err != nil {
-			return netip.AddrPort{}, fmt.Errorf("%q is not an IP address with an optional port, such as 192.0.2.53, 192.0.2.53:5353 or [2001:db8::53]:5353", text)
-		}
-		server = netip.AddrPortFrom(address, defaultPort)
-	}
-	if server.Port() == 0 {
-		return netip.AddrPort{}, fmt.Errorf("%q has port 0, which no server can have", text)
-	}
-	if server.Addr().IsUnspecified() || server.Addr().IsMulticast() || server.Addr().Unmap() == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-		return netip.AddrPort{}, fmt.Errorf("%q is not the address of one server", text)
-	}
-	return server, nil
 }
 
 // Check finds mistakes in the ranges.

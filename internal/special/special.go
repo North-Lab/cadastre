@@ -5,6 +5,8 @@ package special
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -74,6 +76,9 @@ var (
 	loopbackIPv4 = wire.Must(wire.ParseData(wire.TypeA, "127.0.0.1"))
 	loopbackIPv6 = wire.Must(wire.ParseData(wire.TypeAAAA, "::1"))
 )
+
+// Domains returns every domain whose names are special, in a fixed order.
+func Domains() []wire.Name { return slices.Sorted(maps.Keys(domains)) }
 
 // Answer answers a question about a special name. It returns false for any other
 // name, and for a question that has to be forwarded although its name is special.

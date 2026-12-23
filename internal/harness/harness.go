@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -62,19 +63,27 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
+	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(stdin) }, binaryPath, args...)
+}
+
+// run fails the test if the program is missing or is still running at the
+// limit, but not if it exits with an error.
+func run(t testing.TB, limit time.Duration, prepare func(*exec.Cmd), program string, args ...string) Result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binaryPath, args...)
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd := exec.CommandContext(ctx, program, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	prepare(cmd)
 	err := cmd.Run()
+	command := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
 	if ctx.Err() != nil {
-		t.Fatalf("cadastre %s was still running after %s\n%s", strings.Join(args, " "), exitDeadline, stderr.String())
+		t.Fatalf("%s was still running after %s\n%s%s", command, limit, stdout.String(), stderr.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		t.Fatal(err)
+		t.Fatalf("running %s: %v", command, err)
 	}
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
 }
@@ -120,9 +129,19 @@ func Start(t testing.TB, config *Config) *Node {
 func (n *Node) start() { n.startUntil("node ready") }
 
 // StartUnready starts a stopped node again and returns once its API listens.
+// The node does not say yet where it listens for the rest, so it keeps its
+// addresses for DNS and metrics.
 func (n *Node) StartUnready() {
 	n.t.Helper()
+	dns, metrics := n.DNSAddresses, n.MetricsAddresses
+	if len(dns) > 0 {
+		n.Config.Set("dns.listen", dns)
+	}
+	if len(metrics) > 0 {
+		n.Config.Set("metrics.listen", metrics)
+	}
 	n.startUntil("API listening")
+	n.DNSAddresses, n.MetricsAddresses = dns, metrics
 }
 
 func (n *Node) startUntil(message string) {
@@ -246,11 +265,34 @@ func (n *Node) StopAndReadLog() string {
 	return n.log.String()
 }
 
+func (n *Node) dnsHostAndPort() (host, port string) {
+	n.t.Helper()
+	host, port, err := net.SplitHostPort(n.DNSAddresses[0])
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return host, port
+}
+
 func (n *Node) URL() string { return "https://" + n.Address }
 
 // HTTPClient trusts the certificate the node's bootstrap file names now, and
 // opens a new connection for every request.
 func (n *Node) HTTPClient() *http.Client {
+	n.t.Helper()
+	return n.httpClient(&http.Transport{DisableKeepAlives: true})
+}
+
+// PersistentHTTPClient is an HTTPClient that keeps up to so many idle connections
+// for its next requests, as tools do.
+func (n *Node) PersistentHTTPClient(connections int) *http.Client {
+	n.t.Helper()
+	web := n.httpClient(&http.Transport{MaxIdleConnsPerHost: connections})
+	n.t.Cleanup(web.CloseIdleConnections)
+	return web
+}
+
+func (n *Node) httpClient(transport *http.Transport) *http.Client {
 	n.t.Helper()
 	certificate, err := os.ReadFile(n.Config.Path("tls.crt"))
 	if err != nil {
@@ -260,10 +302,8 @@ func (n *Node) HTTPClient() *http.Client {
 	if !roots.AppendCertsFromPEM(certificate) {
 		n.t.Fatal("no certificate in tls.crt")
 	}
-	return &http.Client{
-		Timeout:   deadline,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true},
-	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return &http.Client{Timeout: deadline, Transport: transport}
 }
 
 // StopReadingLog leaves the node's standard error unread, as a stuck log
