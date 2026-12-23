@@ -65,6 +65,7 @@ func TestOnlyFuzzersOfWhatChangedAreChosen(t *testing.T) {
 		"an input of the fuzzer":          {files: map[string]string{"user/testdata/fuzz/FuzzIt/ä\n1": "y"}, want: []string{"FuzzIt"}},
 		"go.mod":                          {files: map[string]string{"go.mod": "module example\n\ngo 1.27.0\n"}, want: all},
 		"go.sum":                          {files: map[string]string{"go.sum": "\n"}, want: all},
+		"flake.lock":                      {files: map[string]string{"flake.lock": "{}\n"}, want: all},
 		"the go.mod of another module":    {files: map[string]string{"other/go.mod": "module other\n"}},
 		"the Go version of the checks":    {files: map[string]string{".chainguard/ci.yaml": "packages: [go-1.28]\n"}, want: all},
 		"something else in the same file": {files: map[string]string{".chainguard/ci.yaml": "packages: [git, go-1.27]\n"}},
@@ -109,6 +110,22 @@ func TestOnlyFuzzersOfWhatChangedAreChosen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOnlyAFileThatTheBaseLacksIsNew(t *testing.T) {
+	t.Parallel()
+	dir, base := newRepository(t)
+	at := tree{root: filepath.Dir(dir), base: base}
+	if text, err := at.atBase(t.Context(), "m/new.txt"); err != nil || text != "" {
+		t.Errorf("a new file had %q, %v", text, err)
+	}
+	if text, err := at.atBase(t.Context(), "m/.chainguard/ci.yaml"); err != nil || text != "packages: [go-1.27]\n" {
+		t.Errorf("an old file had %q, %v", text, err)
+	}
+	at.base = "no-such-commit"
+	if _, err := at.atBase(t.Context(), "m/.chainguard/ci.yaml"); err == nil {
+		t.Error("a failure of git is taken for a new file")
 	}
 }
 

@@ -54,6 +54,14 @@ type options struct {
 	list     bool
 }
 
+// plan is all that is known before the first fuzzer runs.
+type plan struct {
+	options
+	tree
+	chosen     selection
+	processors int
+}
+
 type fuzzer struct{ importPath, dir, name string }
 
 func (f fuzzer) String() string { return f.name + " in " + f.importPath }
@@ -73,42 +81,42 @@ func run(ctx context.Context, dir string, o options, out io.Writer) error {
 	if len(all) == 0 {
 		return errors.New("there is no fuzzer")
 	}
-	done := report{options: o, chosen: selection{run: all}, processors: runtime.GOMAXPROCS(0)}
+	p := plan{options: o, chosen: selection{run: all}, processors: runtime.GOMAXPROCS(0)}
 	if o.since != "" || o.report != "" {
-		if done.tree, err = readTree(ctx, dir, o.since); err != nil {
+		if p.tree, err = readTree(ctx, dir, o.since); err != nil {
 			return err
 		}
 	}
 	if o.since != "" {
-		if done.chosen, err = choose(ctx, dir, done.tree, all); err != nil {
+		if p.chosen, err = choose(ctx, dir, p.tree, all); err != nil {
 			return err
 		}
 	}
 	if o.list {
-		for _, f := range done.chosen.run {
+		for _, f := range p.chosen.run {
 			fmt.Fprintln(out, f)
 		}
 		return nil
 	}
-	var failed error
-	if len(done.chosen.run) == 0 {
+	done := report{plan: p}
+	var failure error
+	if len(p.chosen.run) == 0 {
 		fmt.Fprintf(out, "There is nothing to run: no fuzzer is built from what changed since %s.\n", o.since)
 	} else {
-		if err := announce(ctx, done, out); err != nil {
+		if err := p.announce(ctx, out); err != nil {
 			return err
 		}
-		if done.results, failed = runAll(ctx, dir, done, out); ctx.Err() != nil {
-			done.interrupted = true
-			failed = errors.Join(failed, ctx.Err())
-		}
+		done.results = p.runAll(ctx, dir, out)
+		done.interrupted = ctx.Err() != nil
+		failure = errors.Join(done.failures(out), ctx.Err())
 	}
 	if o.report != "" {
 		if err := os.WriteFile(o.report, []byte(done.markdown()), 0o644); err != nil {
-			return errors.Join(failed, err)
+			return errors.Join(failure, err)
 		}
 		fmt.Fprintf(out, "\nThe report is in %s.\n", o.report)
 	}
-	return failed
+	return failure
 }
 
 func moduleRoot(ctx context.Context, dir string) (string, error) {
@@ -125,28 +133,28 @@ func moduleRoot(ctx context.Context, dir string) (string, error) {
 	return filepath.Clean(root), nil
 }
 
-func announce(ctx context.Context, r report, out io.Writer) error {
+func (p plan) announce(ctx context.Context, out io.Writer) error {
 	cache, err := exec.CommandContext(ctx, "go", "env", "GOCACHE").Output()
 	if err != nil {
 		return err
 	}
 	how := ""
-	if r.together {
+	if p.together {
 		how = ", all at once"
 	}
 	fmt.Fprintf(out, "%d fuzzers run for %s each%s.\nAn input that fails is kept in testdata/fuzz of the package: commit it with the fix.\n"+
 		"Inputs that reach new code are kept in %s, where the next run goes on from them.\n",
-		len(r.chosen.run), r.each, how, filepath.Join(strings.TrimSpace(string(cache)), "fuzz"))
-	for _, left := range r.chosen.leftOut {
+		len(p.chosen.run), p.each, how, filepath.Join(strings.TrimSpace(string(cache)), "fuzz"))
+	for _, left := range p.chosen.leftOut {
 		fmt.Fprintf(out, "%s is left out: %s.\n", left.fuzzer, left.reason)
 	}
 	return nil
 }
 
-// runAll returns the results of the fuzzers that ran, and what went wrong in them.
-func runAll(ctx context.Context, dir string, r report, out io.Writer) (results []result, failed error) {
-	fuzzers := r.chosen.run
-	if r.together {
+// runAll returns the results of the fuzzers that ran.
+func (p plan) runAll(ctx context.Context, dir string, out io.Writer) (results []result) {
+	fuzzers := p.chosen.run
+	if p.together {
 		build(ctx, dir, fuzzers)
 		results = make([]result, len(fuzzers))
 		var console sync.Mutex
@@ -154,7 +162,7 @@ func runAll(ctx context.Context, dir string, r report, out io.Writer) (results [
 		for i, f := range fuzzers {
 			running.Go(func() {
 				lines := &prefixed{prefix: f.name + " | ", to: out, console: &console}
-				results[i] = f.run(ctx, dir, r.each, share(r.processors, len(fuzzers), i), lines)
+				results[i] = f.run(ctx, dir, p.each, share(p.processors, len(fuzzers), i), lines)
 				lines.flush()
 			})
 		}
@@ -162,23 +170,13 @@ func runAll(ctx context.Context, dir string, r report, out io.Writer) (results [
 	} else {
 		for _, f := range fuzzers {
 			fmt.Fprintf(out, "\n=== %s\n", f)
-			results = append(results, f.run(ctx, dir, r.each, r.processors, out))
+			results = append(results, f.run(ctx, dir, p.each, p.processors, out))
 			if ctx.Err() != nil {
 				break
 			}
 		}
 	}
-	for _, result := range results {
-		switch {
-		case ctx.Err() != nil && len(result.failing) == 0:
-		case result.err != nil:
-			failed = errors.Join(failed, fmt.Errorf("%s failed: %w", result.fuzzer, result.err))
-		case result.triedTooFew():
-			failed = errors.Join(failed, fmt.Errorf("%s proves nothing: it tried only %d inputs in %s, and needs %d a second",
-				result.fuzzer, result.inputs, result.elapsed, minRate))
-		}
-	}
-	return results, failed
+	return results
 }
 
 // share is how many of the processors the fuzzer with this index gets.
@@ -272,7 +270,7 @@ func (f fuzzer) run(ctx context.Context, dir string, each time.Duration, workers
 	done := newResult(f, output.String(), err)
 	after, _ := filepath.Glob(filepath.Join(f.inputs(), "*"))
 	for _, path := range after {
-		if slices.Contains(before, path) && !done.names(filepath.Base(path)) {
+		if slices.Contains(before, path) && !done.failedOn(filepath.Base(path)) {
 			continue
 		}
 		// Where a check runs, the file is gone afterwards, but the output is not.

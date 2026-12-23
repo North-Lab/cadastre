@@ -16,18 +16,18 @@ For a PR on top of another one, `-since` names the branch below it. If nothing t
 
 Long runs do not use the allowance of Chainguard Checks, GitHub Actions or Workspaces. So **a Worker does not do one in its Session**. It says in its handoff which fuzzers its change affects. `go run ./internal/fuzz -list -since origin/main` prints them and runs nothing.
 
-After an upgrade of the DNS library or of Go, every fuzzer runs, because `go.mod` or the Go version changed.
+After an upgrade of the DNS library or of Go, every fuzzer runs, because `go.mod`, the Go version or `flake.lock` changed.
 
 ## The command
 
 `go run ./internal/fuzz -each 2h` runs every fuzzer of the repo, one after the other, for the time in `-each`, and uses all processors. It goes on after a failure, and ends with an error if there was one.
 
-- **`-since <ref>`** leaves out each fuzzer whose test binary is built only from packages that are the same as at the merge base with that ref. What is not committed yet counts as changed. The test files and `testdata` of a package count only for its own fuzzers, because no other binary has them. A change of `go.mod`, `go.sum` or the Go version (in `go.mod`, `.chainguard/ci.yaml` or `nix/package.nix`) selects every fuzzer.
+- **`-since <ref>`** leaves out each fuzzer whose test binary is built only from packages that are the same as at the merge base with that ref. What is not committed yet counts as changed. The test files and `testdata` of a package count only for its own fuzzers, because no other binary has them. A change of `go.mod`, `go.sum`, `flake.lock` or the Go version (in `go.mod`, `.chainguard/ci.yaml` or `nix/package.nix`) selects every fuzzer. `flake.lock` counts because it chooses the patch release of Go that builds what is shipped.
 - **`-together`** runs them at the same time and shares the processors between them, with at least one worker for each, so the run takes about as long as one fuzzer. Each line of the output begins with the name of its fuzzer, and each says how far it is once a minute.
 - **`-report <file>`** writes a report in Markdown: the commit, the base, the machine, what each fuzzer did, each failure with its input, and which fuzzers were left out and why.
 - **`-list`** only prints the fuzzers that would run.
 
-**A fuzzer that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. The slowest healthy one is `FuzzJoinRequest`, with about 2000 on two processors. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
+**From 5 minutes for each fuzzer on, one that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. In a shorter run, such as the check `fuzz`, the output and the report only mark it as slow, because a busy machine can be the reason. The slowest healthy one is `FuzzJoinRequest`, with about 2000 on two processors. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
 
 ## What it keeps
 

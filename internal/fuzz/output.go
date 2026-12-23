@@ -61,8 +61,12 @@ func (p *prefixed) flush() {
 }
 
 // minRate is how many inputs a second a fuzzer must try, on average, for its run to
-// prove anything. docs/fuzzing.md says why.
-const minRate = 100
+// prove anything. A run shorter than longRun is only marked, because a busy machine can
+// be the reason. docs/fuzzing.md says more.
+const (
+	minRate = 100
+	longRun = 5 * time.Minute
+)
 
 type failingInput struct{ path, text string }
 
@@ -92,10 +96,35 @@ func newResult(f fuzzer, output string, err error) result {
 
 func (r result) rate() float64 { return float64(r.inputs) / max(r.elapsed.Seconds(), 1) }
 
-func (r result) triedTooFew() bool { return r.err == nil && r.rate() < minRate }
+type outcome int
 
-// names reports whether the fuzzer failed with an input that was there before.
-func (r result) names(input string) bool {
+const (
+	passed outcome = iota
+	failed
+	interrupted
+	// slow means that the run is too short to fail for it.
+	slow
+	provesNothing
+)
+
+// outcome alone decides what became of the fuzzer, for the exit status and the report.
+func (r result) outcome(each time.Duration, wasInterrupted bool) outcome {
+	switch {
+	case len(r.failing) > 0 || r.err != nil && !wasInterrupted:
+		return failed
+	case wasInterrupted:
+		return interrupted
+	case r.rate() >= minRate:
+		return passed
+	case each < longRun:
+		return slow
+	default:
+		return provesNothing
+	}
+}
+
+// failedOn reports whether the fuzzer failed with this input, which can be an old one.
+func (r result) failedOn(input string) bool {
 	return r.err != nil && strings.Contains(r.output, r.name+"/"+input)
 }
 

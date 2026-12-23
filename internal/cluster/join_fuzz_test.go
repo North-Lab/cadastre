@@ -211,8 +211,9 @@ func FuzzJoinRequest(f *testing.F) {
 	} {
 		f.Add([]byte(joinMessage(joinPath, body)))
 	}
-	for _, path := range []string{changePath, attendPath, removePath, pingPath, "/", "*", "http://x/join"} {
+	for _, path := range []string{changePath, attendPath, removePath, committedPath, pingPath, "/", "*", "http://x/join"} {
 		f.Add([]byte(joinMessage(path, good)))
+		f.Add([]byte(joinMessage(path, "{}")))
 	}
 	f.Add([]byte(joinMessage(joinPath, good) + joinMessage(joinPath, strings.Replace(good, "node-2", "node-3", 1))))
 	f.Add([]byte("POST /join HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(good), good)))

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,10 +20,7 @@ const (
 
 // report is what someone who did not see the run needs to know of it.
 type report struct {
-	options
-	tree
-	chosen      selection
-	processors  int
+	plan
 	results     []result
 	interrupted bool
 }
@@ -45,8 +44,8 @@ func (r report) markdown() string {
 			how = "all at once"
 		}
 		line("- **Run:** %d of %d fuzzers for %s each, %s", len(r.chosen.run), len(r.chosen.run)+len(r.chosen.leftOut), r.each, how)
-		if r.chosen.all != "" {
-			line("- **Every fuzzer runs,** because %s", r.chosen.all)
+		if r.chosen.whyAll != "" {
+			line("- **Every fuzzer runs,** because %s", r.chosen.whyAll)
 		}
 	}
 	if r.interrupted {
@@ -59,7 +58,7 @@ func (r report) markdown() string {
 		line("| `%s` | `%s` | %s | %d | %.0f | %d | %s |", result.name, r.relative(result.dir), result.elapsed, result.inputs, result.rate(), result.newCode, r.verdict(result))
 	}
 	for _, result := range r.results {
-		if result.err != nil && !r.interrupted || len(result.failing) > 0 {
+		if r.outcome(result) == failed {
 			line("\n### `%s` failed\n\n%s", result.name, fenced(shortened(r.withoutHome(result.failure()), maxFailure)))
 		}
 		for _, input := range result.failing {
@@ -84,17 +83,37 @@ func (r report) withoutHome(text string) string {
 	return text
 }
 
+func (r report) outcome(of result) outcome { return of.outcome(r.each, r.interrupted) }
+
 func (r report) verdict(of result) string {
-	switch {
-	case len(of.failing) > 0 || of.err != nil && !r.interrupted:
+	switch r.outcome(of) {
+	case failed:
 		return "**failed**"
-	case r.interrupted:
+	case interrupted:
 		return "interrupted"
-	case of.triedTooFew():
+	case slow:
+		return fmt.Sprintf("no failure, but **slow:** fewer than %d inputs a second", minRate)
+	case provesNothing:
 		return fmt.Sprintf("**proves nothing:** fewer than %d inputs a second", minRate)
 	default:
 		return "no failure"
 	}
+}
+
+// failures says what makes the run fail, and writes what is only worth a look.
+func (r report) failures(out io.Writer) (all error) {
+	for _, one := range r.results {
+		tried := fmt.Sprintf("it tried only %d inputs in %s, and needs %d a second", one.inputs, one.elapsed, minRate)
+		switch r.outcome(one) {
+		case failed:
+			all = errors.Join(all, fmt.Errorf("%s failed: %w", one.fuzzer, one.err))
+		case slow:
+			fmt.Fprintf(out, "\n%s is slow: %s. A run of %s or more would fail.\n", one.fuzzer, tried, longRun)
+		case provesNothing:
+			all = errors.Join(all, fmt.Errorf("%s proves nothing: %s", one.fuzzer, tried))
+		}
+	}
+	return all
 }
 
 func (r report) relative(path string) string {

@@ -23,8 +23,8 @@ type tree struct {
 type selection struct {
 	run     []fuzzer
 	leftOut []leftOut
-	// all says why every fuzzer runs, if something changed that affects each.
-	all string
+	// whyAll is empty unless something changed that affects every fuzzer.
+	whyAll string
 }
 
 type leftOut struct {
@@ -88,7 +88,8 @@ func (t tree) affectsAll(ctx context.Context, module, file string) (string, erro
 		return "", err
 	}
 	switch inModule {
-	case "go.mod", "go.sum":
+	// The lock chooses the patch release of Go that builds what is shipped.
+	case "go.mod", "go.sum", "flake.lock":
 		return inModule + " changed", nil
 	}
 	version, ok := goVersions[filepath.ToSlash(inModule)]
@@ -99,12 +100,23 @@ func (t tree) affectsAll(ctx context.Context, module, file string) (string, erro
 	if err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
-	// It can be a new file.
-	before, _ := exec.CommandContext(ctx, "git", "-C", t.root, "show", t.base+":"+filepath.ToSlash(file)).Output()
-	if !slices.Equal(version.FindAllString(string(before), -1), version.FindAllString(string(now), -1)) {
+	before, err := t.atBase(ctx, filepath.ToSlash(file))
+	if err != nil {
+		return "", err
+	}
+	if !slices.Equal(version.FindAllString(before, -1), version.FindAllString(string(now), -1)) {
 		return "the Go version in " + inModule + " changed", nil
 	}
 	return "", nil
+}
+
+// atBase returns what the file had at the base, or nothing if it is a new one.
+func (t tree) atBase(ctx context.Context, file string) (string, error) {
+	found, err := git(ctx, t.root, "ls-tree", "--name-only", t.base, "--", file)
+	if err != nil || found == "" {
+		return "", err
+	}
+	return git(ctx, t.root, "show", t.base+":"+file)
 }
 
 // choose leaves out each fuzzer whose test binary is the same as at the base.
@@ -119,7 +131,7 @@ func choose(ctx context.Context, dir string, t tree, all []fuzzer) (selection, e
 	}
 	for _, file := range files {
 		if why, err := t.affectsAll(ctx, module, file); err != nil || why != "" {
-			return selection{run: all, all: why}, err
+			return selection{run: all, whyAll: why}, err
 		}
 	}
 	packages, err := list(ctx, dir, "./...")

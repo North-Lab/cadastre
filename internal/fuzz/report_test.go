@@ -39,16 +39,16 @@ func FuzzSlow(f *testing.F) { f.Fuzz(func(*testing.T, []byte) { time.Sleep(200*t
 	path := filepath.Join(t.TempDir(), "report.md")
 	var out strings.Builder
 	err := run(t.Context(), dir, options{each: 3 * time.Second, since: "main", together: true, report: path}, &out)
-	if err == nil || !strings.Contains(err.Error(), "FuzzBreaks") || !strings.Contains(err.Error(), "FuzzSlow in example/slow proves nothing") || strings.Contains(err.Error(), "FuzzIt") {
-		t.Errorf("the error is %v, want one about FuzzBreaks and FuzzSlow", err)
+	if err == nil || !strings.Contains(err.Error(), "FuzzBreaks") || strings.Contains(err.Error(), "FuzzSlow") || strings.Contains(err.Error(), "FuzzIt") {
+		t.Errorf("the error is %v, want one about only FuzzBreaks", err)
 	}
-	for _, want := range []string{"FuzzBreaks | --- FAIL", "FuzzIt | ", "FuzzSlow | "} {
+	for _, want := range []string{"FuzzBreaks | --- FAIL", "FuzzIt | ", "FuzzSlow | ", "FuzzSlow in example/slow is slow"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output does not have %q:\n%s", want, &out)
 		}
 	}
 	checkReport(t, path, base, gitIn(t, dir, "rev-parse", "HEAD")+", with changes that are not committed", "3 of 4 fuzzers for 3s each, all at once", " processors, ",
-		"| `FuzzIt` | `m/user` | 3s |", "| no failure |", "**proves nothing:**", "**failed**", "it broke", "`m/a/testdata/fuzz/FuzzBreaks/", "go test fuzz v1", "`FuzzAlone`: nothing changed")
+		"| `FuzzIt` | `m/user` | ", "| no failure |", "**slow:**", "**failed**", "it broke", "`m/a/testdata/fuzz/FuzzBreaks/", "go test fuzz v1", "`FuzzAlone`: nothing changed")
 	if text, _ := os.ReadFile(path); strings.Contains(string(text), filepath.Dir(dir)) {
 		t.Errorf("the report has paths of this machine:\n%s", text)
 	}
@@ -114,18 +114,79 @@ func TestResultIsWhatGoSaidLast(t *testing.T) {
 	t.Parallel()
 	const output = "fuzz: elapsed: 57s, execs: 900 (9/sec), new interesting: 3 (total: 7)\nfuzz: elapsed: 1m0s, execs: 6000 (1/sec), new interesting: 5 (total: 9)\nPASS\n"
 	got := newResult(fuzzer{name: "FuzzX"}, output, nil)
-	if got.elapsed != time.Minute || got.inputs != 6000 || got.newCode != 5 || got.triedTooFew() {
+	if got.elapsed != time.Minute || got.inputs != 6000 || got.newCode != 5 {
 		t.Errorf("the result is %+v", got)
 	}
-	if got := newResult(fuzzer{}, "fuzz: elapsed: 1m0s, execs: 5999 (1/sec), new interesting: 5 (total: 9)\n", nil); !got.triedTooFew() {
-		t.Error("fewer inputs than the limit are enough")
-	}
-	if got := newResult(fuzzer{}, "fuzz: elapsed: 1m0s, gathering baseline coverage: 3/9 completed\n", nil); !got.triedTooFew() {
-		t.Error("a fuzzer that never came to new inputs proves something")
-	}
-	// It found something, which proves enough.
-	if got := newResult(fuzzer{}, "fuzz: elapsed: 1s, minimizing\n--- FAIL: FuzzX\n", errors.New("exit status 1")); got.triedTooFew() || got.failure() != "--- FAIL: FuzzX\n" {
+	if got := newResult(fuzzer{}, "fuzz: elapsed: 1s, minimizing\n--- FAIL: FuzzX\n", errors.New("exit status 1")); got.failure() != "--- FAIL: FuzzX\n" {
 		t.Errorf("the failure is %q", got.failure())
+	}
+}
+
+func TestOutcomeIsTheSameInTheErrorAndTheReport(t *testing.T) {
+	t.Parallel()
+	const (
+		enough = "fuzz: elapsed: 1m0s, execs: 6000 (1/sec), new interesting: 5 (total: 9)\n"
+		few    = "fuzz: elapsed: 1m0s, execs: 5999 (1/sec), new interesting: 5 (total: 9)\n"
+		none   = "fuzz: elapsed: 1m0s, gathering baseline coverage: 3/9 completed\n"
+	)
+	broke := errors.New("exit status 1")
+	input := []failingInput{{"x", "y"}}
+	for name, test := range map[string]struct {
+		output                 string
+		err                    error
+		failing                []failingInput
+		each                   time.Duration
+		interrupted            bool
+		verdict, failure, said string
+	}{
+		"enough inputs":                     {output: enough, each: longRun, verdict: "| no failure |"},
+		"too few in a long run":             {output: few, each: longRun, verdict: "**proves nothing:**", failure: "proves nothing"},
+		"too few in a short run":            {output: few, each: longRun - time.Second, verdict: "**slow:**", said: "is slow"},
+		"no new inputs in a long run":       {output: none, each: longRun, verdict: "**proves nothing:**", failure: "proves nothing"},
+		"no new inputs in a short run":      {output: none, each: time.Second, verdict: "**slow:**", said: "is slow"},
+		"a failure before enough inputs":    {output: few, err: broke, failing: input, each: longRun, verdict: "**failed**", failure: "failed"},
+		"a package that cannot be built":    {err: broke, each: longRun, verdict: "**failed**", failure: "failed"},
+		"interrupted":                       {output: few, err: broke, each: longRun, interrupted: true, verdict: "| interrupted |"},
+		"interrupted after a failing input": {output: few, err: broke, failing: input, each: longRun, interrupted: true, verdict: "**failed**", failure: "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			one := newResult(fuzzer{name: "FuzzX", dir: "."}, test.output, test.err)
+			one.failing = test.failing
+			r := report{plan: plan{options: options{each: test.each}}, results: []result{one}, interrupted: test.interrupted}
+			var said strings.Builder
+			failure := ""
+			if err := r.failures(&said); err != nil {
+				failure = err.Error()
+			}
+			if (failure == "") != (test.failure == "") || !strings.Contains(failure, test.failure) {
+				t.Errorf("the error is %q, want %q", failure, test.failure)
+			}
+			if (said.Len() == 0) != (test.said == "") || !strings.Contains(said.String(), test.said) {
+				t.Errorf("the output is %q, want %q", &said, test.said)
+			}
+			if text := r.markdown(); !strings.Contains(text, test.verdict) || strings.Contains(text, "### `FuzzX` failed") != (test.failure == "failed") {
+				t.Errorf("the report does not have %q, or a wrong section:\n%s", test.verdict, text)
+			}
+		})
+	}
+}
+
+func TestReportHasAnOldInputOnlyIfTheFuzzerFailsOnIt(t *testing.T) {
+	t.Parallel()
+	dir, _ := newRepository(t)
+	const kept = "a/testdata/fuzz/FuzzBreaks/"
+	write(t, dir, map[string]string{
+		"a/a.go": "package a\n", "a/a_test.go": failing,
+		kept + "fails": "go test fuzz v1\nstring(\"an old input\")\n", kept + "passes": "go test fuzz v1\nstring(\"good\")\n",
+	})
+	path := filepath.Join(t.TempDir(), "report.md")
+	if err := run(t.Context(), dir, options{each: time.Second, since: "main", report: path}, io.Discard); err == nil || !strings.Contains(err.Error(), "FuzzBreaks") {
+		t.Errorf("the error is %v, want one about FuzzBreaks", err)
+	}
+	checkReport(t, path, "`m/"+kept+"fails`", `string("an old input")`)
+	if text, _ := os.ReadFile(path); strings.Contains(string(text), "`m/"+kept+"passes`") {
+		t.Errorf("the report has an input that did not fail:\n%s", text)
 	}
 }
 
