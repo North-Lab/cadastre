@@ -159,7 +159,7 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	answer := query.Handler(settings, zones, filter, forward.New(ctx, settings.Servers, log))
+	answer := query.Handler(settings, zones, filter, forward.New(ctx, settings, log))
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())

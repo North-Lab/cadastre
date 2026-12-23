@@ -155,7 +155,7 @@ func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {
 
 	upstream := createUpstream(t, node, "quad9", "192.0.2.53")
 	requireStatus(t, "deleting the upstream", http.StatusNoContent, "")(admin.DeleteUpstreamWithResponse(ctx, upstream.Id))
-	quad9 := fields{"id": upstream.Id, "name": "quad9", "address": "192.0.2.53", "protocol": "plain", "mix_with_encrypted": false, "owner": owner}
+	quad9 := fields{"id": upstream.Id, "name": "quad9", "address": "192.0.2.53", "protocol": "plain", "mix_with_encrypted": false, "only_for_rules": false, "owner": owner}
 	requireEntries(t, "the upstream", entriesOf(t, node, "quad9"),
 		summary{"admin", "create-upstream", nil, quad9}, summary{"admin", "delete-upstream", quad9, nil})
 
@@ -201,6 +201,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	if err != nil || encrypted.JSON201 == nil {
 		t.Fatalf("creating an encrypted upstream: %v", err)
 	}
+	rule := createRule(t, node, "TS.net", client.Upstream{Id: plain}).Id
+	requireStatus(t, "setting stale answers", http.StatusCreated, "")(admin.CreateStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
 	set := createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1")).Id
 	token := createToken(t, node, "tool", "read-only", inAnHour()).Id
@@ -240,6 +242,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	}
 	require(plain)(admin.GetUpstreamWithResponse(ctx, plain))
 	require(encrypted.JSON201.Id)(admin.GetUpstreamWithResponse(ctx, encrypted.JSON201.Id))
+	require(rule)(admin.GetForwardingRuleWithResponse(ctx, rule))
+	require("stale-answers")(admin.GetStaleAnswersWithResponse(ctx))
 	require(set)(admin.GetRecordSetWithResponse(ctx, zone, set))
 	require(zone)(admin.GetZoneWithResponse(ctx, zone))
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))
@@ -324,7 +328,12 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	zone := created.JSON201.Id
 	requireStatus(t, "creating a record set", http.StatusCreated, "")(tofu.CreateRecordSetWithResponse(ctx, zone, recordSet("www.home.example", "A", 60, "192.0.2.1")))
 	createRecordSet(t, node, zone, recordSet("other.home.example", "A", 60, "192.0.2.1"))
-	requireStatus(t, "creating an upstream", http.StatusCreated, "")(tofu.CreateUpstreamWithResponse(ctx, client.UpstreamSettings{Name: "quad9", Address: "192.0.2.53"}))
+	upstream, err := tofu.CreateUpstreamWithResponse(ctx, client.UpstreamSettings{Name: "quad9", Address: "192.0.2.53"})
+	if err != nil || upstream.JSON201 == nil {
+		t.Fatalf("creating an upstream: %v", err)
+	}
+	requireStatus(t, "creating a forwarding rule", http.StatusCreated, "")(tofu.CreateForwardingRuleWithResponse(ctx, ruleFor("ts.net", *upstream.JSON201)))
+	requireStatus(t, "setting stale answers", http.StatusOK, "")(tofu.ReplaceStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
 	requireStatus(t, "setting client access", http.StatusOK, "")(tofu.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
@@ -342,7 +351,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "default-filtering-policy", second.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "default-filtering-policy", second.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {

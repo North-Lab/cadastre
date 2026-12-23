@@ -165,7 +165,7 @@ func findTokenByIDOrName(ctx context.Context, api *client.Client, text string) (
 	if err != nil {
 		return client.APIToken{}, err
 	}
-	return findByIDOrName(list.Tokens, "token", text, func(t client.APIToken) (id, name string) { return t.Id, t.Name })
+	return findByIDOrName(list.Tokens, "token", text, func(t client.APIToken) (id, name string) { return t.Id, t.Name }, nil)
 }
 
 func (m tokenModel) settings() client.APITokenSettings {

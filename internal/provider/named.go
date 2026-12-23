@@ -35,6 +35,8 @@ type namedAPI[Settings, Object, List any] struct {
 	list                  func(*client.Client, context.Context, ...client.RequestEditorFn) (*http.Response, error)
 	items                 func(List) []Object
 	keys                  func(Object) (id, name string)
+	// sameName is nil if a name has only one spelling.
+	sameName func(a, b string) bool
 }
 
 // namedResource is all of a resource but its schema and the check of its
@@ -145,5 +147,5 @@ func (r *namedResource[_, _, Object, List]) find(ctx context.Context, text strin
 		var none Object
 		return none, err
 	}
-	return findByIDOrName(r.requests.items(list), r.requests.kind, text, r.requests.keys)
+	return findByIDOrName(r.requests.items(list), r.requests.kind, text, r.requests.keys, r.requests.sameName)
 }

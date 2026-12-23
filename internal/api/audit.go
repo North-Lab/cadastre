@@ -38,7 +38,7 @@ type AuditEntry struct {
 }
 
 type AuditObject struct {
-	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, client-access, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
+	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
 	ID     string `json:"id,omitempty"`
 	Name   string `json:"name,omitempty" example:"www.home.example." doc:"The name that the object had after the change, or before its deletion."`
 	ZoneID string `json:"zone_id,omitempty" doc:"The zone of a record set."`

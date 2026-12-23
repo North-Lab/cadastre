@@ -195,6 +195,12 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		if change.Upstream != nil {
 			return []audit.Object{upstreamObject(*change.Upstream)}, nil
 		}
+	case settings.CreateForwardingRule, settings.ReplaceForwardingRule, settings.DeleteForwardingRule, settings.TakeOverForwardingRule:
+		if change.ForwardingRule != nil {
+			return []audit.Object{ruleObject(*change.ForwardingRule)}, nil
+		}
+	case settings.CreateStaleAnswers, settings.ReplaceStaleAnswers, settings.ResetStaleAnswers, settings.TakeOverStaleAnswers:
+		return []audit.Object{staleAnswersObject}, nil
 	}
 	return nil, noTouched(change.Operation)
 }
@@ -286,14 +292,20 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, set := range sets {
 		owned = append(owned, recordSetObject(set))
 	}
-	upstreams, access, retention := s.settings.OwnedBy(owner)
-	for _, upstream := range upstreams {
+	ownedSettings := s.settings.OwnedBy(owner)
+	for _, upstream := range ownedSettings.Upstreams {
 		owned = append(owned, upstreamObject(upstream))
 	}
-	if access {
+	for _, rule := range ownedSettings.ForwardingRules {
+		owned = append(owned, ruleObject(rule))
+	}
+	if ownedSettings.ClientAccess {
 		owned = append(owned, clientAccessObject)
 	}
-	if retention {
+	if ownedSettings.StaleAnswers {
+		owned = append(owned, staleAnswersObject)
+	}
+	if ownedSettings.AuditRetention {
 		owned = append(owned, auditRetentionObject)
 	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
@@ -331,6 +343,10 @@ func upstreamObject(u settings.Upstream) audit.Object {
 	return audit.Object{Kind: audit.Upstream, ID: u.ID}
 }
 
+func ruleObject(r settings.ForwardingRule) audit.Object {
+	return audit.Object{Kind: audit.ForwardingRule, ID: r.ID}
+}
+
 func networkObject(n networks.Network) audit.Object {
 	return audit.Object{Kind: audit.Network, ID: n.ID}
 }
@@ -352,6 +368,7 @@ func sessionObject(s identity.Session) audit.Object {
 var (
 	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
+	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
 	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
@@ -378,9 +395,16 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		var upstream settings.Upstream
 		upstream, err = s.settings.Upstream(object.ID)
 		object.Name = upstream.Name
-		value = upstreamValue{upstream, upstream.Protocol, upstream.MixWithEncrypted}
+		value = upstreamValue{upstream, upstream.Protocol, upstream.MixWithEncrypted, upstream.OnlyForRules}
+	case audit.ForwardingRule:
+		var rule settings.ForwardingRule
+		rule, err = s.settings.ForwardingRule(object.ID)
+		object.Name = rule.Domain
+		value = rule
 	case audit.ClientAccess:
 		value = clientAccessValue{object.ID, s.settings.ClientAccess()}
+	case audit.StaleAnswers:
+		value = staleAnswersValue{object.ID, s.settings.StaleAnswers()}
 	case audit.AuditRetention:
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
 	case audit.Network:
@@ -449,11 +473,17 @@ type upstreamValue struct {
 	settings.Upstream
 	Protocol         wire.Protocol `json:"protocol"`
 	MixWithEncrypted bool          `json:"mix_with_encrypted"`
+	OnlyForRules     bool          `json:"only_for_rules"`
 }
 
 type clientAccessValue struct {
 	ID string `json:"id"`
 	settings.ClientAccess
+}
+
+type staleAnswersValue struct {
+	ID string `json:"id"`
+	settings.StaleAnswers
 }
 
 // clientGroupValue always has both lists.

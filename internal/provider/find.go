@@ -53,11 +53,15 @@ func findRecordSet(ctx context.Context, api *client.Client, zoneID, name, record
 	return list.RecordSets[i], nil
 }
 
-// findByIDOrName looks for an ID first. kind names the objects in the error.
-func findByIDOrName[T any](all []T, kind, text string, keys func(T) (id, name string)) (T, error) {
+// findByIDOrName looks for an ID first. kind names the objects in the error, and
+// a sameName of nil compares the names exactly.
+func findByIDOrName[T any](all []T, kind, text string, keys func(T) (id, name string), sameName func(a, b string) bool) (T, error) {
+	if sameName == nil {
+		sameName = func(a, b string) bool { return a == b }
+	}
 	i := slices.IndexFunc(all, func(one T) bool { id, _ := keys(one); return id == text })
 	if i < 0 {
-		i = slices.IndexFunc(all, func(one T) bool { _, name := keys(one); return name == text })
+		i = slices.IndexFunc(all, func(one T) bool { _, name := keys(one); return sameName(name, text) })
 	}
 	if i < 0 {
 		var none T

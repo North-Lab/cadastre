@@ -145,12 +145,20 @@ Said of an **Upstream** that failed, which a **Node** asks only after all others
 _Avoid_: left out, down, unhealthy
 
 **Left out**:
-Said of a plain **Upstream** that the settings keep from being asked, because there is an encrypted one and it does not say that it may be mixed with those.
+Said of a plain **Default upstream** that is not asked as one, because there is an encrypted Default upstream and it does not say that it may be mixed with those. A **Forwarding rule** that names it still has it asked.
 _Avoid_: out of use, not in use, disabled
+
+**Default upstream**:
+An **Upstream** that is asked for every name that no **Forwarding rule** covers. Every Upstream is one unless it is only for rules.
+_Avoid_: global forwarder
 
 **Forwarding rule**:
 The choice of **Upstreams** for one domain and everything below it.
 _Avoid_: conditional forwarder
+
+**Stale answer**:
+An answer from the cache whose TTL has ended, used because no **Upstream** for the name answers.
+_Avoid_: expired answer, serve-stale
 
 **Client access**:
 The one list of address ranges, for the whole **Cluster**, whose clients may ask at all. It decides nothing about the answer, which is what a **Client group** is for.
