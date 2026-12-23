@@ -20,7 +20,11 @@
 {"zone":{"id":"z7","name":"2.0.192.in-addr.arpa","soa":{"primary_server":"ns1.home.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":4,"owner":{"kind":"api-token","name":"tofu"}},"record_sets":[
 {"id":"ptr","zone_id":"z7","name":"8.2.0.192.in-addr.arpa","type":"PTR","ttl":60,"values":["hand.owned.example."],"owner":{"kind":"api-token","name":"tofu"}}
 ]}
-],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"},{"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},"api_tokens":[
+],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"},
+{"id":"u4","name":"a-dot","address":"9.9.9.9","protocol":"dot","tls_name":"dns.quad9.net"},
+{"id":"u5","name":"b-doh","address":"9.9.9.9","protocol":"doh","tls_name":"dns.quad9.net","path":"/dns-query"},
+{"id":"u6","name":"c-plain","address":"192.0.2.1","mix_with_encrypted":true},
+{"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},"api_tokens":[
 {"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"},
 {"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}
 ]}

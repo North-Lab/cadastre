@@ -413,13 +413,17 @@ components:
       additionalProperties: false
       properties:
         address:
-          description: The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+          description: The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh.
           examples:
             - 9.9.9.9
           type: string
         id:
           description: Never changes.
           type: string
+        mix_with_encrypted:
+          default: false
+          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+          type: boolean
         name:
           description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
           examples:
@@ -432,6 +436,28 @@ components:
         owner:
           $ref: "#/components/schemas/Owner"
           description: Who created the upstream or took it over. Nobody else can change or delete it.
+        path:
+          description: The path of the server's URL, for doh only. Left out, it is /dns-query.
+          examples:
+            - /dns-query
+          maxLength: 2000
+          minLength: 1
+          type: string
+        protocol:
+          default: plain
+          description: "How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead."
+          enum:
+            - plain
+            - dot
+            - doh
+          type: string
+        tls_name:
+          description: The host name that the server's certificate must have. dot and doh need it, and plain does not take it.
+          examples:
+            - dns.quad9.net
+          maxLength: 253
+          minLength: 1
+          type: string
       required:
         - id
         - name
@@ -451,10 +477,14 @@ components:
       additionalProperties: false
       properties:
         address:
-          description: The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353.
+          description: The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh.
           examples:
             - 9.9.9.9
           type: string
+        mix_with_encrypted:
+          default: false
+          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+          type: boolean
         name:
           description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
           examples:
@@ -463,6 +493,28 @@ components:
           minLength: 1
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        path:
+          description: The path of the server's URL, for doh only. Left out, it is /dns-query.
+          examples:
+            - /dns-query
+          maxLength: 2000
+          minLength: 1
+          type: string
+        protocol:
+          default: plain
+          description: "How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead."
+          enum:
+            - plain
+            - dot
+            - doh
+          type: string
+        tls_name:
+          description: The host name that the server's certificate must have. dot and doh need it, and plain does not take it.
+          examples:
+            - dns.quad9.net
+          maxLength: 253
+          minLength: 1
           type: string
       required:
         - name
@@ -1282,7 +1334,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
-      summary: Every upstream, in the order they are asked
+      summary: Every upstream, in the order of their names
       tags:
         - Upstreams
     post:
