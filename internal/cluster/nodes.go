@@ -165,6 +165,10 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	if err := n.checkLoaded(); err != nil {
 		return 0, err
 	}
+	// Two removals at once could each count on the vote of the node that the other removes.
+	n.taking.Lock()
+	defer n.taking.Unlock()
+	term := n.raft.CurrentTerm()
 	roster := n.state.nodes.Roster()
 	if _, ok := roster.Named(id); !ok && !(roster.IsZero() && id == string(n.id)) {
 		return 0, nodes.NotFound(id)
@@ -174,6 +178,10 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	}
 	if err := n.checkQuorumWithout(ctx, id); err != nil {
 		return 0, err
+	}
+	// Another leader can have removed a node during the check.
+	if n.raft.CurrentTerm() != term {
+		return 0, n.elsewhere()
 	}
 	if id == string(n.id) {
 		if err := n.raft.LeadershipTransfer().Error(); err != nil {
@@ -185,8 +193,6 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	// then off the roster. The other way around, a leader that stops in between could
 	// need the vote of a node that nobody talks to any more. This way the removal can
 	// just be asked for again.
-	n.taking.Lock()
-	defer n.taking.Unlock()
 	if err := n.dropServer(raft.ServerID(id)); isNotLeader(err) {
 		return 0, n.elsewhere()
 	} else if err != nil {
@@ -262,28 +268,24 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	return attended{n.raft.AppliedIndex(), voting}, err
 }
 
-// takeIn makes a node on the roster part of Raft. Nothing can take it off in the
-// meantime: n.taking is held, and Raft refuses if its configuration has changed.
+// takeIn makes a node on the roster part of Raft. n.taking keeps this leader from
+// taking it off in the meantime.
 func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp bool) (voting bool, err error) {
-	configuration := n.raft.GetConfiguration()
-	if err := configuration.Error(); err != nil {
-		return false, err
-	}
 	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
 		return false, err
 	}
 	if node, ok := n.state.nodes.Roster().Numbered(from.Number); !ok || node.ID != from.ID {
 		return false, ErrRemoved
 	}
-	id, servers := raft.ServerID(from.ID), configuration.Configuration().Servers
+	id, servers := raft.ServerID(from.ID), n.servers()
 	i := slices.IndexFunc(servers, func(s raft.Server) bool { return s.ID == id })
 	voting = i >= 0 && servers[i].Suffrage == raft.Voter
 	switch {
 	case !voting && caughtUp:
-		return true, n.raft.AddVoter(id, address, configuration.Index(), applyTimeout).Error()
+		return true, n.raft.AddVoter(id, address, 0, applyTimeout).Error()
 	case i < 0 || servers[i].Address != address:
 		// This keeps the vote of a node that has one.
-		return voting, n.raft.AddNonvoter(id, address, configuration.Index(), applyTimeout).Error()
+		return voting, n.raft.AddNonvoter(id, address, 0, applyTimeout).Error()
 	}
 	return voting, nil
 }

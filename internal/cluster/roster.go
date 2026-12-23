@@ -54,11 +54,19 @@ func (r *savedRoster) write(store *raftboltdb.BoltStore) error {
 	return store.Set(rosterKey, encoded)
 }
 
+func authorityKey(authority nodes.Authority, secrets *sealed.Box) ([]byte, error) {
+	key, err := secrets.Open(authorityKeySecret, authority.SealedKey)
+	if err != nil {
+		return nil, fmt.Errorf("the key of the cluster's certificate authority: %w", err)
+	}
+	return key, nil
+}
+
 // forLink opens the authority's key, which fails with another encryption key.
 func (r *savedRoster) forLink(id string, secrets *sealed.Box) (link.Roster, error) {
-	key, err := secrets.Open(authorityKeySecret, r.Authority.SealedKey)
+	key, err := authorityKey(r.Authority, secrets)
 	if err != nil {
-		return link.Roster{}, fmt.Errorf("the key of the cluster's certificate authority: %w", err)
+		return link.Roster{}, err
 	}
 	authority, err := link.ReadAuthority(r.Authority.Certificate, key)
 	if err != nil {

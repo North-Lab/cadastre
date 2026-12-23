@@ -52,9 +52,41 @@ var (
 type failure struct {
 	// Leader is the address of the leader if the node that answers is not it.
 	Leader string `json:"leader,omitempty"`
-	Reason string `json:"reason"`
-	// Refusal is set if the reason is that of a *problem.Problem.
-	Refusal *problem.Problem `json:"refusal,omitempty"`
+	// Reason leaves out the text of ErrUnavailable, which the node that asked adds.
+	Reason  string   `json:"reason"`
+	Refusal *refusal `json:"refusal,omitempty"`
+}
+
+// refusal is a *problem.Problem as nodes send it, also to one of another version.
+type refusal struct {
+	Kind   string       `json:"kind"`
+	Type   problem.Type `json:"type,omitempty"`
+	Field  string       `json:"field,omitempty"`
+	Reason string       `json:"reason"`
+}
+
+// refusalKinds are part of what nodes send, so a name never changes.
+var refusalKinds = map[problem.Kind]string{
+	problem.Invalid:  "invalid",
+	problem.Conflict: "conflict",
+	problem.NotFound: "not-found",
+}
+
+func newRefusal(p *problem.Problem) *refusal {
+	return &refusal{refusalKinds[p.Kind], p.Type, p.Field, p.Reason}
+}
+
+// problem returns nil for a kind that only a newer version knows.
+func (r *refusal) problem() *problem.Problem {
+	if r == nil {
+		return nil
+	}
+	for kind, name := range refusalKinds {
+		if name == r.Kind {
+			return &problem.Problem{Kind: kind, Type: r.Type, Field: r.Field, Reason: r.Reason}
+		}
+	}
+	return nil
 }
 
 type attendance struct {
@@ -135,15 +167,17 @@ func handle[In, Out any](mux *http.ServeMux, path string, limit int64, do func(*
 			answer(w, http.StatusOK, out)
 			return
 		}
-		failed := failure{Reason: err.Error()}
+		failed := failure{Reason: strings.TrimPrefix(err.Error(), ErrUnavailable.Error()+": ")}
 		var elsewhere *leaderElsewhere
+		var refused *problem.Problem
 		switch {
 		case errors.As(err, &elsewhere):
 			failed.Leader = elsewhere.address
 			answer(w, http.StatusMisdirectedRequest, failed)
 		case errors.Is(err, ErrRemoved):
 			answer(w, http.StatusGone, failed)
-		case errors.As(err, &failed.Refusal):
+		case errors.As(err, &refused):
+			failed.Refusal = newRefusal(refused)
 			answer(w, http.StatusConflict, failed)
 		default:
 			answer(w, http.StatusServiceUnavailable, failed)
@@ -210,15 +244,16 @@ func post[Out any](ctx context.Context, requester *http.Client, address, path st
 	if err := json.NewDecoder(body).Decode(&failed); err != nil {
 		return out, fmt.Errorf("the node at %s answered %s", address, response.Status)
 	}
+	refused := failed.Refusal.problem()
 	switch {
 	case response.StatusCode == http.StatusGone:
 		return out, ErrRemoved
 	case response.StatusCode == http.StatusMisdirectedRequest:
 		return out, &leaderElsewhere{failed.Leader}
-	case failed.Refusal != nil:
-		return out, failed.Refusal
+	case refused != nil:
+		return out, refused
 	default:
-		return out, fmt.Errorf("%w: %s", ErrUnavailable, strings.TrimPrefix(failed.Reason, ErrUnavailable.Error()+": "))
+		return out, fmt.Errorf("%w: %s", ErrUnavailable, failed.Reason)
 	}
 }
 

@@ -128,20 +128,12 @@ func TestListeningNodeRefusesStrangers(t *testing.T) {
 	var at clock
 	authority := newAuthority(t)
 	a := start(t, &at, roster(authority, one, 2, two))
-	issue := func(by Authority) tls.Certificate {
-		t.Helper()
-		certificate, err := by.issue(two, at.now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *certificate
-	}
 	for name, test := range map[string]struct {
 		certificate tls.Certificate
 		works       bool
 	}{
-		"a certificate of the cluster":     {issue(authority), true},
-		"a certificate of another cluster": {issue(newAuthority(t)), false},
+		"a certificate of the cluster":     {issue(t, authority, two), true},
+		"a certificate of another cluster": {issue(t, newAuthority(t), two), false},
 		"no certificate":                   {tls.Certificate{}, false},
 	} {
 		for _, protocol := range []string{Raft, Requests} {
@@ -156,6 +148,68 @@ func TestListeningNodeRefusesStrangers(t *testing.T) {
 			}
 			if (err == nil) != test.works || errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Errorf("with %s, %s gives the error %v, want success: %v", name, protocol, err, test.works)
+			}
+		}
+	}
+}
+
+// impostor accepts every client, shows it the certificate and sends back what it gets.
+func impostor(t *testing.T, protocol string, certificate tls.Certificate) (address string) {
+	t.Helper()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol}, ClientAuth: tls.RequestClientCert,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				io.Copy(connection, connection)
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func issue(t *testing.T, by Authority, to Identity) tls.Certificate {
+	t.Helper()
+	certificate, err := by.issue(to, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *certificate
+}
+
+// The listener here accepts anyone, so only the node that dials can refuse it.
+func TestDialingNodeRefusesStrangers(t *testing.T) {
+	t.Parallel()
+	var at clock
+	authority := newAuthority(t)
+	a := start(t, &at, roster(authority, one, 4, two))
+	for name, test := range map[string]struct {
+		certificate tls.Certificate
+		works       bool
+	}{
+		"a node":                    {issue(t, authority, two), true},
+		"a node of another cluster": {issue(t, newAuthority(t), two), false},
+		"a node that was removed":   {issue(t, authority, three), false},
+	} {
+		for _, protocol := range []string{Raft, Requests} {
+			address := impostor(t, protocol, test.certificate)
+			connection, err := a.Dial(t.Context(), protocol, address)
+			if err == nil {
+				err = echo(connection)
+				connection.Close()
+			}
+			if (err == nil) != test.works {
+				t.Errorf("dialing %s for %s gives the error %v, want success: %v", name, protocol, err, test.works)
 			}
 		}
 	}
@@ -200,6 +254,31 @@ func TestJoiningNodeChecksTheClusterFirst(t *testing.T) {
 	if connection, err := DialToJoin(ctx, a.Address(), newAuthority(t).Fingerprint()); err == nil {
 		connection.Close()
 		t.Error("it trusts a node of another cluster")
+	}
+}
+
+// Every node shows the authority's certificate to anyone, so an impostor has it too.
+func TestJoiningNodeRefusesAnImpostorWithTheRealAuthority(t *testing.T) {
+	t.Parallel()
+	authority := newAuthority(t)
+	real, fake := issue(t, authority, one), issue(t, newAuthority(t), one)
+	fake.Certificate = [][]byte{fake.Certificate[0], authority.certificate.Raw}
+	for name, test := range map[string]struct {
+		certificate tls.Certificate
+		works       bool
+	}{
+		"a node of the cluster": {real, true},
+		"an impostor":           {fake, false},
+	} {
+		address := impostor(t, Join, test.certificate)
+		connection, err := DialToJoin(t.Context(), address, authority.Fingerprint())
+		if err == nil {
+			err = echo(connection)
+			connection.Close()
+		}
+		if (err == nil) != test.works {
+			t.Errorf("joining through %s gives the error %v, want success: %v", name, err, test.works)
+		}
 	}
 }
 

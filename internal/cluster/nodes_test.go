@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/link"
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -24,6 +26,60 @@ func openLeader(t *testing.T) *Node {
 		t.Fatal(err)
 	}
 	return openReachable(t, t.TempDir(), "node-1", secrets)
+}
+
+func openJoined(t *testing.T, leader *Node, id string, secrets *sealed.Box) *Node {
+	t.Helper()
+	_, value, err := leader.CreateJoinToken(origin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	if err := Join(t.Context(), JoinOptions{DataDir: dataDir, ID: id, Secrets: secrets, Address: leader.link.Address(), Token: value}); err != nil {
+		t.Fatal(err)
+	}
+	return openReachable(t, dataDir, id, secrets)
+}
+
+// Either removal alone leaves a quorum of the nodes that run, and both do not.
+func TestConcurrentRemovalsLeaveAQuorum(t *testing.T) {
+	t.Parallel()
+	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := openReachable(t, t.TempDir(), "node-1", secrets)
+	openJoined(t, leader, "node-2", secrets)
+	openJoined(t, leader, "node-3", secrets)
+	if err := openJoined(t, leader, "node-4", secrets).Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var removals sync.WaitGroup
+	refused := make(chan error, 2)
+	for _, id := range []string{"node-2", "node-3"} {
+		removals.Go(func() {
+			if _, err := leader.removeAsLeader(t.Context(), origin, id); err != nil {
+				refused <- err
+			}
+		})
+	}
+	removals.Wait()
+	close(refused)
+	var reasons []error
+	for err := range refused {
+		reasons = append(reasons, err)
+	}
+	var refusal *problem.Problem
+	if len(reasons) != 1 || !errors.As(reasons[0], &refusal) || refusal.Kind != problem.Conflict {
+		t.Errorf("the removals fail with %v, want one conflict", reasons)
+	}
+	if servers := leader.servers(); len(servers) != 3 {
+		t.Errorf("Raft has the servers %+v, want three", servers)
+	}
+	if _, _, err := leader.CreateJoinToken(origin, time.Hour); err != nil {
+		t.Errorf("a change after the removals gives %v", err)
+	}
 }
 
 func TestLeaderRefusesAnothersChangeThatItCannotRead(t *testing.T) {
@@ -70,15 +126,7 @@ func TestRemovedNodeCannotSendRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	leader := openReachable(t, t.TempDir(), "node-1", secrets)
-	_, value, err := leader.CreateJoinToken(origin, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dataDir := t.TempDir()
-	if err := Join(t.Context(), JoinOptions{DataDir: dataDir, ID: "node-2", Secrets: secrets, Address: leader.link.Address(), Token: value}); err != nil {
-		t.Fatal(err)
-	}
-	node := openReachable(t, dataDir, "node-2", secrets)
+	node := openJoined(t, leader, "node-2", secrets)
 	change, err := json.Marshal(logEntry{Origin: origin, Time: time.Now(), Login: &login{}})
 	if err != nil {
 		t.Fatal(err)
