@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
@@ -111,7 +112,7 @@ func (s *Store) Servers() []netip.AddrPort {
 
 // Allows reports whether a client with this address may ask.
 func (s *Store) Allows(client netip.Addr) bool {
-	client = client.Unmap().WithZone("")
+	client = addresses.OfClient(client)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.ContainsFunc(s.allowed, func(p netip.Prefix) bool { return p.Contains(client) })

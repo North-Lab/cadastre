@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
@@ -302,29 +303,9 @@ func parseRanges(texts []string) ([]netip.Prefix, error) {
 	if len(texts) == 0 {
 		return nil, invalid("allowed_ranges", errors.New("it needs at least one range, or no client can ask"))
 	}
-	var ranges []netip.Prefix
-	for i, text := range texts {
-		parsed, err := parseRange(text)
-		if err == nil && slices.Contains(ranges, parsed) {
-			err = fmt.Errorf("%q is there more than once", text)
-		}
-		if err != nil {
-			return nil, invalid(fmt.Sprintf("allowed_ranges[%d]", i), err)
-		}
-		ranges = append(ranges, parsed)
+	ranges, i, err := addresses.ParseRanges(texts)
+	if err != nil {
+		return nil, invalid(fmt.Sprintf("allowed_ranges[%d]", i), err)
 	}
 	return ranges, nil
-}
-
-func parseRange(text string) (netip.Prefix, error) {
-	parsed, err := netip.ParsePrefix(text)
-	switch {
-	case err != nil:
-		return netip.Prefix{}, fmt.Errorf("%q is not an address range, such as 192.0.2.0/24 or 2001:db8::/32", text)
-	case parsed.Addr().Is4In6():
-		return netip.Prefix{}, fmt.Errorf("%q is a range of IPv4 addresses; write it as one", text)
-	case parsed != parsed.Masked():
-		return netip.Prefix{}, fmt.Errorf("%q does not start at the first address of a range; did you mean %s?", text, parsed.Masked())
-	}
-	return parsed, nil
 }

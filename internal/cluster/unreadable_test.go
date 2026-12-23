@@ -145,7 +145,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot()}
+	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot()}
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}

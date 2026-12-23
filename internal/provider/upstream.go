@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -144,14 +142,7 @@ func findUpstreamByIDOrName(ctx context.Context, api *client.Client, text string
 	if err != nil {
 		return client.Upstream{}, err
 	}
-	i := slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Id == text })
-	if i < 0 {
-		i = slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Name == text })
-	}
-	if i < 0 {
-		return client.Upstream{}, fmt.Errorf("there is no upstream with the name or ID %q", text)
-	}
-	return list.Upstreams[i], nil
+	return findByIDOrName(list.Upstreams, "upstream", text, func(u client.Upstream) (id, name string) { return u.Id, u.Name })
 }
 
 func (m upstreamModel) settings() client.UpstreamSettings {

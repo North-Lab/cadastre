@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"reflect"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -24,7 +26,7 @@ import (
 var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), filtering: filtering.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -107,34 +109,38 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	t.Parallel()
 	const (
-		goodZones    = `[{"zone":{"id":"new","name":"new.example","soa":{"primary_server":"new.example","mailbox":"nobody.invalid"}}}]`
-		badZones     = `[{"zone":{"id":"new","name":""}}]`
-		goodSettings = `{"upstreams":[{"id":"new","name":"new","address":"192.0.2.2"}]}`
-		badSettings  = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
-		goodTokens   = `[{"id":"new","name":"new","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"2"}]`
-		badTokens    = `[{"id":"new"}]`
+		goodZones     = `[{"zone":{"id":"new","name":"new.example","soa":{"primary_server":"new.example","mailbox":"nobody.invalid"}}}]`
+		badZones      = `[{"zone":{"id":"new","name":""}}]`
+		goodSettings  = `{"upstreams":[{"id":"new","name":"new","address":"192.0.2.2"}]}`
+		badSettings   = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
+		goodFiltering = `{"networks":[{"id":"new","name":"new","address_range":"10.0.0.0/8"}]}`
+		badFiltering  = `{"client_groups":[{"id":"new","name":"new","network_ids":["none"]}]}`
+		goodTokens    = `[{"id":"new","name":"new","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"2"}]`
+		badTokens     = `[{"id":"new"}]`
 	)
 	state := newState()
 	for i, change := range []string{
 		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
 		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
+		`{"filtering":{"operation":"create-network","network":{"id":"old","name":"old","address_range":"10.0.0.0/8"}}}`,
 		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 	} {
 		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings, tokens string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `}`)))
+	restore := func(zones, settings, filtering, tokens string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `}`)))
 	}
 	held := func() snapshot {
-		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot()}
+		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot()}
 	}
 	before := held()
 	for name, err := range map[string]error{
-		"settings": restore(goodZones, badSettings, goodTokens),
-		"zones":    restore(badZones, goodSettings, goodTokens),
-		"tokens":   restore(goodZones, goodSettings, badTokens),
+		"settings":  restore(goodZones, badSettings, goodFiltering, goodTokens),
+		"zones":     restore(badZones, goodSettings, goodFiltering, goodTokens),
+		"tokens":    restore(goodZones, goodSettings, goodFiltering, badTokens),
+		"filtering": restore(goodZones, goodSettings, badFiltering, goodTokens),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
@@ -143,12 +149,13 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	if after := held(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings, goodTokens); err != nil {
+	if err := restore(goodZones, goodSettings, goodFiltering, goodTokens); err != nil {
 		t.Fatal(err)
 	}
 	after := held()
 	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
+		len(after.Filtering.Networks) != 1 || after.Filtering.Networks[0].ID != "new" ||
 		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" {
 		t.Errorf("a good snapshot left %+v", after)
 	}
@@ -189,11 +196,30 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
 		}
+		if got := state.filtering.Snapshot(); !reflect.DeepEqual(got, want.Filtering) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Filtering)
+		}
+		checkStoredRules(t, from, state.filtering)
 		checkStoredAnswers(t, from, state.zones, slices.Concat(firstAnswers, laterAnswers))
 		if got := state.tokens.Snapshot(); !reflect.DeepEqual(got, want.Tokens) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
 		checkStoredToken(t, from, state.tokens)
+	}
+}
+
+func checkStoredRules(t *testing.T, from string, store filtering.Reader) {
+	t.Helper()
+	for client, want := range map[string][3]filtering.Verdict{
+		"2001:db8::1":  {filtering.Blocked, filtering.Allowed, filtering.Blocked},
+		"192.0.2.9":    {filtering.Blocked, filtering.Allowed, filtering.Blocked},
+		"198.51.100.1": {filtering.Unlisted, filtering.Unlisted, filtering.Unlisted},
+		"10.0.0.1":     {filtering.Blocked, filtering.Blocked, filtering.Unlisted},
+	} {
+		rules := store.RulesFor(netip.MustParseAddr(client))
+		if got := [3]filtering.Verdict{rules.Judge("x.ads.example."), rules.Judge("good.ads.example."), rules.Judge("other.")}; got != want {
+			t.Errorf("from the %s, %s gets %v, want %v", from, client, got, want)
+		}
 	}
 }
 
