@@ -76,7 +76,7 @@ func TestCopiesOfARefusedMessageDoNotFillTheLog(t *testing.T) {
 			t.Fatalf("the key gives %s", code)
 		}
 		message := wire.Update{
-			KeyName: "dhcp.", Key: key, Signature: "aa", ValidUntil: time.Now().Add(time.Minute), Zone: "home.example.", Steps: []wire.Step{test.step},
+			KeyName: "dhcp.", Key: key, Signature: name, ValidUntil: time.Now().Add(time.Minute), Zone: "home.example.", Steps: []wire.Step{test.step},
 		}
 		want := test.first
 		for range 4 {

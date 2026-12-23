@@ -81,7 +81,7 @@ func (s *Store) create(writer owners.Owner, wanted Key) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
-	if existing := s.named(parsed.key); existing != nil {
+	if existing := s.named(parsed.canonicalName); existing != nil {
 		if existing.Owner == writer && existing.sameSettings(wanted) {
 			return existing.Key, nil
 		}
@@ -90,9 +90,9 @@ func (s *Store) create(writer owners.Owner, wanted Key) (Key, error) {
 	if _, taken := s.byID[wanted.ID]; taken {
 		return Key{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
-	wanted.Owner, wanted.SecretVersion = writer, 1
-	s.byID[wanted.ID] = &key{wanted, parsed}
-	return wanted, nil
+	parsed.Owner, parsed.SecretVersion = writer, 1
+	s.byID[wanted.ID] = &parsed
+	return parsed.Key, nil
 }
 
 func nameIsTaken(existing *key) error {
@@ -111,19 +111,19 @@ func (s *Store) replace(writer owners.Owner, wanted Key) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
-	if other := s.named(parsed.key); other != nil && other != existing {
+	if other := s.named(parsed.canonicalName); other != nil && other != existing {
 		return Key{}, nameIsTaken(other)
 	}
-	wanted.Owner, wanted.SecretVersion = existing.Owner, existing.SecretVersion
+	parsed.Owner, parsed.SecretVersion = existing.Owner, existing.SecretVersion
 	switch wanted.SealedSecret {
 	case "":
-		wanted.SealedSecret = existing.SealedSecret
+		parsed.SealedSecret = existing.SealedSecret
 	case existing.SealedSecret:
 	default:
-		wanted.SecretVersion++
+		parsed.SecretVersion++
 	}
-	*existing = key{wanted, parsed}
-	return wanted, nil
+	*existing = parsed
+	return parsed.Key, nil
 }
 
 func (s *Store) takeOver(writer owners.Owner, id string) (Key, error) {

@@ -64,7 +64,9 @@ type Store struct {
 
 type key struct {
 	Key
-	limits Limits
+	// canonicalName is the same for every spelling of the key's name.
+	canonicalName wire.Name
+	limits        Limits
 }
 
 func NewStore() *Store { return &Store{byID: map[string]*key{}, used: map[string]int64{}} }
@@ -111,7 +113,7 @@ func (s *Store) key(id string) (*key, error) {
 
 func (s *Store) named(name wire.Name) *key {
 	for _, k := range s.byID {
-		if k.limits.key == name {
+		if k.canonicalName == name {
 			return k
 		}
 	}

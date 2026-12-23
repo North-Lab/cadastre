@@ -120,35 +120,55 @@ func (n *Node) checkSecrets() error {
 	return nil
 }
 
-var replayed = zones.Outcome{Code: wire.BadTime, Reason: "the same message came before", IsRepeatable: true}
+// UpdateOutcome is what became of an update that a node got.
+type UpdateOutcome struct {
+	zones.Outcome
+	// IsRepeatable means that anyone who saw the message can cause this refusal
+	// again and again, by sending a copy.
+	IsRepeatable bool
+}
+
+var replayed = zones.Outcome{Code: wire.BadTime, Reason: "the same message came before"}
 
 // Update makes a DNS update that has a good signature. The outcome says whether
 // it was refused. An error means that the cluster cannot take it now.
-func (n *Node) Update(from wire.Update) (zones.Outcome, error) {
+func (n *Node) Update(from wire.Update) (UpdateOutcome, error) {
+	signed, refusal, err := n.newSignedUpdate(from)
+	if err != nil {
+		return UpdateOutcome{}, err
+	}
+	if refusal != nil {
+		return UpdateOutcome{*refusal, true}, nil
+	}
+	outcome, err := apply[zones.Outcome](n, logEntry{Update: &signed})
+	// Several copies can reach the log before the first one is applied.
+	return UpdateOutcome{outcome, outcome == replayed}, err
+}
+
+// newSignedUpdate returns the update as it goes into the log, or why it must not
+// get there.
+func (n *Node) newSignedUpdate(from wire.Update) (signedUpdate, *zones.Outcome, error) {
 	store, err := n.UpdateKeys()
 	if err != nil {
-		return zones.Outcome{}, err
+		return signedUpdate{}, nil, err
 	}
-	// A replay must not reach the log, because anyone who saw the message can send it.
+	// Anyone who saw the message can send it again, and so could fill the log.
 	if store.WasUsed(from.Signature) {
-		return replayed, nil
+		return signedUpdate{}, &replayed, nil
 	}
 	key, err := store.Key(from.Key.ID)
 	if err != nil {
-		return zones.Outcome{Code: wire.BadKey, Reason: err.Error(), IsRepeatable: true}, nil
+		return signedUpdate{}, &zones.Outcome{Code: wire.BadKey, Reason: err.Error()}, nil
 	}
+	// A copy of an update that is refused here can never succeed, so its
+	// signature need not be stored.
 	update, refusal := zones.NewUpdate(from, NewID)
 	if refusal != nil {
-		// A replay can never succeed, so its signature need not be stored.
-		refusal.IsRepeatable = true
-		return *refusal, nil
+		return signedUpdate{}, refusal, nil
 	}
 	signed := signedUpdate{
 		KeyID: key.ID, SecretVersion: from.Key.Version, Signature: from.Signature,
 		Received: time.Now().Unix(), ValidUntil: from.ValidUntil.Unix(), Update: update,
 	}
-	if err := signed.check(); err != nil {
-		return zones.Outcome{}, err
-	}
-	return apply[zones.Outcome](n, logEntry{Update: &signed})
+	return signed, nil, signed.check()
 }

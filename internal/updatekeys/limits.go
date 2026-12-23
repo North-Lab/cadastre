@@ -20,7 +20,6 @@ const (
 
 // Limits say what a key may change.
 type Limits struct {
-	key   wire.Name
 	zones []wire.Name
 	// names and types are nil when there is no limit.
 	names []pattern
@@ -72,65 +71,72 @@ func ReadSecret(text string) ([]byte, error) {
 
 var keyName = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?$`)
 
-func parse(k Key) (Limits, error) {
-	invalid := func(field string, err error) (Limits, error) {
-		return Limits{}, problem.New(problem.Invalid, field, err.Error())
-	}
+func parse(k Key) (key, error) {
 	if !keyName.MatchString(k.Name) {
-		return invalid("name", fmt.Errorf("%q must be letters, digits, hyphens and underscores, with dots between them", k.Name))
+		return key{}, invalid("name", fmt.Errorf("%q must be letters, digits, hyphens and underscores, with dots between them", k.Name))
 	}
 	name, err := wire.ParseName(k.Name)
 	if err != nil {
-		return invalid("name", err)
+		return key{}, invalid("name", err)
 	}
 	if err := k.Algorithm.Check(); err != nil {
-		return invalid("algorithm", err)
+		return key{}, invalid("algorithm", err)
 	}
-	parsed := Limits{key: name.Key()}
+	limits, err := parseLimits(k)
+	return key{Key: k, canonicalName: name.Key(), limits: limits}, err
+}
+
+func parseLimits(k Key) (Limits, error) {
 	if len(k.Zones) == 0 {
-		return invalid("zones", errors.New("a key needs at least one zone"))
+		return Limits{}, invalid("zones", errors.New("a key needs at least one zone"))
 	}
-	for i, text := range k.Zones {
+	zones, err := parseEach("zones", k.Zones, func(text string) (wire.Name, error) {
 		zone, err := wire.ParseName(text)
-		if err == nil && slices.Contains(parsed.zones, zone.Key()) {
-			err = fmt.Errorf("%q is there more than once", text)
-		}
-		if err != nil {
-			return invalid(fmt.Sprintf("zones[%d]", i), err)
-		}
-		parsed.zones = append(parsed.zones, zone.Key())
+		return zone.Key(), err
+	})
+	if err != nil {
+		return Limits{}, err
 	}
-	// An empty list could be read as nothing or as everything.
-	if k.Names != nil && len(k.Names) == 0 {
-		return invalid("names", errors.New("the list is empty; leave it out to allow every name"))
-	}
-	for i, text := range k.Names {
+	names, err := parseOptional("names", "name", k.Names, func(text string) (pattern, error) {
 		p, err := parsePattern(text)
-		if err == nil && slices.Contains(parsed.names, p) {
-			err = fmt.Errorf("%q is there more than once", text)
-		}
-		if err == nil && !slices.ContainsFunc(parsed.zones, p.overlaps) {
+		if err == nil && !slices.ContainsFunc(zones, p.overlaps) {
 			err = fmt.Errorf("%q matches no name in the key's zones", text)
 		}
-		if err != nil {
-			return invalid(fmt.Sprintf("names[%d]", i), err)
-		}
-		parsed.names = append(parsed.names, p)
+		return p, err
+	})
+	if err != nil {
+		return Limits{}, err
 	}
-	if k.Types != nil && len(k.Types) == 0 {
-		return invalid("types", errors.New("the list is empty; leave it out to allow every type"))
+	types, err := parseOptional("types", "type", k.Types, wire.ParseType)
+	return Limits{zones, names, types}, err
+}
+
+// parseOptional returns nil for a list that is left out. An empty one could be
+// read as nothing or as everything.
+func parseOptional[T comparable](field, kind string, texts []string, parseOne func(string) (T, error)) ([]T, error) {
+	if texts != nil && len(texts) == 0 {
+		return nil, invalid(field, fmt.Errorf("the list is empty; leave it out to allow every %s", kind))
 	}
-	for i, text := range k.Types {
-		recordType, err := wire.ParseType(text)
-		if err == nil && slices.Contains(parsed.types, recordType) {
-			err = fmt.Errorf("%s is there more than once", text)
+	return parseEach(field, texts, parseOne)
+}
+
+func parseEach[T comparable](field string, texts []string, parseOne func(string) (T, error)) ([]T, error) {
+	var parsed []T
+	for i, text := range texts {
+		one, err := parseOne(text)
+		if err == nil && slices.Contains(parsed, one) {
+			err = fmt.Errorf("%q is there more than once", text)
 		}
 		if err != nil {
-			return invalid(fmt.Sprintf("types[%d]", i), err)
+			return nil, invalid(fmt.Sprintf("%s[%d]", field, i), err)
 		}
-		parsed.types = append(parsed.types, recordType)
+		parsed = append(parsed, one)
 	}
 	return parsed, nil
+}
+
+func invalid(field string, err error) error {
+	return problem.New(problem.Invalid, field, err.Error())
 }
 
 func parsePattern(text string) (pattern, error) {

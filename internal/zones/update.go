@@ -41,9 +41,6 @@ type Step struct {
 type Outcome struct {
 	Code   wire.Code
 	Reason string
-	// IsRepeatable means that the same message gives this outcome every time,
-	// because its signature was not stored. Anyone who saw it can send it again.
-	IsRepeatable bool
 }
 
 func refuse(code wire.Code, reason string, about ...any) *Outcome {
@@ -162,63 +159,75 @@ func parseUpdate(u Update) (parsedUpdate, error) {
 		return parsedUpdate{}, err
 	}
 	parsed := parsedUpdate{zone: zone.Key()}
-	inZone := func(text string) (wire.Name, error) {
-		name, err := wire.ParseName(text)
-		if err != nil {
-			return "", err
-		}
-		if _, ok := name.Key().LabelsBelow(parsed.zone); !ok {
-			return "", fmt.Errorf("%q is not in the zone %q", text, u.Zone)
-		}
-		return name, nil
-	}
 	for _, p := range u.Prerequisites {
-		name, err := inZone(p.Name)
-		if err != nil {
-			return parsedUpdate{}, err
-		}
-		wanted := parsedPrerequisite{condition: p.Condition, name: name.Key()}
-		switch p.Condition {
-		case wire.NameExists, wire.NameIsAbsent:
-		case wire.SetExists, wire.SetIsAbsent:
-			wanted.recordType, err = wire.ParseAnyType(p.Type)
-		case wire.SetHolds:
-			if wanted.recordType, err = wire.ParseAnyType(p.Type); err == nil {
-				wanted.value, err = wire.ParseData(wanted.recordType, p.Value)
-			}
-		default:
-			err = fmt.Errorf("unknown condition %q", p.Condition)
-		}
+		wanted, err := parsePrerequisite(p, parsed.zone)
 		if err != nil {
 			return parsedUpdate{}, err
 		}
 		parsed.prerequisites = append(parsed.prerequisites, wanted)
 	}
 	for _, s := range u.Steps {
-		name, err := inZone(s.Name)
-		if err != nil {
-			return parsedUpdate{}, err
-		}
-		wanted := parsedStep{Step: s, name: name, key: name.Key()}
-		switch s.Action {
-		case wire.DeleteName:
-		case wire.DeleteSet:
-			wanted.recordType, err = wire.ParseAnyType(s.Type)
-		case wire.AddValue, wire.DeleteValue:
-			if s.Action == wire.AddValue && s.ID == "" {
-				err = errors.New("a step that adds a value has no ID")
-			} else if wanted.recordType, err = wire.ParseType(s.Type); err == nil {
-				wanted.value, err = wire.ParseData(wanted.recordType, s.Value)
-			}
-		default:
-			err = fmt.Errorf("unknown action %q", s.Action)
-		}
+		wanted, err := parseStep(s, parsed.zone)
 		if err != nil {
 			return parsedUpdate{}, err
 		}
 		parsed.steps = append(parsed.steps, wanted)
 	}
 	return parsed, nil
+}
+
+func parsePrerequisite(p Prerequisite, zone wire.Name) (parsedPrerequisite, error) {
+	name, err := parseNameIn(zone, p.Name)
+	if err != nil {
+		return parsedPrerequisite{}, err
+	}
+	parsed := parsedPrerequisite{condition: p.Condition, name: name.Key()}
+	switch p.Condition {
+	case wire.NameExists, wire.NameIsAbsent:
+	case wire.SetExists, wire.SetIsAbsent:
+		parsed.recordType, err = wire.ParseAnyType(p.Type)
+	case wire.SetHolds:
+		if parsed.recordType, err = wire.ParseAnyType(p.Type); err == nil {
+			parsed.value, err = wire.ParseData(parsed.recordType, p.Value)
+		}
+	default:
+		err = fmt.Errorf("unknown condition %q", p.Condition)
+	}
+	return parsed, err
+}
+
+func parseStep(s Step, zone wire.Name) (parsedStep, error) {
+	name, err := parseNameIn(zone, s.Name)
+	if err != nil {
+		return parsedStep{}, err
+	}
+	parsed := parsedStep{Step: s, name: name, key: name.Key()}
+	switch s.Action {
+	case wire.DeleteName:
+	case wire.DeleteSet:
+		parsed.recordType, err = wire.ParseAnyType(s.Type)
+	case wire.AddValue, wire.DeleteValue:
+		if s.Action == wire.AddValue && s.ID == "" {
+			err = errors.New("a step that adds a value has no ID")
+		} else if parsed.recordType, err = wire.ParseType(s.Type); err == nil {
+			parsed.value, err = wire.ParseData(parsed.recordType, s.Value)
+		}
+	default:
+		err = fmt.Errorf("unknown action %q", s.Action)
+	}
+	return parsed, err
+}
+
+// parseNameIn takes the zone's name as a Key.
+func parseNameIn(zone wire.Name, text string) (wire.Name, error) {
+	name, err := wire.ParseName(text)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := name.Key().LabelsBelow(zone); !ok {
+		return "", fmt.Errorf("%q is not in the zone %q", text, zone)
+	}
+	return name, nil
 }
 
 // Limits say what the writer of an update may change.
