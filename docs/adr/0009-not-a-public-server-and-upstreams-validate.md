@@ -24,6 +24,6 @@ As long as there is an encrypted upstream, every plain one is left out unless it
 
 ## Consequences
 
-- When every encrypted upstream is down, names outside the cache fail although a plain upstream might answer.
+- When no encrypted upstream answers, names outside the cache fail although a plain upstream might answer.
 - Deleting the last encrypted upstream brings the plain ones that were left out back. Each node logs a warning at its next question to an upstream.
 - If a public domain is signed, clients that validate for themselves reject local overrides of it. That would be true of any server.

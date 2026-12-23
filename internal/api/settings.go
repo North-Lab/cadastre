@@ -177,7 +177,10 @@ func changeClientAccess(ctx context.Context, node *cluster.Node, operation setti
 }
 
 func fromUpstream(u settings.Upstream) Upstream {
-	return Upstream{u.ID, UpstreamSettings{u.Name, u.Address, u.Protocol, u.TLSName, u.Path, u.MixWithEncrypted}, fromOwner(u.Owner)}
+	return Upstream{u.ID, UpstreamSettings{
+		Name: u.Name, Address: u.Address,
+		Protocol: u.Protocol, TLSName: u.TLSName, Path: u.Path, MixWithEncrypted: u.MixWithEncrypted,
+	}, fromOwner(u.Owner)}
 }
 
 func fromClientAccess(a settings.ClientAccess) ClientAccess {

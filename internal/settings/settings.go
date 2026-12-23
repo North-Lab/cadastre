@@ -23,7 +23,7 @@ type Upstream struct {
 	ID               string        `json:"id"`
 	Name             string        `json:"name"`
 	Address          string        `json:"address"`
-	Protocol         wire.Protocol `json:"protocol,omitempty"`
+	Protocol         wire.Protocol `json:"protocol,omitzero"`
 	TLSName          string        `json:"tls_name,omitempty"`
 	Path             string        `json:"path,omitempty"`
 	MixWithEncrypted bool          `json:"mix_with_encrypted,omitempty"`

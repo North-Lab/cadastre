@@ -16,6 +16,10 @@ const (
 	DoH   Protocol = "doh"
 )
 
+// IsZero lets omitzero leave out plain DNS as well as no protocol. Versions that
+// knew only plain DNS assume it, and refuse a protocol in stored data (ADR 0002).
+func (p Protocol) IsZero() bool { return p == "" || p == Plain }
+
 // Server is where and how to ask an upstream. TLSName is the name that its
 // certificate must have, and is empty for plain DNS. Only DoH has a Path.
 type Server struct {

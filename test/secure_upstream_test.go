@@ -157,9 +157,11 @@ func TestDoHUpstreamWithoutHTTP2AnswersManyQuestionsAtOnce(t *testing.T) {
 func TestSlowAnswerDoesNotHoldBackOthersOnItsConnection(t *testing.T) {
 	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
 		arrived, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
 		upstream := startSecureUpstream(t, protocol, tlsName, func(q harness.UpstreamQuery) *dnsmessage.Message {
 			if q.Name() == "slow.example." {
-				close(arrived)
+				// A node asks a silent upstream again.
+				once.Do(func() { close(arrived) })
 				<-release
 			}
 			return answerWith(1)(q)
@@ -241,8 +243,8 @@ func TestCertificateForAnotherNameIsAnErrorAndNothingIsAsked(t *testing.T) {
 			}
 		}
 		plain.requireQueries(t, "while there was an encrypted upstream", 0)
-		requireLogged(t, node, "x509: certificate is valid for")
-		requireLogged(t, node, "an upstream is out of use")
+		node.RequireLogged("x509: certificate is valid for")
+		node.RequireLogged("an upstream is out of use")
 	})
 }
 
@@ -288,7 +290,7 @@ func TestDoHUpstreamIsAskedAtItsPath(t *testing.T) {
 	if got := (clientQuery{name: "www.example."}).ask(t, node); got.RCode != dnsmessage.RCodeServerFailure {
 		t.Errorf("answered %+v", got)
 	}
-	requireLogged(t, node, "HTTP status 404")
+	node.RequireLogged("HTTP status 404")
 }
 
 func TestDoHUpstreamThatAnswersWithAnHTTPErrorIsOutOfUse(t *testing.T) {
@@ -304,12 +306,42 @@ func TestDoHUpstreamThatAnswersWithAnHTTPErrorIsOutOfUse(t *testing.T) {
 	for _, name := range []string{"first.example.", "later.example."} {
 		requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.2")
 	}
-	requireLogged(t, node, "an upstream is out of use")
+	node.RequireLogged("an upstream is out of use")
 	for line := range strings.Lines(node.Log()) {
 		if strings.Contains(line, "an upstream is out of use") && !strings.Contains(line, "HTTP status 404") {
 			t.Errorf("the log does not give the HTTP status: %s", line)
 		}
 	}
+}
+
+func TestTruncatedAnswerFromAnEncryptedUpstreamIsNotUsed(t *testing.T) {
+	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
+		truncating := startSecureUpstream(t, protocol, tlsName, func(q harness.UpstreamQuery) *dnsmessage.Message {
+			m := answerWith(1)(q)
+			m.Truncated = true
+			return m
+		})
+		working := startSecureUpstream(t, protocol, tlsName, answerWith(2))
+		node := startTrusting(t, truncating, working)
+		createUpstreamWith(t, node, truncating.settings("1"))
+		createUpstreamWith(t, node, working.settings("2"))
+		requireAnswer(t, clientQuery{name: "www.example."}.ask(t, node), "www.example. 60 A 192.0.2.2")
+		truncating.requireQueries(t, "a truncated answer", 1)
+	})
+}
+
+func TestDoHAnswerThatIsNotADNSMessageIsNotUsed(t *testing.T) {
+	t.Parallel()
+	portal := startSecureUpstream(t, "doh", tlsName, answerWith(1))
+	contentType := "text/html"
+	portal.ContentType.Store(&contentType)
+	working := startSecureUpstream(t, "doh", tlsName, answerWith(2))
+	node := startTrusting(t, portal, working)
+	createUpstreamWith(t, node, portal.settings("1"))
+	createUpstreamWith(t, node, working.settings("2"))
+	requireAnswer(t, clientQuery{name: "www.example."}.ask(t, node), "www.example. 60 A 192.0.2.2")
+	portal.requireQueries(t, "an answer of another type", 1)
+	node.RequireLogged("it answered with the type")
 }
 
 func TestFailingUpstreamIsOutOfUseUntilItRecovers(t *testing.T) {
@@ -367,18 +399,7 @@ func TestFailingUpstreamIsOutOfUseUntilItRecovers(t *testing.T) {
 				clientQuery{name: fmt.Sprintf("after%d.example.", i)}.ask(t, node)
 				time.Sleep(20 * time.Millisecond)
 			}
-			requireLogged(t, node, "an upstream is in use again")
+			node.RequireLogged("an upstream is in use again")
 		})
-	}
-}
-
-// requireLogged waits for the text, because the log arrives through a pipe.
-func requireLogged(t *testing.T, node *harness.Node, text string) {
-	t.Helper()
-	for start := time.Now(); !strings.Contains(node.Log(), text); time.Sleep(5 * time.Millisecond) {
-		if time.Since(start) > 10*time.Second {
-			t.Errorf("the log does not have %q", text)
-			return
-		}
 	}
 }

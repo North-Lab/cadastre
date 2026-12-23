@@ -29,6 +29,8 @@ type SecureUpstream struct {
 	Address string
 	// Age is how many seconds a DoH upstream says its answers were in an HTTP cache.
 	Age atomic.Int32
+	// ContentType is what a DoH upstream says its answers are, if it is not a DNS message.
+	ContentType atomic.Pointer[string]
 	// HandshakeDelay is how many nanoseconds pass before the TLS handshake of a new connection.
 	HandshakeDelay atomic.Int64
 
@@ -174,7 +176,11 @@ func (u *SecureUpstream) dohHandler(t *testing.T, respond func(network string, c
 			<-r.Context().Done()
 			return
 		}
-		w.Header().Set("Content-Type", dnsMessageType)
+		contentType := dnsMessageType
+		if other := u.ContentType.Load(); other != nil {
+			contentType = *other
+		}
+		w.Header().Set("Content-Type", contentType)
 		if age := u.Age.Load(); age > 0 {
 			w.Header().Set("Age", strconv.Itoa(int(age)))
 		}

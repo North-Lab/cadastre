@@ -249,13 +249,13 @@ func TestFloodedCacheTakesNoMoreMemoryThanItsLimit(t *testing.T) {
 func TestOnlyUpstreamIsStillAskedWhileItIsOutOfUse(t *testing.T) {
 	t.Parallel()
 	server, answered := startFlaky(t)
-	var log lockedBuffer
+	var log harness.LogBuffer
 	a := answererOf(t, &log, server)
 	a.attemptTimeout, a.upstreams.checkTimeout = 300*time.Millisecond, 300*time.Millisecond
 	if got := a.Answer(question("lost.example.")); got.Code != wire.ServerFailure {
 		t.Fatalf("answered %+v", got)
 	}
-	log.require(t, "an upstream is out of use")
+	log.Require(t, "an upstream is out of use")
 	requireAnswer(t, a, "www.example.")
 	if got := answered.Load(); got != 1 {
 		t.Errorf("it answered %d questions, want 1", got)
@@ -320,7 +320,7 @@ func TestUpstreamThatPassesChecksButIgnoresQuestionsStaysOutOfUseForLonger(t *te
 		ignored.Add(1)
 		return nil
 	})
-	var log lockedBuffer
+	var log harness.LogBuffer
 	a := answererOf(t, &log, deaf, startWorking(t))
 	a.attemptTimeout = 300 * time.Millisecond
 	for i, start := 0, time.Now(); !strings.Contains(log.String(), "out of use"); i++ {
@@ -336,6 +336,37 @@ func TestUpstreamThatPassesChecksButIgnoresQuestionsStaysOutOfUseForLonger(t *te
 	}
 	if got := ignored.Load(); got != before {
 		t.Errorf("it was asked %d more questions", got-before)
+	}
+}
+
+func TestUpstreamThatIgnoresAQuestionNowAndThenIsNotHeldOutOfUse(t *testing.T) {
+	t.Parallel()
+	var answered atomic.Int32
+	lossy := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if strings.HasPrefix(q.Name(), "lost") {
+			return nil
+		}
+		if !q.IsCheck() {
+			answered.Add(1)
+		}
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+	var log harness.LogBuffer
+	a := answererOf(t, &log, lossy, startWorking(t))
+	a.attemptTimeout = 300 * time.Millisecond
+	for round := range maxIgnored + 1 {
+		requireAnswer(t, a, fmt.Sprintf("lost%d.example.", round))
+		before := answered.Load()
+		for i, start := 0, time.Now(); answered.Load() == before; i++ {
+			if time.Since(start) > 30*time.Second {
+				t.Fatalf("after %d ignored questions it is not asked again", round+1)
+			}
+			requireAnswer(t, a, fmt.Sprintf("www%d-%d.example.", round, i))
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if strings.Contains(log.String(), errIgnores.Error()) {
+		t.Errorf("it was held out of use: %s", log.String())
 	}
 }
 
@@ -390,7 +421,7 @@ func TestLosingTheLastEncryptedUpstreamIsLoggedOnce(t *testing.T) {
 	encrypted.Protocol, encrypted.TLSName = wire.DoT, "dns.example"
 	var servers atomic.Pointer[[]wire.Server]
 	servers.Store(&[]wire.Server{working})
-	var log lockedBuffer
+	var log harness.LogBuffer
 	a := New(t.Context(), func() []wire.Server { return *servers.Load() }, slog.New(slog.NewTextHandler(&log, nil)))
 	requireAnswer(t, a, "plain.example.")
 	servers.Store(&[]wire.Server{encrypted, working})
@@ -404,31 +435,5 @@ func TestLosingTheLastEncryptedUpstreamIsLoggedOnce(t *testing.T) {
 	}
 	if logged := strings.Count(log.String(), warning); logged != 1 {
 		t.Errorf("it was logged %d times, want once: %s", logged, log.String())
-	}
-}
-
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-func (l *lockedBuffer) require(t *testing.T, text string) {
-	t.Helper()
-	for start := time.Now(); !strings.Contains(l.String(), text); time.Sleep(5 * time.Millisecond) {
-		if time.Since(start) > 30*time.Second {
-			t.Fatalf("the log does not have %q: %s", text, l.String())
-		}
 	}
 }
