@@ -12,13 +12,13 @@ import (
 )
 
 const dashboardToken = `
-resource "cadastre_token" "dashboard" {
+resource "cadastre_api_token" "dashboard" {
   name       = "dashboard"
   role       = "read-only"
   expires_at = "2999-01-31T00:00:00.0+01:00"
 }
 output "value" {
-  value     = cadastre_token.dashboard.value
+  value     = cadastre_api_token.dashboard.value
   sensitive = true
 }
 `
@@ -48,14 +48,24 @@ func TestTofuManagesTokens(t *testing.T) {
 	tofu.Write(strings.NewReplacer(`"dashboard"
   role`, `"grafana"
   role`, "2999", "2998", "read-only", "admin").Replace(dashboardToken))
-	requirePlan(t, tofu, map[string]string{"cadastre_token.dashboard": "update"})
+	requirePlan(t, tofu, map[string]string{"cadastre_api_token.dashboard": "update"})
 	tofu.Apply()
-	want := client.Token{Id: before[0].Id, Name: "grafana", Role: "admin", ExpiresAt: "2998-01-31T00:00:00.0+01:00"}
+	want := client.APIToken{Id: before[0].Id, Name: "grafana", Role: "admin", ExpiresAt: "2998-01-31T00:00:00.0+01:00"}
 	if after, _ := listTokens(t, node); len(after) != 1 || after[0] != want {
 		t.Errorf("the tokens are %+v, want %+v", after, want)
 	}
 	if tokenOutput(t, tofu) != value {
 		t.Error("the value changed")
+	}
+
+	if response, err := node.AdminClient().DeleteApiTokenWithResponse(t.Context(), want.Id); err != nil || response.StatusCode() != http.StatusNoContent {
+		t.Fatalf("revoking answered %v, %v", response, err)
+	}
+	requirePlan(t, tofu, map[string]string{"cadastre_api_token.dashboard": "create"})
+	tofu.Apply()
+	renewed := tokenOutput(t, tofu)
+	if code := statusCodeWith(t, node, renewed); renewed == value || code != http.StatusOK {
+		t.Errorf("after a revocation outside OpenTofu, the token is new: %v, and gets %d", renewed != value, code)
 	}
 
 	tofu.MustRun("destroy", "-auto-approve")
@@ -72,17 +82,17 @@ func TestTofuRefusesATokenThatExistsUntilItIsImported(t *testing.T) {
 		t.Errorf("creating it again: %+v", errs)
 	}
 	for _, id := range []string{"dashboard", token.Id} {
-		tofu.MustRun("import", "cadastre_token.dashboard", id)
+		tofu.MustRun("import", "cadastre_api_token.dashboard", id)
 		tofu.Apply()
-		tofu.MustRun("state", "rm", "cadastre_token.dashboard")
+		tofu.MustRun("state", "rm", "cadastre_api_token.dashboard")
 	}
-	tofu.MustRun("import", "cadastre_token.dashboard", "dashboard")
+	tofu.MustRun("import", "cadastre_api_token.dashboard", "dashboard")
 	tofu.Write(strings.Replace(dashboardToken, "2999", "2998", 1))
 	tofu.Apply()
 	if code := statusCodeWith(t, node, token.Value); code != http.StatusOK {
 		t.Errorf("after the import the token gets %d", code)
 	}
-	if result := tofu.Run("import", "-no-color", "cadastre_token.other", "none"); result.Code == 0 {
+	if result := tofu.Run("import", "-no-color", "cadastre_api_token.other", "none"); result.Code == 0 {
 		t.Error("a token that does not exist was imported")
 	}
 }
@@ -130,12 +140,18 @@ func TestTofuLogsInWithAToken(t *testing.T) {
 
 	// A setting in the block wins over both variables.
 	tofu.Setenv("CADASTRE_TOKEN", "wrong")
-	tofu.Write(homeZone + `
+	tofu.Setenv("CADASTRE_PASSWORD", "wrong")
+	for _, setting := range []string{
+		`token = "` + admin.Value + `"`,
+		`password = "` + harness.AdminPassword + `"`,
+	} {
+		tofu.Write(homeZone + `
 provider "cadastre" {
-  token = "` + admin.Value + `"
+  ` + setting + `
 }
 `)
-	tofu.RequireEmptyPlan()
+		tofu.RequireEmptyPlan()
+	}
 }
 
 func TestTofuPlansNoReplacementOfATokenWhoseExpiryHasPassed(t *testing.T) {
@@ -147,9 +163,9 @@ func TestTofuPlansNoReplacementOfATokenWhoseExpiryHasPassed(t *testing.T) {
 	for statusCodeWith(t, node, token.Value) != http.StatusUnauthorized {
 		time.Sleep(20 * time.Millisecond)
 	}
-	tofu.MustRun("import", "cadastre_token.dashboard", "dashboard")
+	tofu.MustRun("import", "cadastre_api_token.dashboard", "dashboard")
 	tofu.Apply()
-	if errs := tofu.Refused("plan", "-replace=cadastre_token.dashboard"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "has passed") {
+	if errs := tofu.Refused("plan", "-replace=cadastre_api_token.dashboard"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "has passed") {
 		t.Errorf("replacing it: %+v", errs)
 	}
 }

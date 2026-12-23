@@ -24,9 +24,9 @@ const shortly = 5 * time.Second
 
 func inAnHour() string { return time.Now().Add(time.Hour).Format(time.RFC3339) }
 
-func createToken(t *testing.T, node *harness.Node, name string, role client.TokenSettingsRole, expiresAt string) client.CreatedToken {
+func createToken(t *testing.T, node *harness.Node, name string, role client.APITokenSettingsRole, expiresAt string) client.CreatedAPIToken {
 	t.Helper()
-	response, err := node.AdminClient().CreateTokenWithResponse(t.Context(), client.TokenSettings{Name: name, Role: role, ExpiresAt: expiresAt})
+	response, err := node.AdminClient().CreateApiTokenWithResponse(t.Context(), client.APITokenSettings{Name: name, Role: role, ExpiresAt: expiresAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +36,9 @@ func createToken(t *testing.T, node *harness.Node, name string, role client.Toke
 	return *response.JSON201
 }
 
-func listTokens(t *testing.T, node *harness.Node) ([]client.Token, string) {
+func listTokens(t *testing.T, node *harness.Node) ([]client.APIToken, string) {
 	t.Helper()
-	response, err := node.AdminClient().ListTokensWithResponse(t.Context())
+	response, err := node.AdminClient().ListApiTokensWithResponse(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,9 +65,9 @@ func TestTokenValueIsShownOnceAndStoredOnlyAsAHash(t *testing.T) {
 	if !regexp.MustCompile(`^cadastre_[A-Z2-7]{26}$`).MatchString(created.Value) {
 		t.Errorf("the value %q does not have the documented form", created.Value)
 	}
-	want := client.Token{Id: created.Id, Name: "OpenTofu", Role: "admin", ExpiresAt: expiry}
+	want := client.APIToken{Id: created.Id, Name: "OpenTofu", Role: "admin", ExpiresAt: expiry}
 
-	read, err := node.AdminClient().GetTokenWithResponse(t.Context(), created.Id)
+	read, err := node.AdminClient().GetApiTokenWithResponse(t.Context(), created.Id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestTokenValueIsShownOnceAndStoredOnlyAsAHash(t *testing.T) {
 		t.Errorf("the token reads as %s: %s", read.Status(), read.Body)
 	}
 	list, listed := listTokens(t, node)
-	if !reflect.DeepEqual(list, []client.Token{want}) {
+	if !reflect.DeepEqual(list, []client.APIToken{want}) {
 		t.Errorf("the tokens are %+v, want %+v", list, want)
 	}
 	random := strings.TrimPrefix(created.Value, "cadastre_")
@@ -107,9 +107,9 @@ func TestTokenIsNotCreatedTwice(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	api := node.AdminClient()
-	settings := client.TokenSettings{Name: "tool", Role: "admin", ExpiresAt: inAnHour()}
+	settings := client.APITokenSettings{Name: "tool", Role: "admin", ExpiresAt: inAnHour()}
 	first := createToken(t, node, settings.Name, settings.Role, settings.ExpiresAt)
-	again, err := api.CreateTokenWithResponse(t.Context(), settings)
+	again, err := api.CreateApiTokenWithResponse(t.Context(), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,18 +125,21 @@ func TestInvalidTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	for name, test := range map[string]struct {
-		settings client.TokenSettings
+		settings client.APITokenSettings
 		location string
 	}{
-		"no name":              {client.TokenSettings{Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
-		"a line break in name": {client.TokenSettings{Name: "a\nb", Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
-		"unknown role":         {client.TokenSettings{Name: "a", Role: "root", ExpiresAt: inAnHour()}, "body.role"},
-		"no time":              {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "tomorrow"}, "body.expires_at"},
-		"a time in the past":   {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2020-01-01T00:00:00Z"}, "body.expires_at"},
-		"an hour of one digit": {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T1:00:00Z"}, "body.expires_at"},
-		"a comma in a time":    {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T01:00:00,5Z"}, "body.expires_at"},
+		"no name":              {client.APITokenSettings{Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
+		"a line break in name": {client.APITokenSettings{Name: "a\nb", Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
+		"a name too long":      {client.APITokenSettings{Name: strings.Repeat("a", 101), Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
+		"a leading space":      {client.APITokenSettings{Name: " a", Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
+		"a trailing space":     {client.APITokenSettings{Name: "a ", Role: "admin", ExpiresAt: inAnHour()}, "body.name"},
+		"unknown role":         {client.APITokenSettings{Name: "a", Role: "root", ExpiresAt: inAnHour()}, "body.role"},
+		"no time":              {client.APITokenSettings{Name: "a", Role: "admin", ExpiresAt: "tomorrow"}, "body.expires_at"},
+		"a time in the past":   {client.APITokenSettings{Name: "a", Role: "admin", ExpiresAt: "2020-01-01T00:00:00Z"}, "body.expires_at"},
+		"an hour of one digit": {client.APITokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T1:00:00Z"}, "body.expires_at"},
+		"a comma in a time":    {client.APITokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T01:00:00,5Z"}, "body.expires_at"},
 	} {
-		response, err := node.AdminClient().CreateTokenWithResponse(t.Context(), test.settings)
+		response, err := node.AdminClient().CreateApiTokenWithResponse(t.Context(), test.settings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,6 +150,7 @@ func TestInvalidTokenIsRefused(t *testing.T) {
 	if tokens, _ := listTokens(t, node); len(tokens) != 0 {
 		t.Errorf("there are tokens: %+v", tokens)
 	}
+	createToken(t, node, strings.Repeat("é", 100), "admin", inAnHour())
 }
 
 func TestRevokedTokenStopsWorkingAtOnce(t *testing.T) {
@@ -156,7 +160,7 @@ func TestRevokedTokenStopsWorkingAtOnce(t *testing.T) {
 	if code := statusCodeWith(t, node, token.Value); code != http.StatusOK {
 		t.Fatalf("the token gets %d", code)
 	}
-	if response, err := node.AdminClient().DeleteTokenWithResponse(t.Context(), token.Id); err != nil || response.StatusCode() != http.StatusNoContent {
+	if response, err := node.AdminClient().DeleteApiTokenWithResponse(t.Context(), token.Id); err != nil || response.StatusCode() != http.StatusNoContent {
 		t.Fatalf("revoking answered %v, %v", response, err)
 	}
 	if code := statusCodeWith(t, node, token.Value); code != http.StatusUnauthorized {
@@ -198,22 +202,22 @@ func TestReplacedTokenKeepsItsValueAndGetsTheNewSettings(t *testing.T) {
 	node := harness.Start(t, harness.NewConfig(t))
 	token := createToken(t, node, "tool", "admin", inAnHour())
 	createToken(t, node, "other", "admin", inAnHour())
-	replace := func(id string, settings client.TokenSettings) *client.ReplaceTokenResponse {
+	replace := func(id string, settings client.APITokenSettings) *client.ReplaceApiTokenResponse {
 		t.Helper()
-		response, err := node.AdminClient().ReplaceTokenWithResponse(t.Context(), id, settings)
+		response, err := node.AdminClient().ReplaceApiTokenWithResponse(t.Context(), id, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return response
 	}
-	settings := client.TokenSettings{Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
-	want := client.Token{Id: token.Id, Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
+	settings := client.APITokenSettings{Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
+	want := client.APIToken{Id: token.Id, Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
 	for range 2 {
 		if got := replace(token.Id, settings); got.JSON200 == nil || *got.JSON200 != want {
 			t.Errorf("replacing answered %s: %s", got.Status(), got.Body)
 		}
 	}
-	response, err := node.Client(harness.WithToken(token.Value)).DeleteTokenWithResponse(t.Context(), token.Id)
+	response, err := node.Client(harness.WithToken(token.Value)).DeleteApiTokenWithResponse(t.Context(), token.Id)
 	if err != nil || response.StatusCode() != http.StatusForbidden {
 		t.Errorf("a token that became read-only changed something: %v, %v", response, err)
 	}
@@ -243,13 +247,13 @@ func TestExpiredTokenCanBeRenamedAndExtended(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	for _, test := range []struct {
-		settings client.TokenSettings
+		settings client.APITokenSettings
 		code     int
 	}{
-		{client.TokenSettings{Name: "renamed", Role: "admin", ExpiresAt: expiry}, http.StatusUnauthorized},
-		{client.TokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}, http.StatusOK},
+		{client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: expiry}, http.StatusUnauthorized},
+		{client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}, http.StatusOK},
 	} {
-		response, err := node.AdminClient().ReplaceTokenWithResponse(t.Context(), token.Id, test.settings)
+		response, err := node.AdminClient().ReplaceApiTokenWithResponse(t.Context(), token.Id, test.settings)
 		if err != nil || response.JSON200 == nil {
 			t.Fatalf("replacing answered %v, %v", response, err)
 		}

@@ -23,15 +23,15 @@ The API is described by an OpenAPI document committed to the repo. The Go client
 
 Two rules hold for every resource of the provider:
 
-- **It checks a configuration with the node's own rules.** The provider reaches a node only through the client, but it also links the server's validation (`Check` in `internal/zones`), so that a mistake shows in the plan. OpenTofu usually deletes the old object of a replacement first, so a mistake that only the node found would come after the deletion. The node still checks every change.
-- **It never adopts an object that exists.** A creation that finds the same object answers 200 instead of 201, and the provider refuses it and asks for an import or a `moved` block. If it adopted the object, renaming a resource's block could delete the live object while the apply succeeds, because both blocks would hold the same one. Owners (ADR 0004) do not change this: both blocks have the same owner, OpenTofu.
+- **It checks a configuration with the node's own rules.** The provider reaches a node only through the client, but it also links the server's validation (`Check` in `internal/zones` and `internal/tokens`), so that a mistake shows in the plan. OpenTofu usually deletes the old object of a replacement first, so a mistake that only the node found would come after the deletion. The node still checks every change.
+- **It never adopts an object that exists.** A creation that finds the same object answers 200 instead of 201, or 409 for an API token, and the provider refuses it. For a 200 it asks for an import or a `moved` block. If it adopted the object, renaming a resource's block could delete the live object while the apply succeeds, because both blocks would hold the same one. Owners (ADR 0004) do not change this: both blocks have the same owner, OpenTofu.
 
 RFC 2136 updates stay a supported way to write records beside it, so external-dns and the `hashicorp/dns` provider keep working.
 
 ## Consequences
 
 - The provider's rules are those of the version it was built from. One older than the node refuses types and values that only the node knows, so build both from the same version, and upgrade the provider with the nodes.
-- A creation that commits but whose answer is lost, in a timeout for example, leaves an object that OpenTofu does not know. The API can repeat the request safely, but the next apply refuses until someone imports the object.
+- A creation that commits but whose answer is lost, in a timeout for example, leaves an object that OpenTofu does not know. The API can repeat the request safely, except for an API token, but the next apply refuses until someone imports the object. An API token's value is lost with the answer, so delete the token instead.
 
 ## Considered options
 

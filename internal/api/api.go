@@ -3,12 +3,16 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 type Options struct {
@@ -119,4 +123,30 @@ func registerProtected[I, O any](api huma.API, operation huma.Operation, handler
 		operation.Errors = append(operation.Errors, http.StatusForbidden)
 	}
 	huma.Register(api, operation, handler)
+}
+
+func newID() string { return strings.ToLower(rand.Text()) }
+
+func toHTTP(err error) error {
+	var refusal *problem.Problem
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, cluster.ErrUnavailable):
+		return huma.Error503ServiceUnavailable(err.Error())
+	case !errors.As(err, &refusal):
+		return err
+	}
+	var details []error
+	if refusal.Field != "" {
+		details = append(details, &huma.ErrorDetail{Location: "body." + refusal.Field, Message: refusal.Reason})
+	}
+	switch refusal.Kind {
+	case problem.NotFound:
+		return huma.Error404NotFound(refusal.Reason, details...)
+	case problem.Conflict:
+		return huma.Error409Conflict(refusal.Reason, details...)
+	default:
+		return huma.Error422UnprocessableEntity(refusal.Reason, details...)
+	}
 }

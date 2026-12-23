@@ -3,6 +3,7 @@ package api_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -69,10 +70,12 @@ func TestFailedLoginsWaitLongerAndLongerButNeverForGood(t *testing.T) {
 		if guesses > maxGuesses {
 			t.Errorf("%d passwords were checked in an hour", guesses)
 		}
-		for i, wait := range waits {
-			if wait > time.Minute || i > 0 && wait < waits[i-1] {
-				t.Fatalf("the waits are %v", waits)
-			}
+		want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
+		for len(want) < len(waits) {
+			want = append(want, time.Minute)
+		}
+		if !slices.Equal(waits, want) {
+			t.Errorf("the waits are %v, want %v", waits, want)
 		}
 
 		login(attacker, "guess")

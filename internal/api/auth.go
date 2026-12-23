@@ -19,9 +19,6 @@ const (
 	emergencyAdminUser   = "admin"
 	emergencyAdminScheme = "emergencyAdmin"
 	apiTokenScheme       = "apiToken"
-	// Checking a password is slow on purpose. This keeps strangers' guesses
-	// from taking every CPU away from DNS. It must stay 1, which also protects logins.
-	concurrentPasswordChecks = 1
 )
 
 // publicOperations need no credentials. Each is a method and a path.
@@ -52,13 +49,18 @@ type authenticator struct {
 	node               *cluster.Node
 	emergencyAdminHash string
 	public             publicOperations
-	checks             chan struct{}
-	// logins belongs to whoever holds the one place in checks.
-	logins throttle
+	// loginTurn is a lock that a request can stop waiting for. It guards logins,
+	// and because checking a password is slow on purpose, it also keeps
+	// strangers' guesses from taking every CPU away from DNS.
+	loginTurn chan struct{}
+	logins    throttle
 }
 
 func newAuthenticator(options Options, public publicOperations) *authenticator {
-	return &authenticator{options.Node, options.EmergencyAdminHash, public, make(chan struct{}, concurrentPasswordChecks), throttle{}}
+	return &authenticator{
+		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, public: public,
+		loginTurn: make(chan struct{}, 1), logins: throttle{},
+	}
 }
 
 // require wraps the whole router, so an unknown path also answers 401 and a
@@ -127,8 +129,8 @@ func (a *authenticator) checkEmergencyAdmin(r *http.Request) huma.StatusError {
 		return errUnauthorized
 	}
 	select {
-	case a.checks <- struct{}{}:
-		defer func() { <-a.checks }()
+	case a.loginTurn <- struct{}{}:
+		defer func() { <-a.loginTurn }()
 	case <-r.Context().Done():
 		return errUnauthorized
 	}

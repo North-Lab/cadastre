@@ -19,9 +19,9 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown kind":            `{"leases":{}}`,
 		"unknown operation":       `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
 		"missing object":          `{"zones":{"operation":"create-zone"}}`,
-		"unknown token operation": `{"tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
-		"missing token":           `{"tokens":{"operation":"delete-token"}}`,
-		"token without a hash":    `{"tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
+		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
+		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

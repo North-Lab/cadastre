@@ -198,12 +198,37 @@ func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 	return apply[zones.Change](n, logEntry{Zones: &change})
 }
 
-// ChangeTokens does for the API tokens what ChangeZones does for the zones.
+// ChangeTokens does for the API tokens what ChangeZones does for the zones. It
+// also refuses a new or changed expiry that has passed, which a node that
+// applies the change later cannot check.
 func (n *Node) ChangeTokens(change tokens.Change) (tokens.Change, error) {
 	if err := change.Check(); err != nil {
 		return tokens.Change{}, err
 	}
+	if err := n.checkNewExpiry(change); err != nil {
+		return tokens.Change{}, err
+	}
 	return apply[tokens.Change](n, logEntry{Tokens: &change})
+}
+
+func (n *Node) checkNewExpiry(change tokens.Change) error {
+	switch change.Operation {
+	case tokens.DeleteToken:
+		return nil
+	case tokens.ReplaceToken:
+		store, err := n.Tokens()
+		if err != nil {
+			return err
+		}
+		existing, err := store.Token(change.Token.ID)
+		if err != nil {
+			return err
+		}
+		if change.Token.ExpiresAt == existing.ExpiresAt {
+			return nil
+		}
+	}
+	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
 }
 
 // apply returns the change as this node applied it. C is the type of the field

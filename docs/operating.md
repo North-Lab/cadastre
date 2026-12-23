@@ -77,7 +77,7 @@ curl --user admin https://dns-1.example.com:8443/v1/status
 Give each tool its own token, so that it gets only the role it needs and you can revoke it alone. From a new node to OpenTofu takes one request as the emergency admin:
 
 ```sh
-curl --user admin --json '{"name": "opentofu", "role": "admin", "expires_at": "2027-12-31T00:00:00Z"}' https://dns-1.example.com:8443/v1/tokens
+curl --user admin --json '{"name": "opentofu", "role": "admin", "expires_at": "2027-12-31T00:00:00Z"}' https://dns-1.example.com:8443/v1/api-tokens
 ```
 
 The answer has the token in `value`, and nothing shows it again: Cadastre keeps only its hash. Store it in your password manager, then [use OpenTofu](#use-opentofu) with it in `CADASTRE_TOKEN`. Other tools send it as a bearer token:
@@ -94,7 +94,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
-**Revoke** a token with `DELETE` on `/v1/tokens/TOKEN_ID`. It stops working at once.
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once.
 
 **Lost answers.** Creating a token with a name that exists is refused with 409, even with the same settings, because its value cannot be shown again. If you lost the value, delete the token and create it again.
 
@@ -102,9 +102,15 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 ## Failed logins
 
-After five wrong passwords for the emergency admin from one address, each further one makes that address wait before its next login: 1 second at first, doubling up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
+The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. All clients behind one proxy count as one address. If something at your address keeps sending a wrong password, stop it or log in from elsewhere. API tokens are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens are not affected.
+
+Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
+
+```sh
+curl --user admin --resolve dns-1.example.com:8443:127.0.0.1 https://dns-1.example.com:8443/v1/status
+```
 
 ## Create a zone
 
@@ -208,14 +214,14 @@ Give either a token or a password. One in the provider block wins over both envi
 **API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
 
 ```hcl
-resource "cadastre_token" "dashboard" {
+resource "cadastre_api_token" "dashboard" {
   name       = "dashboard"
   role       = "read-only"
   expires_at = "2027-12-31T00:00:00Z"
 }
 ```
 
-OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
+OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
 
 Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
@@ -228,7 +234,7 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 ```sh
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
-tofu import cadastre_token.dashboard dashboard
+tofu import cadastre_api_token.dashboard dashboard
 ```
 
 An ID works in place of the name of a zone or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.

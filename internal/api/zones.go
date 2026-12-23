@@ -2,17 +2,13 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"net/http"
 	"reflect"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
-	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -245,32 +241,6 @@ func fromZone(z zones.Zone) Zone {
 
 func fromRecordSet(set zones.RecordSet) RecordSet {
 	return RecordSet{set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values}}
-}
-
-func newID() string { return strings.ToLower(rand.Text()) }
-
-func toHTTP(err error) error {
-	var refusal *problem.Problem
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, cluster.ErrUnavailable):
-		return huma.Error503ServiceUnavailable(err.Error())
-	case !errors.As(err, &refusal):
-		return err
-	}
-	var details []error
-	if refusal.Field != "" {
-		details = append(details, &huma.ErrorDetail{Location: "body." + refusal.Field, Message: refusal.Reason})
-	}
-	switch refusal.Kind {
-	case problem.NotFound:
-		return huma.Error404NotFound(refusal.Reason, details...)
-	case problem.Conflict:
-		return huma.Error409Conflict(refusal.Reason, details...)
-	default:
-		return huma.Error422UnprocessableEntity(refusal.Reason, details...)
-	}
 }
 
 func (s SOA) toZones() zones.SOA {

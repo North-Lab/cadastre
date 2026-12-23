@@ -167,7 +167,7 @@ func TestSnapshotWithAFaultChangesNothing(t *testing.T) {
 	t.Parallel()
 	state := newState()
 	const zone = `{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"serial":1},"record_sets":[]}`
-	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[` + zone + `],"tokens":[{"id":"t"}]}`))); err == nil {
+	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[` + zone + `],"api_tokens":[{"id":"t"}]}`))); err == nil {
 		t.Error("a snapshot with an invalid token was restored")
 	}
 	if got := state.zones.Zones(); len(got) != 0 {

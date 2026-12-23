@@ -93,13 +93,6 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 	address := setting("url", config.URL, urlVariable)
 	token := setting("token", config.Token, tokenVariable)
 	password := setting("password", config.Password, passwordVariable)
-	// What the block says wins over both variables.
-	if config.Token.IsNull() && !config.Password.IsNull() {
-		token = ""
-	}
-	if config.Password.IsNull() && !config.Token.IsNull() {
-		password = ""
-	}
 	certificateFile := setting("ca_certificate_file", config.CACertificateFile, certificateVariable)
 	if resp.Diagnostics.HasError() {
 		return
@@ -110,15 +103,7 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		resp.Diagnostics.AddAttributeError(path.Root("url"), "The API's address is missing or invalid",
 			fmt.Sprintf("Set url or %s to an address such as https://192.0.2.1:8443.", urlVariable))
 	}
-	const eitherOne = "Set token or " + tokenVariable + " to an API token, or password or " + passwordVariable + " to the emergency admin's password."
-	switch {
-	case token != "" && password != "":
-		resp.Diagnostics.AddAttributeError(path.Root("token"), "There are both a token and a password", eitherOne)
-	case token == "" && password == "" && !config.Token.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("token"), "The token is empty", eitherOne)
-	case token == "" && password == "":
-		resp.Diagnostics.AddAttributeError(path.Root("password"), "The credentials are missing", eitherOne)
-	}
+	login := chooseCredentials(config, credentials{token, password}, &resp.Diagnostics)
 	roots, err := trustedRoots(certificateFile)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("ca_certificate_file"), "The CA certificate cannot be used", err.Error())
@@ -136,20 +121,46 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 			// Go would send the credentials along, even to http on the same host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}),
-		client.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
-			if token != "" {
-				r.Header.Set("Authorization", "Bearer "+token)
-				return nil
-			}
-			r.SetBasicAuth(emergencyAdminUser, password)
-			return nil
-		}))
+		client.WithRequestEditorFn(login.authorize))
 	if err != nil {
 		resp.Diagnostics.AddError("The API client cannot be made", err.Error())
 		return
 	}
 	resp.ResourceData = api
 	resp.DataSourceData = api
+}
+
+// credentials holds a token or the emergency admin's password.
+type credentials struct{ token, password string }
+
+// chooseCredentials picks the one to use from what the block and the variables
+// gave. One in the block wins over both variables.
+func chooseCredentials(config providerModel, given credentials, diags *diag.Diagnostics) credentials {
+	if config.Token.IsNull() && !config.Password.IsNull() {
+		given.token = ""
+	}
+	if config.Password.IsNull() && !config.Token.IsNull() {
+		given.password = ""
+	}
+	const eitherOne = "Set token or " + tokenVariable + " to an API token, or password or " + passwordVariable + " to the emergency admin's password."
+	switch {
+	case given.token != "" && given.password != "":
+		diags.AddAttributeError(path.Root("token"), "There are both a token and a password", eitherOne)
+	case given.token == "" && given.password == "" && !config.Token.IsNull():
+		diags.AddAttributeError(path.Root("token"), "The token is empty", eitherOne)
+	case given.token == "" && given.password == "":
+		diags.AddAttributeError(path.Root("password"), "The credentials are missing", eitherOne)
+	}
+	return given
+}
+
+func (c credentials) authorize(_ context.Context, r *http.Request) error {
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
+	} else {
+		r.SetBasicAuth(emergencyAdminUser, c.password)
+	}
+	return nil
 }
 
 // trustedRoots returns nil, which means the system's certificates, without a file.

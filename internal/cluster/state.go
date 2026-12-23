@@ -36,7 +36,7 @@ func (s *replicatedState) unreadable() error {
 // logEntry is one change to the replicated state. Exactly one field is set.
 type logEntry struct {
 	Zones  *zones.Change  `json:"zones,omitempty"`
-	Tokens *tokens.Change `json:"tokens,omitempty"`
+	Tokens *tokens.Change `json:"api_tokens,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -47,7 +47,7 @@ type result struct {
 
 type snapshot struct {
 	Zones  zones.Snapshot  `json:"zones"`
-	Tokens tokens.Snapshot `json:"tokens"`
+	Tokens tokens.Snapshot `json:"api_tokens"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
