@@ -147,17 +147,40 @@ func (d Data) Canonical() string {
 		// The library reads some values that end too early, but does not pack them.
 		return malformedText(canonical)
 	}
-	const rootAndFields = 1 + 10
-	data := message[dns.MsgPrefixSize+dns.MsgHeaderSize+rootAndFields:]
+	data := dataIn(message)
 	return strings.TrimSpace(fmt.Sprintf(`\# %d %x`, len(data), data))
 }
 
+// dataIn returns the data of the record in a message from pack.
+func dataIn(message string) string {
+	const rootAndFields = 1 + 10
+	return message[dns.MsgPrefixSize+dns.MsgHeaderSize+rootAndFields:]
+}
+
 func malformedText(rr dns.RR) string {
+	if opt, ok := rr.(*dns.OPT); ok {
+		return `\# (malformed ` + optionsText(opt) + ")"
+	}
 	rr = withEscapedNames(rr)
 	// A DELEG has its names in one list, with a comma between them.
 	eachName(rr, func(text string, _ bool) (string, error) { return strings.ReplaceAll(text, ",", `\044`), nil })
 	markEmptyALPN(rr)
 	return `\# (` + strings.TrimSpace("malformed "+textOf(rr)) + ")"
+}
+
+// optionsText writes each option by itself, because the library has no text for an
+// OPT record. It reads a client subnet of address family 0, but does not pack it.
+func optionsText(opt *dns.OPT) string {
+	var texts []string
+	for _, option := range opt.Options {
+		alone := &dns.OPT{Options: []dns.EDNS0{option}}
+		if message, err := pack(alone); err == nil {
+			texts = append(texts, fmt.Sprintf("%x", dataIn(message)))
+		} else {
+			texts = append(texts, Quote(option.String()))
+		}
+	}
+	return strings.Join(texts, " ")
 }
 
 // alpnOfOneEmptyID is not valid, but a server can send it. The library writes it

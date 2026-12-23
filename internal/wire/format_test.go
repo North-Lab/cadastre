@@ -151,10 +151,21 @@ func TestMalformedValuesAreWrittenAsDifferentPrintableLines(t *testing.T) {
 	delegation := func(names string) string {
 		return "\x00\x03" + string([]byte{0, byte(len(names))}) + names + "\x00\x01\x00\x04\xc0\x00\x02\x01"
 	}
+	option := func(code byte, data string) string { return string([]byte{0, code, 0, byte(len(data))}) + data }
+	const subnetOfNoFamily = "\x00\x08\x00\x04\x00\x00\x00\x00"
 	for _, test := range []struct {
 		recordType uint16
 		values     []string
 	}{
+		{dns.TypeOPT, []string{
+			subnetOfNoFamily, option(8, "\x00\x00\x18\x00"), option(8, "\x00\x00\x00\x18"), subnetOfNoFamily + subnetOfNoFamily,
+			subnetOfNoFamily + option(8, "\x00\x01\x00\x00"), subnetOfNoFamily + option(8, "\x00\x02\x00\x00"),
+			subnetOfNoFamily + option(3, "\r"), option(3, "\r") + subnetOfNoFamily, subnetOfNoFamily + option(3, "\n"),
+			subnetOfNoFamily + option(4, "\r"), subnetOfNoFamily + option(15, "\x00\x00\r"), subnetOfNoFamily + option(15, "\x00\x00\""),
+			subnetOfNoFamily + option(18, "\x01\r\x00"), subnetOfNoFamily + option(18, "\x01,\x00"),
+			subnetOfNoFamily + option(19, "\x01\x00\x01"), subnetOfNoFamily + option(19, "\x01\x00\x02"),
+			subnetOfNoFamily + option(99, "\r"), subnetOfNoFamily + option(100, "\r"),
+		}},
 		{dns.TypeHTTPS, []string{
 			service("\x01\r\x00"), service("\x01\n\x00"), service("\x01\x00\x00"), service("\x01\t\x00"), service("\x01\x7f\x00"),
 			service("\x01\x85\x00"), service("\x02\xc2\x85\x00"), service("\x04\\013\x00"), service("\x01 \x00"), service("\x00"),
@@ -241,6 +252,29 @@ func TestNamesWithControlCharactersAreWrittenAsPrintableLines(t *testing.T) {
 		}
 		if text := malformedText(rr); !isPrintable(text) || !strings.Contains(text, written) {
 			t.Errorf("a malformed %s is written as %q", Type(recordType), text)
+		}
+	}
+}
+
+func TestEveryOptionThatIsReadIsWrittenAsAPrintableLine(t *testing.T) {
+	t.Parallel()
+	for _, code := range append(slices.Collect(maps.Keys(dns.CodeToRR)), 99) {
+		wasRead := false
+		for size := range 24 {
+			for _, fill := range []byte{0, 1, '\r', 0xff} {
+				option := slices.Concat([]byte{byte(code >> 8), byte(code), 0, byte(size)}, bytes.Repeat([]byte{fill}, size))
+				data, ok := receivedData(dns.TypeOPT, option)
+				if !ok {
+					continue
+				}
+				wasRead = true
+				if text := data.Canonical(); !isPrintable(text) {
+					t.Errorf("the option %x is written as %q", option, text)
+				}
+			}
+		}
+		if !wasRead {
+			t.Errorf("the option %d is never read in this test, so it needs an example", code)
 		}
 	}
 }
