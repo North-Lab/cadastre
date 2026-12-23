@@ -387,6 +387,27 @@ func (e UpstreamSettingsProtocol) Valid() bool {
 	}
 }
 
+// Defines values for VirtualIPStatusState.
+const (
+	Holding VirtualIPStatusState = "holding"
+	Ready   VirtualIPStatusState = "ready"
+	Unable  VirtualIPStatusState = "unable"
+)
+
+// Valid indicates whether the value is a known member of the VirtualIPStatusState enum.
+func (e VirtualIPStatusState) Valid() bool {
+	switch e {
+	case Holding:
+		return true
+	case Ready:
+		return true
+	case Unable:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIToken defines model for APIToken.
 type APIToken struct {
 	// ExpiresAt The time from which the token no longer works, in RFC 3339 form.
@@ -494,7 +515,7 @@ type AuditHistory struct {
 type AuditObject struct {
 	Id *string `json:"id,omitempty"`
 
-	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
+	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, virtual-ip, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
 	//
 	// Examples: record-set
 	Kind string `json:"kind"`
@@ -1527,6 +1548,102 @@ type Version struct {
 	Version string `json:"version"`
 }
 
+// VirtualIP defines model for VirtualIP.
+type VirtualIP struct {
+	// Address The IPv4 or IPv6 address that clients use for DNS. No machine may have it as an address of its own.
+	//
+	// Examples: 192.0.2.53
+	Address string `json:"address"`
+
+	// Id Never changes.
+	Id string `json:"id"`
+
+	// Name What people call the virtual IP. No other virtual IP has it.
+	//
+	// Examples: lan
+	Name string `json:"name"`
+
+	// NodeAddresses The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
+	//
+	// Examples: ["192.0.2.1","192.0.2.2","192.0.2.3"]
+	NodeAddresses *[]string `json:"node_addresses,omitempty"`
+
+	// Owner Who created the virtual IP or took it over. Nobody else can change or delete it.
+	Owner *Owner `json:"owner,omitempty"`
+
+	// PreferredNodes The IDs of the nodes that should hold the address, the most preferred first. Without any, it stays where it is until its holder stops.
+	//
+	// Examples: ["dns-1"]
+	PreferredNodes *[]string `json:"preferred_nodes,omitempty"`
+
+	// TakeBackAfter How many seconds a more preferred node must have worked without a fault before it takes the address from another one that works.
+	TakeBackAfter *int64 `json:"take_back_after,omitempty"`
+
+	// VirtualRouterId The number that tells this virtual IP from everything else on the network segment that uses VRRP, such as routers and keepalived. An IPv4 and an IPv6 address can have the same one.
+	//
+	// Examples: 53
+	VirtualRouterId int64 `json:"virtual_router_id"`
+}
+
+// VirtualIPList defines model for VirtualIPList.
+type VirtualIPList struct {
+	VirtualIps []VirtualIP `json:"virtual_ips"`
+}
+
+// VirtualIPSettings defines model for VirtualIPSettings.
+type VirtualIPSettings struct {
+	// Address The IPv4 or IPv6 address that clients use for DNS. No machine may have it as an address of its own.
+	//
+	// Examples: 192.0.2.53
+	Address string `json:"address"`
+
+	// Name What people call the virtual IP. No other virtual IP has it.
+	//
+	// Examples: lan
+	Name string `json:"name"`
+
+	// NodeAddresses The own address of every node, for a network that does not carry multicast. Without any, the nodes find each other by multicast.
+	//
+	// Examples: ["192.0.2.1","192.0.2.2","192.0.2.3"]
+	NodeAddresses *[]string `json:"node_addresses,omitempty"`
+
+	// PreferredNodes The IDs of the nodes that should hold the address, the most preferred first. Without any, it stays where it is until its holder stops.
+	//
+	// Examples: ["dns-1"]
+	PreferredNodes *[]string `json:"preferred_nodes,omitempty"`
+
+	// TakeBackAfter How many seconds a more preferred node must have worked without a fault before it takes the address from another one that works.
+	TakeBackAfter *int64 `json:"take_back_after,omitempty"`
+
+	// VirtualRouterId The number that tells this virtual IP from everything else on the network segment that uses VRRP, such as routers and keepalived. An IPv4 and an IPv6 address can have the same one.
+	//
+	// Examples: 53
+	VirtualRouterId int64 `json:"virtual_router_id"`
+}
+
+// VirtualIPStatus defines model for VirtualIPStatus.
+type VirtualIPStatus struct {
+	// Id The virtual IP's ID.
+	Id   string `json:"id"`
+	Name string `json:"name"`
+
+	// Problem Why the node cannot take the address, or why every other node that can comes before it.
+	Problem *string `json:"problem,omitempty"`
+
+	// State Whether this node holds the address, would take it if its holder stopped, or cannot take it.
+	State VirtualIPStatusState `json:"state"`
+}
+
+// VirtualIPStatusState Whether this node holds the address, would take it if its holder stopped, or cannot take it.
+type VirtualIPStatusState string
+
+// VirtualIPStatusList defines model for VirtualIPStatusList.
+type VirtualIPStatusList struct {
+	// NodeId The node that answered.
+	NodeId     string            `json:"node_id"`
+	VirtualIps []VirtualIPStatus `json:"virtual_ips"`
+}
+
 // Zone defines model for Zone.
 type Zone struct {
 	// Id Never changes.
@@ -1694,6 +1811,12 @@ type CreateUpstreamJSONRequestBody = UpstreamSettings
 
 // ReplaceUpstreamJSONRequestBody defines body for ReplaceUpstream for application/json ContentType.
 type ReplaceUpstreamJSONRequestBody = UpstreamSettings
+
+// CreateVirtualIpJSONRequestBody defines body for CreateVirtualIp for application/json ContentType.
+type CreateVirtualIpJSONRequestBody = VirtualIPSettings
+
+// ReplaceVirtualIpJSONRequestBody defines body for ReplaceVirtualIp for application/json ContentType.
+type ReplaceVirtualIpJSONRequestBody = VirtualIPSettings
 
 // CreateZoneJSONRequestBody defines body for CreateZone for application/json ContentType.
 type CreateZoneJSONRequestBody = ZoneSettings
@@ -2730,6 +2853,71 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /v1/version (the `GetVersion` operationId).
 	GetVersion(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListVirtualIpStatuses What the node that answers does about every virtual IP
+	//
+	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
+	//
+	// Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
+	ListVirtualIpStatuses(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListVirtualIps Every virtual IP
+	//
+	// Corresponds with GET /v1/virtual-ips (the `ListVirtualIps` operationId).
+	ListVirtualIps(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateVirtualIpWithBody Create a virtual IP
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+	CreateVirtualIpWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateVirtualIp Create a virtual IP
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+	CreateVirtualIp(ctx context.Context, body CreateVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteVirtualIp Delete a virtual IP
+	//
+	// Corresponds with DELETE /v1/virtual-ips/{virtual_ip_id} (the `DeleteVirtualIp` operationId).
+	DeleteVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetVirtualIp One virtual IP
+	//
+	// Corresponds with GET /v1/virtual-ips/{virtual_ip_id} (the `GetVirtualIp` operationId).
+	GetVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceVirtualIpWithBody Replace a virtual IP's settings
+	//
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+	ReplaceVirtualIpWithBody(ctx context.Context, virtualIpId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplaceVirtualIp Replace a virtual IP's settings
+	//
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+	ReplaceVirtualIp(ctx context.Context, virtualIpId string, body ReplaceVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverVirtualIp Become a virtual IP's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It does not move the address to another node.
+	//
+	// Corresponds with POST /v1/virtual-ips/{virtual_ip_id}/takeover (the `TakeOverVirtualIp` operationId).
+	TakeOverVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListZones Every zone
 	//
@@ -5100,6 +5288,161 @@ func (c *Client) TakeOverUpstream(ctx context.Context, upstreamId string, reqEdi
 // Corresponds with GET /v1/version (the `GetVersion` operationId).
 func (c *Client) GetVersion(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetVersionRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListVirtualIpStatuses What the node that answers does about every virtual IP
+//
+// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
+//
+// Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
+func (c *Client) ListVirtualIpStatuses(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListVirtualIpStatusesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListVirtualIps Every virtual IP
+//
+// Corresponds with GET /v1/virtual-ips (the `ListVirtualIps` operationId).
+func (c *Client) ListVirtualIps(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListVirtualIpsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateVirtualIpWithBody Create a virtual IP
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+func (c *Client) CreateVirtualIpWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateVirtualIpRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateVirtualIp Create a virtual IP
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+func (c *Client) CreateVirtualIp(ctx context.Context, body CreateVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateVirtualIpRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteVirtualIp Delete a virtual IP
+//
+// Corresponds with DELETE /v1/virtual-ips/{virtual_ip_id} (the `DeleteVirtualIp` operationId).
+func (c *Client) DeleteVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteVirtualIpRequest(c.Server, virtualIpId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetVirtualIp One virtual IP
+//
+// Corresponds with GET /v1/virtual-ips/{virtual_ip_id} (the `GetVirtualIp` operationId).
+func (c *Client) GetVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetVirtualIpRequest(c.Server, virtualIpId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceVirtualIpWithBody Replace a virtual IP's settings
+//
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+func (c *Client) ReplaceVirtualIpWithBody(ctx context.Context, virtualIpId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceVirtualIpRequestWithBody(c.Server, virtualIpId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplaceVirtualIp Replace a virtual IP's settings
+//
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+func (c *Client) ReplaceVirtualIp(ctx context.Context, virtualIpId string, body ReplaceVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplaceVirtualIpRequest(c.Server, virtualIpId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverVirtualIp Become a virtual IP's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It does not move the address to another node.
+//
+// Corresponds with POST /v1/virtual-ips/{virtual_ip_id}/takeover (the `TakeOverVirtualIp` operationId).
+func (c *Client) TakeOverVirtualIp(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverVirtualIpRequest(c.Server, virtualIpId)
 	if err != nil {
 		return nil, err
 	}
@@ -8838,6 +9181,249 @@ func NewGetVersionRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewListVirtualIpStatusesRequest constructs an http.Request for the ListVirtualIpStatuses method
+func NewListVirtualIpStatusesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ip-status"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListVirtualIpsRequest constructs an http.Request for the ListVirtualIps method
+func NewListVirtualIpsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateVirtualIpRequest calls the generic CreateVirtualIp builder with application/json body
+func NewCreateVirtualIpRequest(server string, body CreateVirtualIpJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateVirtualIpRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateVirtualIpRequestWithBody constructs an http.Request for the CreateVirtualIp method, with any body, and a specified content type
+func NewCreateVirtualIpRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteVirtualIpRequest constructs an http.Request for the DeleteVirtualIp method
+func NewDeleteVirtualIpRequest(server string, virtualIpId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "virtual_ip_id", virtualIpId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetVirtualIpRequest constructs an http.Request for the GetVirtualIp method
+func NewGetVirtualIpRequest(server string, virtualIpId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "virtual_ip_id", virtualIpId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewReplaceVirtualIpRequest calls the generic ReplaceVirtualIp builder with application/json body
+func NewReplaceVirtualIpRequest(server string, virtualIpId string, body ReplaceVirtualIpJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReplaceVirtualIpRequestWithBody(server, virtualIpId, "application/json", bodyReader)
+}
+
+// NewReplaceVirtualIpRequestWithBody constructs an http.Request for the ReplaceVirtualIp method, with any body, and a specified content type
+func NewReplaceVirtualIpRequestWithBody(server string, virtualIpId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "virtual_ip_id", virtualIpId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewTakeOverVirtualIpRequest constructs an http.Request for the TakeOverVirtualIp method
+func NewTakeOverVirtualIpRequest(server string, virtualIpId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "virtual_ip_id", virtualIpId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/virtual-ips/" + pathParam0 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListZonesRequest constructs an http.Request for the ListZones method
 func NewListZonesRequest(server string) (*http.Request, error) {
 	var err error
@@ -10468,6 +11054,81 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /v1/version (the `GetVersion` operationId).
 	GetVersionWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetVersionResponse, error)
+
+	// ListVirtualIpStatusesWithResponse What the node that answers does about every virtual IP
+	//
+	// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
+	ListVirtualIpStatusesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListVirtualIpStatusesResponse, error)
+
+	// ListVirtualIpsWithResponse Every virtual IP
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/virtual-ips (the `ListVirtualIps` operationId).
+	ListVirtualIpsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListVirtualIpsResponse, error)
+
+	// CreateVirtualIpWithBodyWithResponse Create a virtual IP
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+	CreateVirtualIpWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateVirtualIpResponse, error)
+
+	// CreateVirtualIpWithResponse Create a virtual IP
+	//
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+	CreateVirtualIpWithResponse(ctx context.Context, body CreateVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateVirtualIpResponse, error)
+
+	// DeleteVirtualIpWithResponse Delete a virtual IP
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /v1/virtual-ips/{virtual_ip_id} (the `DeleteVirtualIp` operationId).
+	DeleteVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*DeleteVirtualIpResponse, error)
+
+	// GetVirtualIpWithResponse One virtual IP
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/virtual-ips/{virtual_ip_id} (the `GetVirtualIp` operationId).
+	GetVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*GetVirtualIpResponse, error)
+
+	// ReplaceVirtualIpWithBodyWithResponse Replace a virtual IP's settings
+	//
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+	ReplaceVirtualIpWithBodyWithResponse(ctx context.Context, virtualIpId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceVirtualIpResponse, error)
+
+	// ReplaceVirtualIpWithResponse Replace a virtual IP's settings
+	//
+	// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+	ReplaceVirtualIpWithResponse(ctx context.Context, virtualIpId string, body ReplaceVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceVirtualIpResponse, error)
+
+	// TakeOverVirtualIpWithResponse Become a virtual IP's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It does not move the address to another node.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/virtual-ips/{virtual_ip_id}/takeover (the `TakeOverVirtualIp` operationId).
+	TakeOverVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*TakeOverVirtualIpResponse, error)
 
 	// ListZonesWithResponse Every zone
 	//
@@ -19139,6 +19800,622 @@ func (r GetVersionResponse) ContentType() string {
 	return ""
 }
 
+type ListVirtualIpStatusesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIPStatusList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListVirtualIpStatusesResponse) GetJSON200() *VirtualIPStatusList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListVirtualIpStatusesResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListVirtualIpStatusesResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListVirtualIpStatusesResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListVirtualIpStatusesResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListVirtualIpStatusesResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListVirtualIpStatusesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListVirtualIpStatusesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListVirtualIpStatusesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListVirtualIpStatusesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListVirtualIpsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIPList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListVirtualIpsResponse) GetJSON200() *VirtualIPList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListVirtualIpsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListVirtualIpsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListVirtualIpsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListVirtualIpsResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListVirtualIpsResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListVirtualIpsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListVirtualIpsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListVirtualIpsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListVirtualIpsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateVirtualIpResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIP
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *VirtualIP
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateVirtualIpResponse) GetJSON200() *VirtualIP {
+	return r.JSON200
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateVirtualIpResponse) GetJSON201() *VirtualIP {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateVirtualIpResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateVirtualIpResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateVirtualIpResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateVirtualIpResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateVirtualIpResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteVirtualIpResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteVirtualIpResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteVirtualIpResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteVirtualIpResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteVirtualIpResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteVirtualIpResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetVirtualIpResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIP
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetVirtualIpResponse) GetJSON200() *VirtualIP {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetVirtualIpResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetVirtualIpResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetVirtualIpResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetVirtualIpResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetVirtualIpResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReplaceVirtualIpResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIP
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReplaceVirtualIpResponse) GetJSON200() *VirtualIP {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReplaceVirtualIpResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ReplaceVirtualIpResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReplaceVirtualIpResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReplaceVirtualIpResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReplaceVirtualIpResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverVirtualIpResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VirtualIP
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverVirtualIpResponse) GetJSON200() *VirtualIP {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverVirtualIpResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverVirtualIpResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverVirtualIpResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverVirtualIpResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverVirtualIpResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListZonesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -22123,6 +23400,135 @@ func (c *ClientWithResponses) GetVersionWithResponse(ctx context.Context, reqEdi
 		return nil, err
 	}
 	return ParseGetVersionResponse(rsp)
+}
+
+// ListVirtualIpStatusesWithResponse What the node that answers does about every virtual IP
+//
+// The nodes elect the holder among themselves without the replicated state, so each node knows only about itself. A node whose replicated state stopped still answers, for the emergency admin.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/virtual-ip-status (the `ListVirtualIpStatuses` operationId).
+func (c *ClientWithResponses) ListVirtualIpStatusesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListVirtualIpStatusesResponse, error) {
+	rsp, err := c.ListVirtualIpStatuses(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListVirtualIpStatusesResponse(rsp)
+}
+
+// ListVirtualIpsWithResponse Every virtual IP
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/virtual-ips (the `ListVirtualIps` operationId).
+func (c *ClientWithResponses) ListVirtualIpsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListVirtualIpsResponse, error) {
+	rsp, err := c.ListVirtualIps(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListVirtualIpsResponse(rsp)
+}
+
+// CreateVirtualIpWithBodyWithResponse Create a virtual IP
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+func (c *ClientWithResponses) CreateVirtualIpWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateVirtualIpResponse, error) {
+	rsp, err := c.CreateVirtualIpWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateVirtualIpResponse(rsp)
+}
+
+// CreateVirtualIpWithResponse Create a virtual IP
+//
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/virtual-ips (the `CreateVirtualIp` operationId).
+func (c *ClientWithResponses) CreateVirtualIpWithResponse(ctx context.Context, body CreateVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateVirtualIpResponse, error) {
+	rsp, err := c.CreateVirtualIp(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateVirtualIpResponse(rsp)
+}
+
+// DeleteVirtualIpWithResponse Delete a virtual IP
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /v1/virtual-ips/{virtual_ip_id} (the `DeleteVirtualIp` operationId).
+func (c *ClientWithResponses) DeleteVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*DeleteVirtualIpResponse, error) {
+	rsp, err := c.DeleteVirtualIp(ctx, virtualIpId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteVirtualIpResponse(rsp)
+}
+
+// GetVirtualIpWithResponse One virtual IP
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/virtual-ips/{virtual_ip_id} (the `GetVirtualIp` operationId).
+func (c *ClientWithResponses) GetVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*GetVirtualIpResponse, error) {
+	rsp, err := c.GetVirtualIp(ctx, virtualIpId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetVirtualIpResponse(rsp)
+}
+
+// ReplaceVirtualIpWithBodyWithResponse Replace a virtual IP's settings
+//
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+func (c *ClientWithResponses) ReplaceVirtualIpWithBodyWithResponse(ctx context.Context, virtualIpId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceVirtualIpResponse, error) {
+	rsp, err := c.ReplaceVirtualIpWithBody(ctx, virtualIpId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceVirtualIpResponse(rsp)
+}
+
+// ReplaceVirtualIpWithResponse Replace a virtual IP's settings
+//
+// Another address, virtual_router_id or node_addresses starts a new election, during which nobody holds the address for about 2 seconds.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/virtual-ips/{virtual_ip_id} (the `ReplaceVirtualIp` operationId).
+func (c *ClientWithResponses) ReplaceVirtualIpWithResponse(ctx context.Context, virtualIpId string, body ReplaceVirtualIpJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceVirtualIpResponse, error) {
+	rsp, err := c.ReplaceVirtualIp(ctx, virtualIpId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplaceVirtualIpResponse(rsp)
+}
+
+// TakeOverVirtualIpWithResponse Become a virtual IP's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It does not move the address to another node.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/virtual-ips/{virtual_ip_id}/takeover (the `TakeOverVirtualIp` operationId).
+func (c *ClientWithResponses) TakeOverVirtualIpWithResponse(ctx context.Context, virtualIpId string, reqEditors ...RequestEditorFn) (*TakeOverVirtualIpResponse, error) {
+	rsp, err := c.TakeOverVirtualIp(ctx, virtualIpId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverVirtualIpResponse(rsp)
 }
 
 // ListZonesWithResponse Every zone
@@ -29438,6 +30844,520 @@ func ParseGetVersionResponse(rsp *http.Response) (*GetVersionResponse, error) {
 			return nil, err
 		}
 		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListVirtualIpStatusesResponse parses an HTTP response from a ListVirtualIpStatusesWithResponse call
+func ParseListVirtualIpStatusesResponse(rsp *http.Response) (*ListVirtualIpStatusesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListVirtualIpStatusesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIPStatusList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListVirtualIpsResponse parses an HTTP response from a ListVirtualIpsWithResponse call
+func ParseListVirtualIpsResponse(rsp *http.Response) (*ListVirtualIpsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListVirtualIpsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIPList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateVirtualIpResponse parses an HTTP response from a CreateVirtualIpWithResponse call
+func ParseCreateVirtualIpResponse(rsp *http.Response) (*CreateVirtualIpResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateVirtualIpResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIP
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest VirtualIP
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteVirtualIpResponse parses an HTTP response from a DeleteVirtualIpWithResponse call
+func ParseDeleteVirtualIpResponse(rsp *http.Response) (*DeleteVirtualIpResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteVirtualIpResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetVirtualIpResponse parses an HTTP response from a GetVirtualIpWithResponse call
+func ParseGetVirtualIpResponse(rsp *http.Response) (*GetVirtualIpResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetVirtualIpResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIP
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReplaceVirtualIpResponse parses an HTTP response from a ReplaceVirtualIpWithResponse call
+func ParseReplaceVirtualIpResponse(rsp *http.Response) (*ReplaceVirtualIpResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReplaceVirtualIpResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIP
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverVirtualIpResponse parses an HTTP response from a TakeOverVirtualIpWithResponse call
+func ParseTakeOverVirtualIpResponse(rsp *http.Response) (*TakeOverVirtualIpResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverVirtualIpResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VirtualIP
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
 
 	}
 

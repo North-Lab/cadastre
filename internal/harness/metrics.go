@@ -11,7 +11,7 @@ import (
 // Scrape returns the metrics as the endpoint writes them.
 func (n *Node) Scrape() string {
 	n.t.Helper()
-	response, err := http.Get("http://" + n.MetricsAddresses[0] + "/metrics")
+	response, err := n.HTTPClient().Get("http://" + n.MetricsAddresses[0] + "/metrics")
 	if err != nil {
 		n.t.Fatal(err)
 	}

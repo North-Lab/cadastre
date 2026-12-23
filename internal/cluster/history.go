@@ -18,6 +18,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/updatekeys"
+	"github.com/North-Lab/cadastre/internal/virtualips"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -174,6 +175,8 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return s.touchedInIdentity(*entry.Identity, entry.Time)
 	case entry.Nodes != nil:
 		return s.touchedInNodes(*entry.Nodes)
+	case entry.VirtualIPs != nil:
+		return touchedInVirtualIPs(*entry.VirtualIPs)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -247,6 +250,16 @@ func touchedInNetworks(change networks.Change) ([]audit.Object, error) {
 	case networks.CreateClientGroup, networks.ReplaceClientGroup, networks.DeleteClientGroup, networks.TakeOverClientGroup:
 		if change.ClientGroup != nil {
 			return []audit.Object{clientGroupObject(*change.ClientGroup)}, nil
+		}
+	}
+	return nil, noTouched(change.Operation)
+}
+
+func touchedInVirtualIPs(change virtualips.Change) ([]audit.Object, error) {
+	switch change.Operation {
+	case virtualips.Create, virtualips.Replace, virtualips.Delete, virtualips.TakeOver:
+		if change.VirtualIP != nil {
+			return []audit.Object{virtualIPObject(*change.VirtualIP)}, nil
 		}
 	}
 	return nil, noTouched(change.Operation)
@@ -412,6 +425,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	if s.identity.OwnedBy(owner) {
 		owned = append(owned, identityProviderObject)
 	}
+	for _, virtualIP := range s.virtualIPs.OwnedBy(owner) {
+		owned = append(owned, virtualIPObject(virtualIP))
+	}
 	return owned
 }
 
@@ -437,6 +453,10 @@ func networkObject(n networks.Network) audit.Object {
 
 func clientGroupObject(g networks.ClientGroup) audit.Object {
 	return audit.Object{Kind: audit.ClientGroup, ID: g.ID}
+}
+
+func virtualIPObject(v virtualips.VirtualIP) audit.Object {
+	return audit.Object{Kind: audit.VirtualIP, ID: v.ID}
 }
 
 func policyObject(p filtering.Policy) audit.Object {
@@ -573,6 +593,11 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		}
 		secret, token.Hash = token.Hash, ""
 		value = token
+	case audit.VirtualIP:
+		var virtualIP virtualips.VirtualIP
+		virtualIP, err = s.virtualIPs.VirtualIP(object.ID)
+		object.Name = virtualIP.Name
+		value = virtualIPValue{virtualIP, append([]string{}, virtualIP.NodeAddresses...), append([]string{}, virtualIP.PreferredNodes...)}
 	case audit.ClusterCA:
 		authority := s.nodes.Roster().Authority
 		if authority.SealedKey == "" {
@@ -649,6 +674,13 @@ type policyValue struct {
 	filtering.Policy
 	Block []string `json:"block"`
 	Allow []string `json:"allow"`
+}
+
+// virtualIPValue always has both lists.
+type virtualIPValue struct {
+	virtualips.VirtualIP
+	NodeAddresses  []string `json:"node_addresses"`
+	PreferredNodes []string `json:"preferred_nodes"`
 }
 
 type defaultPolicyValue struct {

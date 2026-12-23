@@ -29,6 +29,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/virtualips"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -327,6 +328,27 @@ func (n *Node) Filtering() (filtering.Reader, error) {
 	return n.state.filtering, nil
 }
 
+// VirtualIPs returns the virtual IPs as this node knows them.
+func (n *Node) VirtualIPs() (virtualips.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.virtualIPs, nil
+}
+
+// LastVirtualIPs also works once the state has stopped, because the node still takes
+// part in the elections for the virtual IPs that it knew then.
+func (n *Node) LastVirtualIPs() (virtualips.Reader, error) {
+	if !n.ready.Load() {
+		return nil, errLoading
+	}
+	return n.state.virtualIPs, nil
+}
+
+// StateFault returns the change or snapshot at which the replicated state stopped
+// (ADR 0002), or nil while it works. A node without quorum has none.
+func (n *Node) StateFault() error { return n.state.unreadable() }
+
 // Tokens returns the API tokens as this node knows them.
 func (n *Node) Tokens() (tokens.Reader, error) {
 	if err := n.checkLoaded(); err != nil {
@@ -407,6 +429,14 @@ func (n *Node) ChangeFiltering(origin audit.Origin, change filtering.Change) (fi
 		return filtering.Change{}, err
 	}
 	return apply[filtering.Change](n, logEntry{Origin: origin, Filtering: &change})
+}
+
+// ChangeVirtualIPs does for the virtual IPs what ChangeZones does for the zones.
+func (n *Node) ChangeVirtualIPs(origin audit.Origin, change virtualips.Change) (virtualips.Change, error) {
+	if err := change.Check(); err != nil {
+		return virtualips.Change{}, err
+	}
+	return apply[virtualips.Change](n, logEntry{Origin: origin, VirtualIPs: &change})
 }
 
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It

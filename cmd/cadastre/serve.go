@@ -35,6 +35,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/update"
+	"github.com/North-Lab/cadastre/internal/vrrp"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -134,6 +135,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 
 	var own ownResolver
 	transport := lookup.Transport(own.answer)
+	virtualIPs := vrrp.New(log)
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
 	saved := snapshots.New(snapshots.Options{
@@ -142,7 +144,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 
 	server := &http.Server{
 		Handler: api.New(api.Options{
-			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Snapshots: saved, Transport: transport,
+			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, VirtualIPs: virtualIPs, Snapshots: saved, Transport: transport,
 		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
@@ -158,7 +160,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	}
 
 	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
-		Node: node, Blocklists: lists, Snapshots: saved, Events: stream, Log: lines, Version: version(),
+		Node: node, Blocklists: lists, Snapshots: saved, Events: stream, Log: lines, Version: version(), VirtualIPs: virtualIPs,
 	}, log)
 	defer metricsServer.Close()
 
@@ -178,8 +180,9 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 			return
 		}
 		close(ready)
-		service := dnsService{
+		service := &dnsService{
 			node: node, nodeID: settings.Node.ID, listeners: dnsListeners, own: &own, lists: lists,
+			virtualIPs: virtualIPs, virtualIPInterface: settings.VirtualIP.Interface,
 			events: stream, forwarding: forwarding, queryLog: stderr, log: log,
 		}
 		if err := service.serve(working); err != nil {
@@ -289,6 +292,7 @@ func listen(addresses []string, log *slog.Logger) (listeners []net.Listener, err
 	return listeners, nil
 }
 
+// dnsService is how this node answers DNS, on its own addresses and on virtual IPs.
 type dnsService struct {
 	node      *cluster.Node
 	nodeID    string
@@ -300,11 +304,17 @@ type dnsService struct {
 	forwarding func(*forward.Answerer)
 	queryLog   io.Writer
 	log        *slog.Logger
+
+	virtualIPs         *vrrp.Manager
+	virtualIPInterface string
+	// handlers are there once the node has loaded its state.
+	handlers     wire.Handlers
+	onVirtualIPs sync.WaitGroup
 }
 
 // serve answers queries until the context ends. The node has to be ready. Until then
 // queries wait, because an answer from half of the zones could be wrong.
-func (s dnsService) serve(ctx context.Context) error {
+func (s *dnsService) serve(ctx context.Context) error {
 	node := s.node
 	zones, err := node.Zones()
 	if err != nil {
@@ -319,34 +329,64 @@ func (s dnsService) serve(ctx context.Context) error {
 		return err
 	}
 
+	addresses, err := node.VirtualIPs()
+	if err != nil {
+		return err
+	}
+
 	querylog.Start(s.events, settings, s.queryLog)
 	defer s.lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	elsewhere := forward.New(ctx, settings, s.events, s.log)
+	// The node answers until it has handed over its virtual IPs.
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopServing()
+	elsewhere := forward.New(serving, settings, s.events, s.log)
 	s.forwarding(elsewhere)
 	s.own.start(query.Unfiltered(zones, elsewhere))
 	// Queries wait for this too, or blocked names would be answered at first.
 	if err := s.lists.Start(ctx, filter); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
-	handlers := wire.Handlers{
+	s.handlers = wire.Handlers{
 		Query:     query.Handler(settings, zones, filter, s.lists, elsewhere),
 		Updates:   update.New(settings, node, s.log),
 		Transfers: update.NewTransferrer(settings, node, s.log),
-		Answered:  func(a wire.Answered) { s.events.Publish(a) },
+		Answered:  s.publish,
 	}
 	stopped := make(chan error, len(s.listeners))
 	for _, listener := range s.listeners {
 		s.log.Info("DNS listening", "address", listener.Addr())
-		go func() { stopped <- listener.Serve(ctx, handlers, s.log) }()
+		go func() { stopped <- listener.Serve(serving, s.handlers, s.log) }()
 	}
+	s.virtualIPs.Start(ctx, vrrp.Options{
+		NodeID: s.nodeID, Interface: s.virtualIPInterface, Source: addresses,
+		Servers: s.selfCheckAddresses(), Ask: checkSelf,
+		Serve: func(address netip.Addr) ([]netip.AddrPort, func(), error) {
+			return s.serveAlso(serving, address)
+		},
+		Leader:     func() string { return node.Status().LeaderID },
+		StateFault: node.StateFault,
+	})
+	go func() {
+		s.virtualIPs.Wait()
+		stopServing()
+	}()
 	s.log.Info("node ready", "node", s.nodeID)
 	for range s.listeners {
 		err = errors.Join(err, <-stopped)
 		stop()
 	}
+	s.virtualIPs.Wait()
+	s.onVirtualIPs.Wait()
 	return err
+}
+
+// publish leaves out what the node asks itself, which no client asked.
+func (s *dnsService) publish(a wire.Answered) {
+	if a.Name != query.SelfCheck {
+		s.events.Publish(a)
+	}
 }
 
 // ownResolver answers the node's own questions. It keeps working from the last known

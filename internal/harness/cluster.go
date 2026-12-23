@@ -3,8 +3,6 @@ package harness
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,8 +39,7 @@ func (n *Node) NewJoinToken() client.CreatedJoinToken {
 // RunJoin runs the command with which the node of this config joins through another.
 func RunJoin(t testing.TB, config *Config, through *Node, token string) Result {
 	t.Helper()
-	command := slices.Concat(config.Prefix, []string{binaryPath, "join", "-bootstrap", config.Write(t), through.ClusterAddress})
-	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(token + "\n") }, command[0], command[1:]...)
+	return runIn(t, config, token+"\n", "join", "-bootstrap", config.Write(t), through.ClusterAddress)
 }
 
 // StartJoined starts a new node in the cluster of another one.

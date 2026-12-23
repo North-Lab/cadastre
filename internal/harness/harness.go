@@ -5,6 +5,7 @@ package harness
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -48,12 +49,19 @@ func buildAndRun(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	binaryPath = filepath.Join(dir, "cadastre")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", binaryPath, "github.com/North-Lab/cadastre/cmd/cadastre")
-	if out, err := build.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "building cadastre: %v\n%s", err, out)
+	if err := build(binaryPath); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return m.Run()
+}
+
+func build(to string, flags ...string) error {
+	args := append([]string{"build", "-buildvcs=false", "-o", to}, flags...)
+	if out, err := exec.Command("go", append(args, "github.com/North-Lab/cadastre/cmd/cadastre")...).CombinedOutput(); err != nil {
+		return fmt.Errorf("building cadastre: %w\n%s", err, out)
+	}
+	return nil
 }
 
 type Result struct {
@@ -64,7 +72,13 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
-	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(stdin) }, binaryPath, args...)
+	return runIn(t, &Config{}, stdin, args...)
+}
+
+func runIn(t testing.TB, config *Config, stdin string, args ...string) Result {
+	t.Helper()
+	command := config.commandLine(args)
+	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(stdin) }, command[0], command[1:]...)
 }
 
 // run fails the test if the program is missing or is still running at the
@@ -87,6 +101,15 @@ func run(t testing.TB, limit time.Duration, prepare func(*exec.Cmd), program str
 		t.Fatalf("running %s: %v", command, err)
 	}
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+}
+
+func (c *Config) command(args ...string) *exec.Cmd {
+	command := c.commandLine(args)
+	return exec.Command(command[0], command[1:]...)
+}
+
+func (c *Config) commandLine(args []string) []string {
+	return slices.Concat(c.Prefix, []string{cmp.Or(c.binary, binaryPath)}, args)
 }
 
 // Command returns the binary's command for tests that need more control than Run gives.
@@ -167,14 +190,17 @@ func (n *Node) StartUnready() {
 
 func (n *Node) startUntil(message string) {
 	n.t.Helper()
-	command := slices.Concat(n.Config.Prefix, []string{binaryPath, "serve", "-bootstrap", n.Config.Write(n.t)})
-	n.cmd = exec.Command(command[0], command[1:]...)
+	n.cmd = n.Config.command("serve", "-bootstrap", n.Config.Write(n.t))
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	if err := n.cmd.Start(); err != nil {
+	start := n.cmd.Start
+	if n.Config.start != nil {
+		start = func() error { return n.Config.start(n.cmd) }
+	}
+	if err := start(); err != nil {
 		n.t.Fatal(err)
 	}
 	n.exited = make(chan struct{})
@@ -325,6 +351,7 @@ func (n *Node) httpClient(transport *http.Transport) *http.Client {
 		n.t.Fatal("no certificate in tls.crt")
 	}
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+	transport.DialContext = n.Config.dial
 	return &http.Client{Timeout: deadline, Transport: transport}
 }
 

@@ -55,6 +55,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		unsupported = answered{wire.Refused, wire.Unsupported}
 		unknown     = answered{wire.NotImplemented, wire.Unsupported}
 		denied      = answered{wire.Refused, query.ClientRefused}
+		selfChecked = answered{code: wire.NameError}
 	)
 	for _, test := range []struct {
 		client     string
@@ -82,6 +83,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{outside, "elsewhere.example.", 249, denied, denied},
 		{outside, "home.example.", wire.TypeSOA, denied, denied},
 		{outside, "elsewhere.example.", wire.TypeA, denied, denied},
+		{inside, query.SelfCheck, wire.TypeA, selfChecked, selfChecked},
 	} {
 		for enabled, want := range map[bool]answered{false: test.alone, true: test.forwarding} {
 			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})
