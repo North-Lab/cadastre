@@ -46,13 +46,9 @@ type SnapshotSchedule struct {
 }
 
 func registerSnapshots(api huma.API, node *cluster.Node, keeper *snapshots.Keeper) {
-	const (
-		snapshotsURL = "/v1/snapshots"
-		scheduleURL  = "/v1/snapshot-schedule"
-		takeoverURL  = scheduleURL + "/takeover"
-	)
+	const url = "/v1/snapshots"
 
-	registerProtected(api, described(newOperation("list-snapshots", http.MethodGet, snapshotsURL, "The snapshots that the node that answers has", snapshotTag, http.StatusInternalServerError),
+	registerProtected(api, described(newOperation("list-snapshots", http.MethodGet, url, "The snapshots that the node that answers has", snapshotTag, http.StatusInternalServerError),
 		"Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list."),
 		func(context.Context, *struct{}) (*body[SnapshotList], error) {
 			all, err := keeper.List()
@@ -62,7 +58,7 @@ func registerSnapshots(api huma.API, node *cluster.Node, keeper *snapshots.Keepe
 			return &body[SnapshotList]{SnapshotList{node.Status().NodeID, convert(all, fromSnapshot), keeper.Status().LastError}}, nil
 		})
 
-	take := described(newOperation("take-snapshot", http.MethodPost, snapshotsURL, "Take a snapshot now", snapshotTag, http.StatusConflict, http.StatusInternalServerError),
+	take := described(newOperation("take-snapshot", http.MethodPost, url, "Take a snapshot now", snapshotTag, http.StatusConflict, http.StatusInternalServerError),
 		"Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.")
 	take.DefaultStatus = http.StatusCreated
 	registerProtected(api, take,
@@ -74,43 +70,25 @@ func registerSnapshots(api huma.API, node *cluster.Node, keeper *snapshots.Keepe
 			return &body[TakenSnapshot]{TakenSnapshot{node.Status().NodeID, fromSnapshot(taken)}}, nil
 		})
 
-	change := func(ctx context.Context, change settings.Change) (*body[SnapshotSchedule], error) {
-		return changeWith(ctx, node.ChangeSettings, change, func(c settings.Change) SnapshotSchedule { return fromSchedule(*c.SnapshotSchedule) })
-	}
-	set := func(ctx context.Context, operation settings.Operation, wanted SnapshotScheduleSettings) (*body[SnapshotSchedule], error) {
-		return change(ctx, settings.Change{Operation: operation, SnapshotSchedule: &settings.SnapshotSchedule{IntervalHours: int(wanted.IntervalHours), Keep: int(wanted.Keep)}})
-	}
-
-	registerProtected(api, newOperation("get-snapshot-schedule", http.MethodGet, scheduleURL, "When the nodes take snapshots by themselves", snapshotTag),
-		func(context.Context, *struct{}) (*body[SnapshotSchedule], error) {
-			return readFrom(node.Settings, func(store settings.Reader) (SnapshotSchedule, error) {
-				return fromSchedule(store.SnapshotSchedule()), nil
-			})
-		})
-
-	create := described(newOperation("create-snapshot-schedule", http.MethodPost, scheduleURL, "Set when the nodes take snapshots by themselves, unless that is already set", snapshotTag, http.StatusConflict),
-		"Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.")
-	create.DefaultStatus = http.StatusCreated
-	registerProtected(api, create,
-		func(ctx context.Context, in *body[SnapshotScheduleSettings]) (*body[SnapshotSchedule], error) {
-			return set(ctx, settings.CreateSnapshotSchedule, in.Body)
-		})
-
-	registerProtected(api, newOperation("replace-snapshot-schedule", http.MethodPut, scheduleURL, "Replace when the nodes take snapshots by themselves", snapshotTag, http.StatusConflict),
-		func(ctx context.Context, in *body[SnapshotScheduleSettings]) (*body[SnapshotSchedule], error) {
-			return set(ctx, settings.ReplaceSnapshotSchedule, in.Body)
-		})
-
-	registerProtected(api, described(newOperation("reset-snapshot-schedule", http.MethodDelete, scheduleURL, "Go back to the default schedule", snapshotTag, http.StatusConflict),
-		"By default, each node takes a snapshot every 24 hours and keeps 7 of them."),
-		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: settings.ResetSnapshotSchedule})
-		})
-
-	registerProtected(api, described(newOperation("take-over-snapshot-schedule", http.MethodPost, takeoverURL, "Become the owner of the snapshot schedule", snapshotTag, http.StatusNotFound), takeoverText+" It is not found while the default applies, because that has no owner."),
-		func(ctx context.Context, _ *struct{}) (*body[SnapshotSchedule], error) {
-			return change(ctx, settings.Change{Operation: settings.TakeOverSnapshotSchedule})
-		})
+	registerSetting(api, node, setting[SnapshotScheduleSettings, SnapshotSchedule]{
+		name: "snapshot-schedule", tag: snapshotTag,
+		get:       "When the nodes take snapshots by themselves",
+		create:    "Set when the nodes take snapshots by themselves, unless that is already set",
+		replace:   "Replace when the nodes take snapshots by themselves",
+		reset:     "Go back to the default schedule",
+		takeOver:  "Become the owner of the snapshot schedule",
+		sameAgain: "schedule",
+		byDefault: "By default, each node takes a snapshot every 24 hours and keeps 7 of them.",
+		operations: settingOperations{
+			create: settings.CreateSnapshotSchedule, replace: settings.ReplaceSnapshotSchedule,
+			reset: settings.ResetSnapshotSchedule, takeOver: settings.TakeOverSnapshotSchedule,
+		},
+		read: func(store settings.Reader) SnapshotSchedule { return fromSchedule(store.SnapshotSchedule()) },
+		changeTo: func(wanted SnapshotScheduleSettings) settings.Change {
+			return settings.Change{SnapshotSchedule: &settings.SnapshotSchedule{IntervalHours: int(wanted.IntervalHours), Keep: int(wanted.Keep)}}
+		},
+		changed: func(c settings.Change) SnapshotSchedule { return fromSchedule(*c.SnapshotSchedule) },
+	})
 }
 
 // snapshotError shows what is wrong with the directory, which only the operator can fix.
