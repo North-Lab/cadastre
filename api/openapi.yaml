@@ -96,8 +96,11 @@ components:
         object:
           $ref: "#/components/schemas/AuditObject"
           description: What the entry is about.
+        omitted:
+          description: Whether before, after or both are absent because they are larger than 384 KiB.
+          type: boolean
         refused:
-          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent.
+          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal again within an hour has no entry.
           type: string
         route:
           description: "The way the request came in: api. Later versions have more routes."

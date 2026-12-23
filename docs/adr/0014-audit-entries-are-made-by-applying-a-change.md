@@ -21,9 +21,9 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 
 **Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. A new kind of object with a secret, such as an update key, must do the same in `held`.
 
-**A refusal is recorded when a takeover or force would have solved it.** The log already holds the refused change, so this costs no extra write. An invalid change never gets into the log, and a read-only token is refused before that. Recording those would let someone who may change nothing write to the cluster.
+**A refusal is recorded when a takeover or force would have solved it.** The log already holds the refused change, so this costs no extra write. An invalid change never gets into the log, and a read-only token is refused before that. Recording those would let someone who may change nothing write to the cluster. The same refusal is recorded once an hour, judged by the times in the history, because a tool that never stops trying would push out everything else.
 
-**A login of the emergency admin is a change of its own**, which only makes an entry. HTTP basic authentication has no session, so every request is a login. A node records one an hour for each address. It lets the emergency admin in even when it cannot record that, because they are there to repair a cluster that does not work. Wrong passwords are not recorded, because anyone can send them.
+**A login of the emergency admin is a change of its own**, which only makes an entry. HTTP basic authentication has no session, so every request is a login. A node records one an hour for each address. It lets the emergency admin in even when it cannot record that, and waits 2 seconds for it at most, because they are there to repair a cluster that does not work. Wrong passwords are not recorded, because anyone can send them.
 
 ## Considered options
 
@@ -34,6 +34,7 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 ## Consequences
 
 - The history is in memory on every node, so its size has a limit of 256 MiB.
-- A node whose clock is far ahead can remove the whole history with one change.
+- A node whose clock is far ahead can remove the whole history with one change, and the entry of one whose clock is far behind is hidden at once. The node logs a warning when its clock is behind the latest entry.
+- A value larger than 384 KiB is left out of its entry. Otherwise one change with padded values could push out everything else.
 - Changes from before there was an audit history have no time in the log, and make no entries.
 - What `held` returns decides whether an object has changed. A new kind of object needs a case there and in `touchedBy`, or its changes make no entries.

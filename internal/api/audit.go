@@ -33,7 +33,8 @@ type AuditEntry struct {
 	Before        map[string]any `json:"before,omitempty" doc:"The object before the change, with the fields that the API gives it except secrets and a zone's serial. Absent for a new object."`
 	After         map[string]any `json:"after,omitempty" doc:"The object after the change, in the same form. Absent for a deleted object."`
 	SecretChanged bool           `json:"secret_changed,omitempty" doc:"Whether the object got a new secret, which no entry shows."`
-	Refused       string         `json:"refused,omitempty" doc:"Why the request was refused, because of another owner. Nothing was changed, so before and after are absent."`
+	Omitted       bool           `json:"omitted,omitempty" doc:"Whether before, after or both are absent because they are larger than 384 KiB."`
+	Refused       string         `json:"refused,omitempty" doc:"Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal again within an hour has no entry."`
 }
 
 type AuditObject struct {
@@ -155,7 +156,7 @@ func fromEntry(e audit.Entry) (AuditEntry, error) {
 	entry := AuditEntry{
 		ID: e.ID, Time: e.Time, Writer: Owner{string(e.Writer.Kind), e.Writer.Name}, Route: string(e.Route), Client: e.Client,
 		Action: e.Action, Object: AuditObject{string(e.Object.Kind), e.Object.ID, e.Object.Name, e.Object.ZoneID, e.Object.Type},
-		SecretChanged: e.SecretChanged, Refused: e.Refused,
+		SecretChanged: e.SecretChanged, Omitted: e.Omitted, Refused: e.Refused,
 	}
 	for _, value := range []struct {
 		from json.RawMessage

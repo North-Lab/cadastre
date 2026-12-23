@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -83,7 +82,7 @@ func newAuthenticator(options Options, public publicOperations) *authenticator {
 	return &authenticator{
 		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, public: public,
 		loginTurn: make(chan struct{}, 1), logins: throttle{},
-		recorder: &loginRecorder{record: options.Node.RecordLogin, log: options.Log, recorded: map[netip.Addr]time.Time{}},
+		recorder: newLoginRecorder(options.Node.RecordLogin, options.Log),
 	}
 }
 

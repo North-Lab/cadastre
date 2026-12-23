@@ -20,15 +20,12 @@ func TestLoginsOfOneAddressAreRecordedOnceAnHour(t *testing.T) {
 		var recorded []string
 		var failure error
 		var logged bytes.Buffer
-		logins := loginRecorder{
-			record: func(origin audit.Origin) error {
-				if failure == nil {
-					recorded = append(recorded, origin.Client)
-				}
-				return failure
-			},
-			log: slog.New(slog.NewTextHandler(&logged, nil)), recorded: map[netip.Addr]time.Time{},
-		}
+		logins := newLoginRecorder(func(origin audit.Origin) error {
+			if failure == nil {
+				recorded = append(recorded, origin.Client)
+			}
+			return failure
+		}, slog.New(slog.NewTextHandler(&logged, nil)))
 		logIn := func(client string) { logins.loggedIn(netip.MustParseAddr(client), audit.Origin{Client: client}) }
 		require := func(when string, want ...string) {
 			t.Helper()
@@ -43,9 +40,10 @@ func TestLoginsOfOneAddressAreRecordedOnceAnHour(t *testing.T) {
 			t.Errorf("the log does not have the login that was not recorded: %q", logged.String())
 		}
 		failure = nil
+		time.Sleep(time.Minute)
 		logIn("192.0.2.1")
 		logIn("192.0.2.2")
-		require("after a failure", "192.0.2.1", "192.0.2.2")
+		require("a minute after a failure", "192.0.2.1", "192.0.2.2")
 		for range 59 {
 			time.Sleep(time.Minute)
 			logIn("192.0.2.1")
@@ -54,5 +52,25 @@ func TestLoginsOfOneAddressAreRecordedOnceAnHour(t *testing.T) {
 		time.Sleep(time.Minute)
 		logIn("192.0.2.1")
 		require("after an hour", "192.0.2.1", "192.0.2.2", "192.0.2.1")
+	})
+}
+
+func TestSlowClusterDelaysOnlyOneLoginAndNotForLong(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		logins := newLoginRecorder(func(audit.Origin) error {
+			attempts++
+			time.Sleep(30 * time.Second)
+			return errors.New("timed out")
+		}, slog.New(slog.DiscardHandler))
+		start := time.Now()
+		for range 6 {
+			logins.loggedIn(netip.MustParseAddr("192.0.2.1"), audit.Origin{})
+		}
+		if waited := time.Since(start); attempts != 1 || waited > 2*time.Second {
+			t.Errorf("6 logins made %d attempts and waited %s", attempts, waited)
+		}
+		time.Sleep(time.Minute)
 	})
 }

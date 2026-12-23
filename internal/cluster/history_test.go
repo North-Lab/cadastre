@@ -175,3 +175,93 @@ func TestSnapshotFromBeforeThereWasAnAuditHistoryLoads(t *testing.T) {
 		t.Errorf("the upstreams are %+v", got)
 	}
 }
+
+func TestEntriesWithAWrongTimeDoNotKeepOthersFromBeingRemoved(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	const day = 24 * time.Hour
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	createUpstreamAt(t, state, "ahead", start.Add(365*day))
+	createUpstreamAt(t, state, "first", start)
+	createUpstreamAt(t, state, "behind", start.Add(-365*day))
+	createUpstreamAt(t, state, "second", start.Add(day))
+	latest, _ := state.audit.Find(audit.Query{Limit: 2})
+	if len(latest) != 2 || latest[0].Object.Name != "second" || latest[1].Object.Name != "first" {
+		t.Errorf("the latest two entries are %+v, want those of the last changes that are not too old", latest)
+	}
+	older, more := state.audit.Find(audit.Query{Before: latest[1].ID})
+	if len(older) != 1 || older[0].Object.Name != "ahead" || more {
+		t.Errorf("the entries before them are %+v", older)
+	}
+	createUpstreamAt(t, state, "third", start.Add(91*day))
+	if got, want := objectNames(state), []string{"second", "third", "ahead"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after 91 days the entries are of %q, want %q", got, want)
+	}
+}
+
+func TestRepeatedRefusalHasOneEntryAnHour(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	createUpstreamAt(t, state, "a", start)
+	createUpstreamAt(t, state, "b", start)
+	refuse := func(name, by string, operation settings.Operation, after time.Duration) {
+		t.Helper()
+		other := audit.Origin{Writer: writer, Route: audit.API}
+		other.Writer.Name = by
+		err := applyEntry(t, state, logEntry{Origin: other, Time: start.Add(after), Settings: &settings.Change{
+			Operation: operation, Upstream: &settings.Upstream{ID: name, Name: name, Address: "192.0.2.2"},
+		}})
+		if err == nil {
+			t.Fatal("the change was accepted")
+		}
+	}
+	require := func(when string, want int) {
+		t.Helper()
+		if got := len(state.audit.Snapshot().Entries) - 2; got != want {
+			t.Errorf("%s there are %d refusals, want %d", when, got, want)
+		}
+	}
+	for minute := range 60 {
+		refuse("a", "other", settings.ReplaceUpstream, time.Duration(minute)*time.Minute)
+	}
+	require("within an hour", 1)
+	refuse("a", "other", settings.DeleteUpstream, 59*time.Minute)
+	refuse("b", "other", settings.ReplaceUpstream, 59*time.Minute)
+	refuse("a", "another", settings.ReplaceUpstream, 59*time.Minute)
+	require("after other refusals", 4)
+	refuse("a", "other", settings.ReplaceUpstream, time.Hour)
+	require("after an hour", 5)
+}
+
+func TestHugeValueDoesNotPushOutTheHistory(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	apply := func(entry logEntry) {
+		t.Helper()
+		entry.Origin, entry.Time = origin, at
+		if err := applyEntry(t, state, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(logEntry{Settings: &settings.Change{Operation: settings.CreateAuditRetention, AuditRetention: &settings.AuditRetention{MaxAgeDays: 90, MaxSizeMiB: 1}}})
+	apply(logEntry{Zones: &zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}}}})
+	padded := func(operation zones.Operation, issuer string) logEntry {
+		return logEntry{Zones: &zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
+			ID: "r", ZoneID: "z", Name: "home.example", Type: "CAA", TTL: 60, Values: []string{"0 issue" + strings.Repeat(" ", 600_000) + issuer},
+		}}}
+	}
+	apply(padded(zones.CreateRecordSet, `"a"`))
+	apply(padded(zones.ReplaceRecordSet, `"b"`))
+	entries := state.audit.Snapshot().Entries
+	if len(entries) != 4 {
+		t.Fatalf("there are %d entries, want 4", len(entries))
+	}
+	if last := entries[3]; !last.Omitted || last.Before != nil || last.After != nil || last.Action != "replace-record-set" {
+		t.Errorf("the last entry is %+v, want one that says that its values are omitted", last)
+	}
+	if entries[1].Omitted {
+		t.Error("a small entry says that its values are omitted")
+	}
+}

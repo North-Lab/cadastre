@@ -187,7 +187,10 @@ type AuditEntry struct {
 	// Object What the entry is about.
 	Object AuditObject `json:"object"`
 
-	// Refused Why the request was refused, because of another owner. Nothing was changed, so before and after are absent.
+	// Omitted Whether before, after or both are absent because they are larger than 384 KiB.
+	Omitted *bool `json:"omitted,omitempty"`
+
+	// Refused Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal again within an hour has no entry.
 	Refused *string `json:"refused,omitempty"`
 
 	// Route The way the request came in: api. Later versions have more routes.

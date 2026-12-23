@@ -4,6 +4,7 @@
 package audit
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"sync"
@@ -11,6 +12,14 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/wire"
+)
+
+const (
+	// maxValueSize is more than any record set needs whose values are written
+	// without padding. Two values fit in the smallest history that can be set, so
+	// one change cannot push out everything else.
+	maxValueSize    = 384 << 10
+	refusalInterval = time.Hour
 )
 
 // Route is the way a change came in. It is an open set, like the kinds of owner.
@@ -74,6 +83,8 @@ type Entry struct {
 	After  json.RawMessage `json:"after,omitempty"`
 	// SecretChanged is all that an entry says about a new secret.
 	SecretChanged bool `json:"secret_changed,omitempty"`
+	// Omitted says that Before, After or both were too large to keep.
+	Omitted bool `json:"omitted,omitempty"`
 	// Refused is why nothing was changed, or empty.
 	Refused string `json:"refused,omitempty"`
 }
@@ -102,7 +113,8 @@ func (q Query) matches(e Entry) bool {
 // Store is safe for concurrent use.
 type Store struct {
 	mu sync.RWMutex
-	// entries are in the order of their IDs.
+	// entries are in the order of their times, then their IDs. The clocks of the
+	// nodes differ, so the order of the IDs can be another one.
 	entries []sized
 	lastID  uint64
 	size    int
@@ -115,27 +127,51 @@ type sized struct {
 
 func NewStore() *Store { return &Store{} }
 
-func newSized(e Entry) sized {
-	encoded, _ := json.Marshal(e)
-	return sized{e, len(encoded)}
-}
-
 // Record adds an entry and gives it its ID.
 func (s *Store) Record(e Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if e.Refused != "" && s.hasRefused(e) {
+		return
+	}
+	for _, value := range []*json.RawMessage{&e.Before, &e.After} {
+		if len(*value) > maxValueSize {
+			*value, e.Omitted = nil, true
+		}
+	}
 	s.lastID++
 	e.ID = s.lastID
-	s.add(newSized(e))
+	s.add(e)
 }
 
-func (s *Store) add(e sized) {
-	s.entries = append(s.entries, e)
-	s.size += e.size
+// hasRefused reports whether the history has the same refusal from less than an
+// interval ago. A tool that never stops trying would otherwise push out
+// everything else.
+func (s *Store) hasRefused(wanted Entry) bool {
+	for _, e := range slices.Backward(s.entries) {
+		age := wanted.Time.Sub(e.Time)
+		if age >= refusalInterval {
+			return false
+		}
+		if age >= 0 && e.Refused == wanted.Refused && e.Writer == wanted.Writer && e.Action == wanted.Action && e.Object == wanted.Object {
+			return true
+		}
+	}
+	return false
 }
 
-// Prune removes the oldest entries until none of the oldest is from before the
-// given time and all of them fit in maxSize bytes.
+func (s *Store) add(e Entry) {
+	encoded, _ := json.Marshal(e)
+	at := len(s.entries)
+	for at > 0 && s.entries[at-1].Time.After(e.Time) {
+		at--
+	}
+	s.entries = slices.Insert(s.entries, at, sized{e, len(encoded)})
+	s.size += len(encoded)
+}
+
+// Prune removes the entries from before the given time, then the oldest until
+// all of them fit in maxSize bytes.
 func (s *Store) Prune(before time.Time, maxSize int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -151,21 +187,35 @@ func (s *Store) Prune(before time.Time, maxSize int) {
 	s.entries = s.entries[removed:]
 }
 
-// Find returns the latest entries that match, latest first, and whether there
-// are older ones.
+// Find returns the matching entries with the highest IDs, highest first, and
+// whether there are more.
 func (s *Store) Find(q Query) (found []Entry, more bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, e := range slices.Backward(s.entries) {
-		if q.Before != 0 && e.ID >= q.Before || !q.matches(e.Entry) {
-			continue
+	var matching []int
+	for i, e := range s.entries {
+		if (q.Before == 0 || e.ID < q.Before) && q.matches(e.Entry) {
+			matching = append(matching, i)
 		}
-		if q.Limit != 0 && len(found) == q.Limit {
-			return found, true
-		}
-		found = append(found, e.Entry)
 	}
-	return found, false
+	slices.SortFunc(matching, func(a, b int) int { return cmp.Compare(s.entries[b].ID, s.entries[a].ID) })
+	if q.Limit != 0 && len(matching) > q.Limit {
+		matching, more = matching[:q.Limit], true
+	}
+	for _, i := range matching {
+		found = append(found, s.entries[i].Entry)
+	}
+	return found, more
+}
+
+// Latest returns the time of the latest entry, or the zero time without one.
+func (s *Store) Latest() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.entries) == 0 {
+		return time.Time{}
+	}
+	return s.entries[len(s.entries)-1].Time
 }
 
 type Snapshot struct {
@@ -188,7 +238,7 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) Restore(snapshot Snapshot) {
 	restored := Store{lastID: snapshot.LastID}
 	for _, e := range snapshot.Entries {
-		restored.add(newSized(e))
+		restored.add(e)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

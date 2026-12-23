@@ -29,6 +29,7 @@ const (
 	lockTimeout       = time.Second
 	snapshotsRetained = 2
 	applyTimeout      = 10 * time.Second
+	clockTolerance    = time.Minute
 )
 
 var (
@@ -295,6 +296,9 @@ func (n *Node) commit(entry logEntry) (any, error) {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	entry.Time = time.Now().UTC()
+	if latest := n.state.audit.Latest(); latest.Sub(entry.Time) > clockTolerance {
+		n.log.Warn("the clock of this node is behind, or that of the node that made an earlier change was ahead, so the audit history has wrong times", "now", entry.Time, "latest_entry", latest)
+	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
