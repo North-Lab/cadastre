@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [dns, forwarding, api, opentofu]
-related: ["#9", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0007-how-a-query-is-answered", "cadastre/adr/0009-not-a-public-server-and-upstreams-validate"]
+related: ["#9", "#57", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0007-how-a-query-is-answered", "cadastre/adr/0009-not-a-public-server-and-upstreams-validate"]
 supersedes: []
 ---
 
@@ -13,7 +13,9 @@ supersedes: []
 
 A forwarding rule is an object of its own, with one domain and the IDs of the upstreams to ask for it. It covers the domain and everything below it, and the rule for the most specific domain wins. Its questions go to its own upstreams or nowhere: a name inside a private network must not leak to a public resolver because the private one is down.
 
-**An upstream says whether it is a default one.** Unless it sets `only_for_rules`, it is asked for every name that no rule covers. If being named in a rule changed that by itself, a rule that names a default upstream would silently take it away from all other names, and a private resolver would be asked everything between its own creation and that of its rule.
+**An upstream says whether it is a default one.** Unless it sets `only_for_rules`, it is asked for every name that no rule covers, except the special ones. If being named in a rule changed that by itself, a rule that names a default upstream would silently take it away from all other names, and a private resolver would be asked everything between its own creation and that of its rule.
+
+**A rule wins over the special names** (ADR 0007). Cadastre looks for a rule first, then answers the special names itself, such as the reverse names of private addresses, and only then asks the default upstreams. So a rule for `168.192.in-addr.arpa` sends those names to a router that knows them. Without one they go nowhere, even if a default upstream is that router: Cadastre cannot tell a router from a public resolver.
 
 **Only default upstreams count for the rule about encryption** (ADR 0009). An encrypted upstream that is only for rules does not cause plain default ones to be left out, and a plain upstream that a rule names is always asked for that rule's domain.
 

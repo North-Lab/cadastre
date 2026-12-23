@@ -90,6 +90,7 @@ type Reader interface {
 	SnapshotSchedule() SnapshotSchedule
 	QueryLog() QueryLog
 	Route(name wire.Name) (domain wire.Name, servers []wire.NamedServer)
+	HasRuleIn(name wire.Name) bool
 	Servers() []wire.NamedServer
 	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool

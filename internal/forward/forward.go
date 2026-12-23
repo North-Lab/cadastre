@@ -1,5 +1,6 @@
-// Package forward answers questions about names that Cadastre does not hold, by
-// asking upstreams and remembering what they say.
+// Package forward answers questions about names that Cadastre does not hold: the
+// last two steps of ADR 0007. It answers special names that no forwarding rule
+// covers itself. For the others it asks upstreams and remembers what they say.
 package forward
 
 import (
@@ -14,6 +15,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/logs"
+	"github.com/North-Lab/cadastre/internal/special"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -42,6 +44,8 @@ type Settings interface {
 	// Route returns the upstreams to ask for a name in their order, and the domain
 	// of the forwarding rule that chose them, or "" without one.
 	Route(name wire.Name) (domain wire.Name, servers []wire.NamedServer)
+	// HasRuleIn reports whether there is a forwarding rule for a name or for one below it.
+	HasRuleIn(name wire.Name) bool
 	// Servers returns every upstream that Route can return.
 	Servers() []wire.NamedServer
 	// MaxStaleAge is how long after its TTL an answer may still be used.
@@ -86,11 +90,22 @@ func New(ctx context.Context, settings Settings, stream *events.Stream, log *slo
 // Enabled reports whether there is an upstream to ask, for some names at least.
 func (a *Answerer) Enabled() bool { return len(a.settings.Servers()) > 0 }
 
-// Answer answers from the cache, or else asks the upstreams for the name.
+// Answer answers a special name itself, unless a forwarding rule covers it. It
+// answers any other from the cache, or else asks the upstreams for the name.
 // Simultaneous identical questions share one query. When the upstreams fail or
 // take too long, it uses a stale answer (RFC 8767).
 func (a *Answerer) Answer(q wire.Query) wire.Response {
 	domain, servers := a.settings.Route(q.Name)
+	if domain == "" {
+		if response, ok := special.Answer(q); ok {
+			// A name error would also deny the names of a rule below this one (RFC 8020).
+			if response.Code == wire.NameError && a.settings.HasRuleIn(q.Name) {
+				response.Code = wire.Success
+			}
+			response.Reason = SpecialName
+			return response
+		}
+	}
 	if len(servers) == 0 {
 		return wire.Response{Code: wire.Refused, Reason: NoUpstream}
 	}

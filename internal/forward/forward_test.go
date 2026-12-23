@@ -41,6 +41,8 @@ func (s testSettings) Route(name wire.Name) (wire.Name, []wire.NamedServer) {
 	return "", named("default", s.defaults())
 }
 
+func (s testSettings) HasRuleIn(wire.Name) bool { return false }
+
 func (s testSettings) Servers() []wire.NamedServer {
 	all := named("default", s.defaults())
 	for _, servers := range s.rules {
