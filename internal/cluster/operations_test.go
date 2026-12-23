@@ -29,6 +29,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/updatekeys"
+	"github.com/North-Lab/cadastre/internal/virtualips"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -109,6 +110,9 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	}
 	group := func(operation networks.Operation, ranges string) logEntry {
 		return logEntry{Networks: &networks.Change{Operation: operation, ClientGroup: &networks.ClientGroup{ID: "g", Name: "g", AddressRanges: []string{ranges}}}}
+	}
+	virtualIP := func(operation virtualips.Operation, address string) logEntry {
+		return logEntry{VirtualIPs: &virtualips.Change{Operation: operation, VirtualIP: &virtualips.VirtualIP{ID: "v", Name: "v", Address: address, RouterID: 1, TakeBackAfter: 1}}}
 	}
 	policy := func(operation filtering.Operation, id, block string) logEntry {
 		return logEntry{Filtering: &filtering.Change{Operation: operation, Policy: &filtering.Policy{
@@ -193,6 +197,10 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, group(networks.ReplaceClientGroup, "198.51.100.0/24"), audit.ClientGroup},
 		{other, group(networks.TakeOverClientGroup, "198.51.100.0/24"), audit.ClientGroup},
 		{other, group(networks.DeleteClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{origin, virtualIP(virtualips.Create, "192.0.2.53"), audit.VirtualIP},
+		{origin, virtualIP(virtualips.Replace, "192.0.2.54"), audit.VirtualIP},
+		{other, virtualIP(virtualips.TakeOver, ""), audit.VirtualIP},
+		{other, virtualIP(virtualips.Delete, ""), audit.VirtualIP},
 		{origin, policy(filtering.CreatePolicy, "p", "a.example"), audit.FilteringPolicy},
 		{origin, policy(filtering.ReplacePolicy, "p", "b.example"), audit.FilteringPolicy},
 		{origin, policy(filtering.CreatePolicy, "q", "a.example"), audit.FilteringPolicy},
@@ -252,7 +260,7 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
-	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../updatekeys"), operationsIn(t, "../identity"), operationsIn(t, "../nodes")) {
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../updatekeys"), operationsIn(t, "../identity"), operationsIn(t, "../nodes"), operationsIn(t, "../virtualips")) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
@@ -352,6 +360,8 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"session":                    `"identity":{"operation":"create-session"}`,
 		"operation on a network":     `"networks":{"operation":"rename-network","network":{"id":"n"}}`,
 		"operation on a policy":      `"filtering":{"operation":"rename-policy","filtering_policy":{"id":"p"}}`,
+		"operation on a virtual IP":  `"virtual_ips":{"operation":"rename-virtual-ip","virtual_ip":{"id":"v"}}`,
+		"virtual IP":                 `"virtual_ips":{"operation":"delete-virtual-ip"}`,
 		"network":                    `"networks":{"operation":"delete-network"}`,
 		"client group":               `"networks":{"operation":"create-client-group"}`,
 		"filtering policy":           `"filtering":{"operation":"delete-filtering-policy"}`,

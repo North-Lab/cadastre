@@ -1,18 +1,74 @@
 package test
 
 import (
+	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/sys/unix"
 
+	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
-// asks sends one question from the LAN's client, and reports whether an answer came.
-func asks(t *testing.T, lan *harness.LAN, server string, patience time.Duration) bool {
+const (
+	virtual4 = "10.77.0.53"
+	virtual6 = "fd77::53"
+	// failover is what the Spec allows.
+	failover = 3 * time.Second
+	// settled is long enough for an election, and to notice that nothing moves.
+	settled = 3 * time.Second
+)
+
+// site is three nodes on one segment, and a client that asks them all the time.
+type site struct {
+	t       *testing.T
+	lan     *harness.LAN
+	configs []*harness.Config
+	nodes   []*harness.Node
+}
+
+func newSite(t *testing.T, size int, change func(*harness.Config)) *site {
 	t.Helper()
-	connection, err := lan.Dial(t.Context(), "udp", server)
+	s := &site{t: t, lan: harness.NewLAN(t)}
+	for i := range size {
+		config := s.lan.NewConfig(i + 1)
+		if change != nil {
+			change(config)
+		}
+		s.configs = append(s.configs, config)
+		if i == 0 {
+			s.nodes = append(s.nodes, harness.Start(t, config))
+		} else {
+			s.nodes = append(s.nodes, harness.StartJoined(t, config, s.nodes[0]))
+		}
+	}
+	return s
+}
+
+func (s *site) create(address string, change func(*client.VirtualIPSettings)) client.VirtualIP {
+	s.t.Helper()
+	wanted := client.VirtualIPSettings{Name: "lan-" + strings.ReplaceAll(address, ":", "-"), Address: address, VirtualRouterId: 53, TakeBackAfter: new(int64(1))}
+	if change != nil {
+		change(&wanted)
+	}
+	response, err := s.nodes[0].AdminClient().CreateVirtualIpWithResponse(s.t.Context(), wanted)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if response.JSON201 == nil {
+		s.t.Fatalf("creating a virtual IP answered %s: %s", response.Status(), response.Body)
+	}
+	return *response.JSON201
+}
+
+// answers asks once from the client, and reports whether an answer came.
+func (s *site) answers(address string) bool {
+	s.t.Helper()
+	connection, err := s.lan.Dial(s.t.Context(), "udp", net.JoinHostPort(address, "53"))
 	if err != nil {
 		return false
 	}
@@ -22,9 +78,9 @@ func asks(t *testing.T, lan *harness.LAN, server string, patience time.Duration)
 	}}}
 	packet, err := message.Pack()
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	connection.SetDeadline(time.Now().Add(patience))
+	connection.SetDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, err := connection.Write(packet); err != nil {
 		return false
 	}
@@ -33,14 +89,273 @@ func asks(t *testing.T, lan *harness.LAN, server string, patience time.Duration)
 	return err == nil && message.Unpack(answer[:n]) == nil && message.Response
 }
 
-func TestNodesInNamespaces(t *testing.T) {
-	t.Parallel()
-	lan := harness.NewLAN(t)
-	first := harness.Start(t, lan.NewConfig(1))
-	harness.StartJoined(t, lan.NewConfig(2), first)
-	for _, server := range []string{"10.77.0.1:53", "10.77.0.2:53", "[fd77::1]:53"} {
-		if !asks(t, lan, server, 2*time.Second) {
-			t.Errorf("no answer from %s", server)
+// requireAnswers fails unless the client gets answers again in time.
+func (s *site) requireAnswers(address, when string, within time.Duration) {
+	s.t.Helper()
+	start := time.Now()
+	for !s.answers(address) {
+		if time.Since(start) > within {
+			s.t.Fatalf("%s: no answer from %s within %s", when, address, within)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Logf("%s: %s answered after %s", when, address, time.Since(start).Round(time.Millisecond))
+}
+
+// has reports whether the address is on the node's interface.
+func (s *site) has(node int, address string) bool {
+	s.t.Helper()
+	return strings.Contains(s.lan.RunAt(s.configs[node], "ip", "-brief", "address", "show", "dev", "lan0"), " "+address+"/")
+}
+
+func (s *site) holders(address string) (holders []int) {
+	s.t.Helper()
+	for i := range s.configs {
+		if s.has(i, address) {
+			holders = append(holders, i)
 		}
 	}
+	return holders
+}
+
+// holder waits until exactly one node has the address.
+func (s *site) holder(address string) int {
+	s.t.Helper()
+	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if holders := s.holders(address); len(holders) == 1 {
+			return holders[0]
+		}
+	}
+	s.t.Fatalf("nodes %v have %s, want one", s.holders(address), address)
+	return 0
+}
+
+// requireStays fails if the address leaves the node.
+func (s *site) requireStays(address string, node int, when string) {
+	s.t.Helper()
+	for end := time.Now().Add(settled); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if holders := s.holders(address); !slices.Equal(holders, []int{node}) {
+			s.t.Fatalf("%s: nodes %v have %s, want only %d", when, holders, address, node)
+		}
+	}
+}
+
+func (s *site) statuses(node int) []client.VirtualIPStatus {
+	s.t.Helper()
+	response, err := s.nodes[node].AdminClient().ListVirtualIpStatusesWithResponse(s.t.Context())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if response.JSON200 == nil || response.JSON200.NodeId != s.configs[node].Get("node.id") {
+		s.t.Fatalf("the status answered %s: %s", response.Status(), response.Body)
+	}
+	return response.JSON200.VirtualIps
+}
+
+func (s *site) requireStatus(node int, state client.VirtualIPStatusState, problem string) {
+	s.t.Helper()
+	var last []client.VirtualIPStatus
+	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		last = s.statuses(node)
+		if len(last) == 1 && last[0].State == state && strings.Contains(deref(last[0].Problem), problem) {
+			return
+		}
+	}
+	s.t.Errorf("node %d says %s, want %s with %q", node, describe(last), state, problem)
+}
+
+// prefer makes a node the first holder, which is not to take the address back during the test.
+func prefer(ids ...string) func(*client.VirtualIPSettings) {
+	return func(v *client.VirtualIPSettings) { v.PreferredNodes, v.TakeBackAfter = &ids, new(int64(3600)) }
+}
+
+func TestVirtualIPsMoveWhenTheirHolderFails(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		fail   func(s *site)
+		within time.Duration
+	}{
+		"killed":  {func(s *site) { s.nodes[0].Kill() }, failover},
+		"stuck":   {func(s *site) { s.nodes[0].Freeze() }, failover},
+		"cut off": {func(s *site) { s.lan.CutOff(s.configs[0]) }, failover},
+		"not answering": {func(s *site) {
+			s.lan.RunAt(s.configs[0], "nft", "table inet broken { chain in { type filter hook input priority 0; udp dport 53 drop; }; }")
+		}, failover},
+		// It hands the addresses over.
+		"stopped": {func(s *site) { s.nodes[0].Stop() }, time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t, 3, nil)
+			for _, address := range []string{virtual4, virtual6} {
+				s.create(address, prefer("node-1"))
+			}
+			for _, address := range []string{virtual4, virtual6} {
+				if holder := s.holder(address); holder != 0 {
+					t.Fatalf("node %d has %s at first", holder, address)
+				}
+				s.requireAnswers(address, "at first", failover)
+			}
+			failed := time.Now()
+			test.fail(s)
+			for _, address := range []string{virtual4, virtual6} {
+				s.requireAnswers(address, name, test.within-time.Since(failed))
+			}
+			for _, address := range []string{virtual4, virtual6} {
+				if name == "cut off" {
+					// It cannot know, and gives way once it hears the other one.
+					s.lan.Reconnect(s.configs[0])
+				}
+				if holder := s.holder(address); holder == 0 {
+					t.Errorf("the node that was %s still has %s", name, address)
+				} else {
+					s.requireStays(address, holder, "after the move")
+				}
+			}
+		})
+	}
+}
+
+func TestFrozenHolderGivesWayWhenItRunsAgain(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 2, nil)
+	s.create(virtual4, prefer("node-1"))
+	s.requireStays(virtual4, s.holder(virtual4), "at first")
+	s.nodes[0].Freeze()
+	s.requireAnswers(virtual4, "frozen", 2*failover)
+	for end := time.Now().Add(settled); time.Now().Before(end) && s.has(0, virtual4); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.nodes[0].Thaw()
+	s.requireStays(virtual4, 1, "after it runs again")
+	s.requireStatus(0, client.Ready, "")
+	s.requireStatus(1, client.Holding, "")
+}
+
+// Specific addresses in dns.listen, listed peers, and one node after the other lost.
+func TestLastOfThreeNodesHoldsTheVirtualIP(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		address string
+		peers   []string
+		listen  string
+	}{
+		{virtual4, []string{"10.77.0.1", "10.77.0.2", "10.77.0.3"}, "10.77.0.%d:53"},
+		{virtual6, []string{"fd77::1", "fd77::2", "fd77::3"}, "[fd77::%d]:53"},
+	} {
+		t.Run(test.address, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t, 3, func(c *harness.Config) {
+				number := strings.TrimPrefix(c.Get("node.id").(string), "node-")
+				c.Set("dns.listen", []string{strings.Replace(test.listen, "%d", number, 1)})
+			})
+			s.create(test.address, func(v *client.VirtualIPSettings) { v.Peers = &test.peers })
+			var lost []int
+			for range 2 {
+				holder := s.holder(test.address)
+				s.requireAnswers(test.address, "before a loss", failover)
+				s.nodes[holder].Kill()
+				lost = append(lost, holder)
+				s.requireAnswers(test.address, "after a loss", failover)
+			}
+			last := 3 - lost[0] - lost[1]
+			// The kernel of a dead node keeps the address for a little longer.
+			if holder := s.holder(test.address); holder != last {
+				t.Errorf("node %d has the address, want %d", holder, last)
+			}
+			s.requireStays(test.address, last, "with one node left")
+			s.requireAnswers(test.address, "with one node left", failover)
+		})
+	}
+}
+
+func TestVirtualIPFollowsItsSettings(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 3, nil)
+	created := s.create(virtual4, nil)
+	first := s.holder(virtual4)
+	s.requireStays(virtual4, first, "without a preference")
+	admin := s.nodes[first].AdminClient()
+	replace := func(change func(*client.VirtualIPSettings)) {
+		t.Helper()
+		wanted := client.VirtualIPSettings{Name: "lan", Address: virtual4, VirtualRouterId: 53, TakeBackAfter: new(int64(1))}
+		change(&wanted)
+		requireStatus(t, "changing the virtual IP", 200, "")(admin.ReplaceVirtualIpWithResponse(t.Context(), created.Id, wanted))
+	}
+	next := (first + 1) % 3
+	preferred := []string{s.configs[next].Get("node.id").(string)}
+	replace(func(v *client.VirtualIPSettings) { v.PreferredNodes = &preferred })
+	for end := time.Now().Add(2 * settled); time.Now().Before(end) && s.holder(virtual4) != next; {
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.requireStays(virtual4, next, "with a preferred node")
+
+	// It comes back only when it has been well for long enough.
+	replace(func(v *client.VirtualIPSettings) { v.PreferredNodes, v.TakeBackAfter = &preferred, new(int64(3600)) })
+	s.nodes[next].Restart()
+	other := s.holder(virtual4)
+	if other == next {
+		t.Fatal("a node that restarted has the address at once")
+	}
+	s.requireStays(virtual4, other, "after the preferred node came back")
+
+	const moved = "10.77.0.54"
+	admin = s.nodes[other].AdminClient()
+	replace(func(v *client.VirtualIPSettings) { v.Address = moved })
+	s.requireAnswers(moved, "with another address", 2*failover)
+	if left := s.holders(virtual4); len(left) != 0 {
+		t.Errorf("nodes %v have the old address", left)
+	}
+	requireStatus(t, "deleting the virtual IP", 204, "")(admin.DeleteVirtualIpWithResponse(t.Context(), created.Id))
+	for end := time.Now().Add(settled); len(s.holders(moved)) > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("nodes %v have a deleted virtual IP", s.holders(moved))
+		}
+	}
+}
+
+func TestNodeThatCannotHoldTheVirtualIPSaysWhyAndAnswers(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 2, func(c *harness.Config) {
+		if c.Get("node.id") == "node-1" {
+			c.DropCapabilities(unix.CAP_NET_ADMIN, unix.CAP_NET_RAW)
+		}
+	})
+	s.create(virtual4, prefer("node-1"))
+	s.requireStatus(0, client.Unable, "the process needs CAP_NET_ADMIN and CAP_NET_RAW")
+	s.nodes[0].RequireLogged("this node cannot hold the virtual IP")
+	s.requireAnswers("10.77.0.1", "without the privileges", failover)
+	s.requireAnswers(virtual4, "from the other node", 2*failover)
+}
+
+func TestNodeSaysWhatIsWrongWithItsInterface(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 1, nil)
+	s.create(virtual4, nil)
+	s.requireStatus(0, client.Holding, "")
+	ip := func(args ...string) { s.t.Helper(); s.lan.RunAt(s.configs[0], "ip", args...) }
+	ip("link", "set", "lan0", "down")
+	s.requireStatus(0, client.Unable, "is down or has no link")
+	ip("link", "set", "lan0", "up")
+	s.requireStatus(0, client.Holding, "")
+
+	// An address of the machine itself must not get a lifetime, and stay when Cadastre stops.
+	s.create("10.77.0.1", func(v *client.VirtualIPSettings) { v.VirtualRouterId = 54 })
+	for end := time.Now().Add(settled); ; time.Sleep(20 * time.Millisecond) {
+		if all := s.statuses(0); strings.Contains(deref(all[0].Problem), "is already an address of this machine") {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("the statuses are %s", describe(all))
+		}
+	}
+	s.nodes[0].Stop()
+	if !s.has(0, "10.77.0.1") || s.has(0, virtual4) {
+		t.Errorf("the machine's addresses are wrong: %s", s.lan.RunAt(s.configs[0], "ip", "address"))
+	}
+
+	s.configs[0].Unset("virtual_ip.interface")
+	node := harness.Start(t, s.configs[0])
+	s.nodes[0] = node
+	node.RequireLogged("virtual_ip.interface is not set")
+	s.requireAnswers("10.77.0.1", "without an interface for virtual IPs", failover)
 }

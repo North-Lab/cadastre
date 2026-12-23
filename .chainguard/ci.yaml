@@ -4,7 +4,7 @@
 version: 1
 environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
-  # iproute2 and nftables make the networks in which the virtual IP moves.
+  # iproute2 and nftables are for the nodes between which a virtual IP moves.
   packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables]
   vars:
     TMPDIR: /var/tmp

@@ -69,7 +69,27 @@ func (l *LAN) NewConfig(number int) *Config {
 	config.Set("node.id", id)
 	config.Set("cluster.address", fmt.Sprintf("10.77.0.%d:8444", number))
 	config.Set("dns.listen", []string{"0.0.0.0:53"})
+	config.Set("virtual_ip.interface", "lan0")
 	return config
+}
+
+// DropCapabilities starts the node without these, such as unix.CAP_NET_RAW.
+func (c *Config) DropCapabilities(capabilities ...uintptr) {
+	c.start = func(cmd *exec.Cmd) error {
+		result := make(chan error, 1)
+		go func() {
+			// A process inherits the limits of the thread that starts it. This one ends with the goroutine.
+			runtime.LockOSThread()
+			for _, capability := range capabilities {
+				if err := unix.Prctl(unix.PR_CAPBSET_DROP, capability, 0, 0, 0); err != nil {
+					result <- err
+					return
+				}
+			}
+			result <- cmd.Start()
+		}()
+		return <-result
+	}
 }
 
 // CutOff takes the node from the segment, without a sign of that on its interface.

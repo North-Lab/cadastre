@@ -26,10 +26,25 @@ type Answerer interface {
 	Answer(q wire.Query) wire.Response
 }
 
+// SelfCheck is a name with which a node asks itself whether its DNS works. It takes the
+// same way as any other, but no upstream is asked. Nobody can own a name below
+// invalid (RFC 6761).
+const SelfCheck wire.Name = "self-check.cadastre.invalid."
+
+type withSelfCheck struct{ Answerer }
+
+func (a withSelfCheck) Answer(q wire.Query) wire.Response {
+	if q.Name == SelfCheck {
+		return wire.Response{Code: wire.NameError}
+	}
+	return a.Answerer.Answer(q)
+}
+
 // Handler answers allowed clients from the local zones first, and then from
 // elsewhere, which asks upstreams, if the filter does not block the name. A local
 // CNAME can lead from one to the other.
 func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
+	elsewhere = withSelfCheck{elsewhere}
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
 			return wire.Response{Code: wire.Refused}

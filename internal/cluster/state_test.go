@@ -143,6 +143,8 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		badFiltering  = `{"filtering_policies":[{"id":"new","name":"new"}]}`
 		noPolicies    = `{}`
 		goodKeys      = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-sha256","zones":["new.example"],"sealed_secret":"2"}]}`
+		goodVirtual   = `[{"id":"new","name":"new","address":"192.0.2.53","virtual_router_id":1,"take_back_after":1}]`
+		badVirtual    = `[{"id":"new","name":"new"}]`
 		badKeys       = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-md5","zones":["new.example"],"sealed_secret":"2"}]}`
 	)
 	state := newState()
@@ -152,25 +154,27 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		`{"networks":{"operation":"create-network","network":{"id":"old","name":"old","address_range":"10.0.0.0/8"}}}`,
 		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		`{"update_keys":{"operation":"create-update-key","key":{"id":"old","name":"old","algorithm":"hmac-sha256","zones":["old.example"],"sealed_secret":"1"}}}`,
+		`{"virtual_ips":{"operation":"create-virtual-ip","virtual_ip":{"id":"old","name":"old","address":"192.0.2.54","virtual_router_id":1,"take_back_after":1}}}`,
 		`{"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example","client_id":"old","admin_groups":["a"]}}}`,
 	} {
 		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings, networks, filtering, tokens, updateKeys, identity string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"networks":` + networks + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `,"identity":` + identity + `}`)))
+	restore := func(zones, settings, networks, filtering, tokens, updateKeys, identity, virtualIPs string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"networks":` + networks + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `,"identity":` + identity + `,"virtual_ips":` + virtualIPs + `}`)))
 	}
 	before := state.current()
 	for name, err := range map[string]error{
-		"settings":      restore(goodZones, badSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity),
-		"zones":         restore(badZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity),
-		"tokens":        restore(goodZones, goodSettings, goodNetworks, goodFiltering, badTokens, goodKeys, goodIdentity),
-		"identity":      restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, badIdentity),
-		"filtering":     restore(goodZones, goodSettings, goodNetworks, badFiltering, goodTokens, goodKeys, goodIdentity),
-		"networks":      restore(goodZones, goodSettings, badNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity),
-		"client groups": restore(goodZones, goodSettings, goodNetworks, noPolicies, goodTokens, goodKeys, goodIdentity),
-		"update keys":   restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, badKeys, goodIdentity),
+		"settings":      restore(goodZones, badSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity, goodVirtual),
+		"zones":         restore(badZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity, goodVirtual),
+		"tokens":        restore(goodZones, goodSettings, goodNetworks, goodFiltering, badTokens, goodKeys, goodIdentity, goodVirtual),
+		"identity":      restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, badIdentity, goodVirtual),
+		"filtering":     restore(goodZones, goodSettings, goodNetworks, badFiltering, goodTokens, goodKeys, goodIdentity, goodVirtual),
+		"networks":      restore(goodZones, goodSettings, badNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity, goodVirtual),
+		"client groups": restore(goodZones, goodSettings, goodNetworks, noPolicies, goodTokens, goodKeys, goodIdentity, goodVirtual),
+		"virtual IPs":   restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity, badVirtual),
+		"update keys":   restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, badKeys, goodIdentity, goodVirtual),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
@@ -179,7 +183,7 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	if after := state.current(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity); err != nil {
+	if err := restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity, goodVirtual); err != nil {
 		t.Fatal(err)
 	}
 	after := state.current()
@@ -187,6 +191,7 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
 		len(after.Networks.Networks) != 1 || after.Networks.Networks[0].ID != "new" ||
 		len(after.Filtering.Policies) != 1 || after.Filtering.Policies[0].ID != "new" ||
+		len(after.VirtualIPs) != 1 || after.VirtualIPs[0].ID != "new" ||
 		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" ||
 		len(after.UpdateKeys.Keys) != 1 || after.UpdateKeys.Keys[0].ID != "new" ||
 		after.Identity.Provider == nil || after.Identity.Provider.ClientID != "new" || len(after.Identity.Sessions) != 1 {

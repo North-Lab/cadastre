@@ -61,14 +61,14 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
-	return runIn(t, "", stdin, args...)
+	return runIn(t, &Config{}, stdin, args...)
 }
 
-func runIn(t testing.TB, namespace, stdin string, args ...string) Result {
+func runIn(t testing.TB, config *Config, stdin string, args ...string) Result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
 	defer cancel()
-	cmd := commandIn(ctx, namespace, args...)
+	cmd := config.commandContext(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -83,11 +83,16 @@ func runIn(t testing.TB, namespace, stdin string, args ...string) Result {
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
 }
 
-func commandIn(ctx context.Context, namespace string, args ...string) *exec.Cmd {
-	if namespace == "" {
-		return exec.CommandContext(ctx, binaryPath, args...)
+func (c *Config) command(args ...string) *exec.Cmd {
+	return c.commandContext(context.Background(), args...)
+}
+
+func (c *Config) commandContext(ctx context.Context, args ...string) *exec.Cmd {
+	command := append([]string{binaryPath}, args...)
+	if c.namespace != "" {
+		command = append([]string{"ip", "netns", "exec", c.namespace}, command...)
 	}
-	return exec.CommandContext(ctx, "ip", append([]string{"netns", "exec", namespace, binaryPath}, args...)...)
+	return exec.CommandContext(ctx, command[0], command[1:]...)
 }
 
 // Command returns the binary's command for tests that need more control than Run gives.
@@ -134,13 +139,17 @@ func (n *Node) StartUnready() {
 
 func (n *Node) startUntil(message string) {
 	n.t.Helper()
-	n.cmd = commandIn(context.Background(), n.Config.namespace, "serve", "-bootstrap", n.Config.Write(n.t))
+	n.cmd = n.Config.command("serve", "-bootstrap", n.Config.Write(n.t))
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	if err := n.cmd.Start(); err != nil {
+	start := n.cmd.Start
+	if n.Config.start != nil {
+		start = func() error { return n.Config.start(n.cmd) }
+	}
+	if err := start(); err != nil {
 		n.t.Fatal(err)
 	}
 	n.exited = make(chan struct{})
@@ -222,6 +231,11 @@ func (n *Node) Restart() {
 
 // Kill ends the node without a chance to clean up.
 func (n *Node) Kill() { n.kill() }
+
+// Freeze keeps the node from doing anything, until it is killed or thawed.
+func (n *Node) Freeze() { n.cmd.Process.Signal(syscall.SIGSTOP) }
+
+func (n *Node) Thaw() { n.cmd.Process.Signal(syscall.SIGCONT) }
 
 // RequireExit waits until the node stops by itself, and returns its exit code.
 func (n *Node) RequireExit() int {

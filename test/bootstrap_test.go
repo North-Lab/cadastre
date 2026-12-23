@@ -61,6 +61,7 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		"cluster address with a name": {set("cluster.address", "localhost:8444"), "cluster.address", "is not the IP address and port"},
 		"cluster address for all":     {set("cluster.address", "0.0.0.0:8444"), "cluster.address", "is not the IP address and port"},
 		"cluster address on a link":   {set("cluster.address", "[fe80::1%eth0]:8444"), "cluster.address", "is not the IP address and port"},
+		"virtual IP interface name":   {set("virtual_ip.interface", "eth0/1"), "virtual_ip.interface", "is not the name of a network interface"},
 		"no certificate setting":      {unset("api.certificate_file"), "api.certificate_file", "required"},
 		"no certificate file":         {remove("tls.crt"), "api.certificate_file", "no such file"},
 		"damaged certificate":         {write("tls.crt", secret), "api.certificate_file", "certificate input"},

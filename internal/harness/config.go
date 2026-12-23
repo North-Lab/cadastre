@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,6 +37,8 @@ type Config struct {
 	settings map[string]any
 	// namespace is the network namespace of the node, if it has one of its own.
 	namespace string
+	// start starts the node's process in another way than usual, if it is not nil.
+	start func(*exec.Cmd) error
 	// dial reaches the node from beside it. It is nil without a namespace.
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
 }

@@ -58,6 +58,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{inside, "elsewhere.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
 		{inside, "elsewhere.example.", wire.TypeOPT, wire.Refused, wire.Refused},
 		{inside, "elsewhere.example.", 249, wire.Refused, wire.Refused},
+		{inside, query.SelfCheck, wire.TypeA, wire.Refused, wire.NameError},
 		{outside, "home.example.", wire.TypeSOA, wire.Refused, wire.Refused},
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {

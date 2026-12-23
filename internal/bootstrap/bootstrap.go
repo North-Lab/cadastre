@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -39,6 +40,10 @@ type File struct {
 		// Address is empty for a node that others cannot reach.
 		Address string `toml:"address"`
 	} `toml:"cluster"`
+	VirtualIP struct {
+		// Interface is empty for a node that never holds a virtual IP.
+		Interface string `toml:"interface"`
+	} `toml:"virtual_ip"`
 	EmergencyAdmin struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
@@ -72,6 +77,7 @@ func Load(path string) (*File, error) {
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
 	report("cluster.address", checkClusterAddress(f.Cluster.Address))
+	report("virtual_ip.interface", checkInterface(f.VirtualIP.Interface))
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	f.EncryptionKey, err = readEncryptionKey(f.EncryptionKeyFile)
 	report("encryption_key_file", err)
@@ -123,6 +129,16 @@ func checkClusterAddress(address string) error {
 	parsed, err := netip.ParseAddrPort(address)
 	if err != nil || parsed.Addr().IsUnspecified() || parsed.Addr().Zone() != "" {
 		return fmt.Errorf("%q is not the IP address and port where other nodes reach this one, such as 192.0.2.1:8444", address)
+	}
+	return nil
+}
+
+var interfaceName = regexp.MustCompile(`^[^/\s]{1,15}$`)
+
+// checkInterface does not look for the interface, which can come later.
+func checkInterface(name string) error {
+	if name != "" && !interfaceName.MatchString(name) {
+		return fmt.Errorf("%q is not the name of a network interface, such as eth0", name)
 	}
 	return nil
 }

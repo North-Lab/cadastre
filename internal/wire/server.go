@@ -128,6 +128,9 @@ func listen(address netip.AddrPort) (*Listener, error) {
 
 func (l *Listener) Addr() string { return l.tcp.Addr().String() }
 
+// AddrPort is the same as Addr. A wildcard address for both IPv4 and IPv6 is [::].
+func (l *Listener) AddrPort() netip.AddrPort { return l.tcp.Addr().(*net.TCPAddr).AddrPort() }
+
 // Close releases an address that is not being served.
 func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 

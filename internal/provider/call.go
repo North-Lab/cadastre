@@ -46,6 +46,7 @@ type object interface {
 		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList | client.Blocklist | client.BlocklistList |
 		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList |
 		client.UpdateKey | client.UpdateKeyList |
+		client.VirtualIP | client.VirtualIPList |
 		client.IdentityProvider
 }
 
@@ -96,6 +97,10 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.UpdateKeyList:
 		return result.UpdateKeys != nil
+	case client.VirtualIP:
+		return result.Id != ""
+	case client.VirtualIPList:
+		return result.VirtualIps != nil
 	case client.IdentityProvider:
 		return result.Id != ""
 	case client.APITokenList:
