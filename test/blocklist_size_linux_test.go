@@ -2,9 +2,7 @@ package test
 
 import (
 	"fmt"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/client"
-	"github.com/North-Lab/cadastre/internal/harness"
 )
 
 // The Spec's release targets are for this many domains.
@@ -28,26 +25,6 @@ func manyLines(suffix string) string {
 	}
 	b.WriteString("always.example\n")
 	return b.String()
-}
-
-// peakMemory is the most that the process ever had in RAM.
-func peakMemory(t *testing.T, node *harness.Node) int {
-	t.Helper()
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", node.PID()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for line := range strings.Lines(string(status)) {
-		if fields := strings.Fields(line); fields[0] == "VmHWM:" {
-			kilobytes, err := strconv.Atoi(fields[1])
-			if err != nil {
-				t.Fatal(err)
-			}
-			return kilobytes << 10
-		}
-	}
-	t.Fatal("there is no VmHWM")
-	return 0
 }
 
 func TestManyDomainsFitInMemoryAndUpdateWhileQueriesAreAnswered(t *testing.T) {
@@ -83,7 +60,7 @@ func TestManyDomainsFitInMemoryAndUpdateWhileQueriesAreAnswered(t *testing.T) {
 	requireBlocked(t, node, stranger, map[string]bool{"host-499998.tracking-998.new.example.": true, "host-499998.tracking-998.old.example.": false})
 	requireMemory := func(when string) {
 		t.Helper()
-		peak := peakMemory(t, node)
+		peak := node.PeakMemory()
 		t.Logf("%s, the node had taken at most %d MiB", when, peak>>20)
 		if peak > memoryTarget {
 			t.Errorf("%s, that is over the target", when)

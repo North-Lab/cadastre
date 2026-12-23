@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ var (
 // node is a node with everything that the release targets assume.
 type node struct {
 	*harness.Node
-	t         testing.TB
+	t         *testing.T
 	api       *client.ClientWithResponses
 	zone      string
 	blocklist string
@@ -51,13 +52,23 @@ type node struct {
 	questions []load.Question
 }
 
-type lists struct{ version int }
+type lists struct{ version atomic.Int64 }
 
-func (l *lists) ServeHTTP(w http.ResponseWriter, _ *http.Request) { l.write(w) }
+// ServeHTTP sends a version only once, so that a node that starts again has no list to read.
+func (l *lists) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	version := int(l.version.Load())
+	tag := fmt.Sprintf(`"%d"`, version)
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writeList(w, version)
+}
 
-func (l *lists) write(w io.Writer) {
+func writeList(w io.Writer, version int) {
 	for i := range blockedDomains {
-		fmt.Fprintf(w, "0.0.0.0 %s\n", blockedName(i, l.version))
+		fmt.Fprintf(w, "0.0.0.0 %s\n", blockedName(i, version))
 	}
 }
 
@@ -76,7 +87,7 @@ func localAddress(i int) netip.Addr {
 	return netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)})
 }
 
-func startNode(t testing.TB) *node {
+func startNode(t *testing.T) *node {
 	t.Helper()
 	n := &node{Node: harness.Start(t, harness.NewConfig(t)), t: t, lists: &lists{}}
 	n.connect()
@@ -266,7 +277,7 @@ func (n *node) createBlocklist() {
 // replaceBlocklist gives almost every domain another name.
 func (n *node) replaceBlocklist() {
 	n.t.Helper()
-	n.lists.version++
+	n.lists.version.Add(1)
 	status, err := n.api.DownloadBlocklistWithResponse(n.t.Context(), n.blocklist)
 	n.require("downloading the blocklist", err, status, http.StatusOK)
 	if got := status.JSON200; got.Domains != blockedDomains || got.LastError != nil {

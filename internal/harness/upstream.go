@@ -45,7 +45,7 @@ func (q UpstreamQuery) Negative(code dnsmessage.RCode, authorities ...dnsmessage
 
 // StartUpstream starts a DNS server on a local address, which it returns. It
 // answers each query with what answer returns, or not at all if that is nil.
-func StartUpstream(t testing.TB, answer func(UpstreamQuery) *dnsmessage.Message) string {
+func StartUpstream(t *testing.T, answer func(UpstreamQuery) *dnsmessage.Message) string {
 	t.Helper()
 	tcp, udp := listenOnOnePort(t)
 	t.Cleanup(func() { tcp.Close(); udp.Close() })
@@ -55,7 +55,7 @@ func StartUpstream(t testing.TB, answer func(UpstreamQuery) *dnsmessage.Message)
 	return tcp.Addr().String()
 }
 
-func responder(t testing.TB, answer func(UpstreamQuery) *dnsmessage.Message) func(network string, connection int, packet []byte) []byte {
+func responder(t *testing.T, answer func(UpstreamQuery) *dnsmessage.Message) func(network string, connection int, packet []byte) []byte {
 	return func(network string, connection int, packet []byte) []byte {
 		q := UpstreamQuery{Network: network, Connection: connection}
 		if err := q.Unpack(packet); err != nil || len(q.Questions) != 1 {
@@ -76,7 +76,7 @@ func responder(t testing.TB, answer func(UpstreamQuery) *dnsmessage.Message) fun
 
 // listenOnOnePort tries again when something else has the UDP port of the same
 // number as the free TCP port.
-func listenOnOnePort(t testing.TB) (net.Listener, net.PacketConn) {
+func listenOnOnePort(t *testing.T) (net.Listener, net.PacketConn) {
 	t.Helper()
 	var taken error
 	for range 20 {

@@ -11,18 +11,8 @@ import (
 	"time"
 )
 
-// peakMemory is the most that the process ever had in RAM.
-func peakMemory(t testing.TB, pid int) int {
-	t.Helper()
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return int(numberAfter(t, string(status), "VmHWM:")) << 10
-}
-
 // cpuTime is what the process has used of all CPUs since it started.
-func cpuTime(t testing.TB, pid int) time.Duration {
+func cpuTime(t *testing.T, pid int) time.Duration {
 	t.Helper()
 	const ticksPerSecond = 100
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
@@ -58,7 +48,7 @@ func (n *node) metric(name string) float64 {
 }
 
 // numberAfter reads the number that follows the first field of a line.
-func numberAfter(t testing.TB, text, first string) float64 {
+func numberAfter(t *testing.T, text, first string) float64 {
 	t.Helper()
 	for line := range strings.Lines(text) {
 		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == first {

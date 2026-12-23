@@ -6,7 +6,7 @@ The Spec's release targets are for a node with 2 vCPUs and 500,000 blocked domai
 go test ./test/benchmark -count=1 -v -run TestReleaseTargets -targets
 ```
 
-It takes about a minute, needs Linux, and fails if a target is missed. Run it on a machine that does nothing else, because the load comes from the same machine. `-each 30s` makes each measurement at a fixed rate longer than the usual 10 seconds.
+It takes about a minute, needs Linux, and fails if a target is missed. Run it on a machine that does nothing else, because the load comes from the same machine. `-each 30s` makes each measurement at a fixed rate longer than the usual 10 seconds, up to 50 seconds.
 
 ## Results
 
@@ -14,22 +14,24 @@ Measured on 2026-12-23, in a virtual machine with 2 CPUs (Intel Xeon 6975P-C) an
 
 | Measure | Target | Result |
 |---|---|---|
-| Answers at 20,000 queries/s | 99% under 1 ms | 99% within 0.22 ms, median 0.06 ms, none lost |
-| The same, with 50 record changes a second | 99% under 1 ms | 99% within 0.32 ms, median 0.07 ms, none lost |
-| Answers as fast as possible, 64 questions at a time | 20,000 queries/s | 139,000 queries/s |
-| Memory at most, with a full cache, while the blocklist is replaced | under 1 GB | 509 MiB |
-| First answers after a start | under 5 s | 2.4 s |
+| Answers at 20,000 queries/s | 99% under 1 ms | 99% within 0.19 ms, median 0.07 ms, none lost |
+| The same, with 50 changes to record sets a second | 99% under 1 ms | 99% within 0.31 ms, median 0.07 ms, none lost |
+| Answers as fast as possible, 64 questions at a time | 20,000 queries/s | 134,000 queries/s |
+| Memory at most, with a full cache, while the blocklist is replaced | under 1 GB | 515 MiB |
+| First answers after a start | under 5 s | 2.7 s |
 
-**While a blocklist is replaced, answers are slower.** With one replacement right after the other, 99% of the answers came within 14 ms and the slowest took 35 ms. No target covers this. A node checks its lists every 6 hours, and replacing this one takes about 0.7 seconds.
+**While a blocklist is replaced, answers are slower.** With one replacement right after the other, 99% of the answers came within 13 ms, the slowest took 25 ms, and none was lost. Other runs were up to twice as slow. No target covers this. A node checks its lists every 6 hours, and replacing this one takes about 0.7 seconds.
+
+**Queries wait in a buffer of the system while the node pauses.** Cadastre asks for 1 MiB, but Linux gives no more than `net.core.rmem_max`, which is often about 200 KiB. That lasts for about 25 ms at 20,000 queries/s. If `RcvbufErrors` in `/proc/net/snmp` rises on a busy node, raise it: `sysctl -w net.core.rmem_max=1048576`, and restart the node.
 
 **One to two seconds of a start are the wait for a leader.** Raft waits that long before a node elects itself, whatever the node holds.
 
 ## What is measured
 
 - The node has metrics and filtering on, a default filtering policy with the blocklist, 2,000 record sets, a full audit history (32 MiB) and a full answer cache (128 MiB).
-- The questions are for A records over UDP: 40% for local names, 40% for public names in the cache and 20% for blocked names. Every answer is checked for the right address.
+- The questions are for A records over UDP: 40% for names in the zone, 40% for public names in the cache and 20% for blocked names. Every answer is checked for the right address.
 - At a fixed rate, a latency counts from when the question was due. So a pause of the node shows in every question that it delays.
-- Changes replace one record set after the other through the API.
+- Changes replace the values of one record set again and again through the API. The benchmark fails if it cannot make as many as it says.
 - A start counts from starting the process until it has answered about a local and a blocked name. The files are likely to be in the page cache.
 
 ## Finding regressions
@@ -40,6 +42,15 @@ The check `benchmark` runs on every change:
 go test ./test/benchmark -count=1 -v -run TestCostsHaveNotGrownMuch -regressions
 ```
 
-It does not look at speed, which depends on the machine. It compares the CPU time that the node takes with that of a very simple DNS server, which has none of Cadastre's code and gets as many questions on the same machine. It does that for queries, for changes and for a start, and it also requires the memory target.
+It never requires a speed, because that depends on the machine. A very simple DNS server, with none of Cadastre's code, gets as many questions on the same machine, and the check compares what the two take:
 
-The limits are in `test/benchmark/regression_linux_test.go`, at two to three times what was measured. So it finds only large regressions: run the release targets as well after a change to how queries are answered. If a change is worth its cost, raise the limit in the same change and say why.
+| Compared with the simple server | Measured | Limit |
+|---|---|---|
+| CPU time for queries | 2.0 times | 5 times |
+| Time for queries, as fast as possible | 1.6 to 2.6 times | 4 times |
+| CPU time for a start with a full audit history | 8 to 10 times | 20 times |
+| CPU time for 1,000 changes, against 60,000 queries | 0.3 times | 1.2 times |
+
+It also requires the memory target, with a full cache and a full audit history. The limits are in `test/benchmark/regression_linux_test.go`.
+
+So it finds only large regressions, and none that makes a change or a start wait without using the CPU, such as a slow disk. Measure the release targets as well after a change to how queries are answered. If a change is worth its cost, raise the limit in the same change and say why.

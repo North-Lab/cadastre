@@ -61,7 +61,14 @@ func TestReleaseTargets(t *testing.T) {
 	report("As fast as possible", "%s", r)
 
 	n.requireFast("At the target rate", func(context.Context) {})
-	n.requireFast(fmt.Sprintf("With %d changes a second", changesPerSecond), n.changeSteadily)
+	changes := 0
+	started := time.Now()
+	n.requireFast("With steady changes", func(ctx context.Context) { changes = n.changeSteadily(ctx) })
+	rate := float64(changes) / time.Since(started).Seconds()
+	report("Changes at the same time", "%.1f a second", rate)
+	if rate < .9*changesPerSecond {
+		t.Errorf("that is not the %d a second that were wanted", changesPerSecond)
+	}
 	replaced := 0
 	r = n.steadily(func(ctx context.Context) {
 		for ctx.Err() == nil {
@@ -118,8 +125,8 @@ func (n *node) requireFast(what string, meanwhile func(ctx context.Context)) {
 	}
 }
 
-// changeSteadily changes a record set that no question is about.
-func (n *node) changeSteadily(ctx context.Context) {
+// changeSteadily changes a record set that no question is about, and returns how often.
+func (n *node) changeSteadily(ctx context.Context) (changes int) {
 	n.t.Helper()
 	settings := client.RecordSetSettings{Name: fmt.Sprintf("changing-%d.home.arpa.", time.Now().UnixNano()), Type: "A", Ttl: 60, Values: []string{"10.1.0.1"}}
 	id, err := n.createRecordSet(settings)
@@ -128,13 +135,14 @@ func (n *node) changeSteadily(ctx context.Context) {
 	}
 	next := time.NewTicker(time.Second / changesPerSecond)
 	defer next.Stop()
-	for i := 0; ctx.Err() == nil; i++ {
-		settings.Values = []string{localAddress(i).String()}
+	for ; ctx.Err() == nil; changes++ {
+		settings.Values = []string{localAddress(changes).String()}
 		if err := n.replaceRecordSet(id, settings); err != nil {
 			n.t.Fatal(err)
 		}
 		<-next.C
 	}
+	return changes
 }
 
 // restart returns how long it takes from starting the node until it has answered
@@ -161,7 +169,7 @@ func (n *node) restart() time.Duration {
 
 func (n *node) requireMemory(what string) {
 	n.t.Helper()
-	peak := peakMemory(n.t, n.PID())
+	peak := n.PeakMemory()
 	report(what, "%d MiB", peak>>20)
 	if peak > memoryTarget {
 		n.t.Errorf("that is over %d MiB", memoryTarget>>20)

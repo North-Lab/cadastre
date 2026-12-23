@@ -11,7 +11,7 @@ import (
 )
 
 // machine describes what the benchmark runs on.
-func machine(t testing.TB) string {
+func machine(t *testing.T) string {
 	t.Helper()
 	info, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {

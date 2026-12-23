@@ -23,7 +23,9 @@ const (
 	// fragments on any network (RFC 9715).
 	udpQuerySize = 1232
 	// What fits in one IPv4 packet with its headers.
-	maxUDPPayload     = 65507
+	maxUDPPayload = 65507
+	// Queries wait here while the node is busy for a moment. The system can allow less.
+	udpReceiveBuffer  = 1 << 20
 	maxTCPConnections = 512
 	tcpReadTimeout    = 5 * time.Second
 	tcpIdleTimeout    = 10 * time.Second
@@ -119,6 +121,11 @@ func listen(address netip.AddrPort) (*Listener, error) {
 	udp, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(address.Addr(), port)))
 	if err != nil {
 		tcp.Close()
+		return nil, err
+	}
+	if err := udp.SetReadBuffer(udpReceiveBuffer); err != nil {
+		tcp.Close()
+		udp.Close()
 		return nil, err
 	}
 	// On a wildcard address, a reply must leave from the address that was asked.

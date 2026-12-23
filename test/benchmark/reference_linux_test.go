@@ -25,7 +25,7 @@ type reference struct {
 	questions []load.Question
 }
 
-func startReference(t testing.TB, n *node) *reference {
+func startReference(t *testing.T, n *node) *reference {
 	t.Helper()
 	path := n.Config.Path("reference.list")
 	file, err := os.Create(path)
@@ -33,7 +33,7 @@ func startReference(t testing.TB, n *node) *reference {
 		t.Fatal(err)
 	}
 	to := bufio.NewWriter(file)
-	n.lists.write(to)
+	writeList(to, 0)
 	if err := to.Flush(); err != nil {
 		t.Fatal(err)
 	}

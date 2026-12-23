@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"cmp"
 	"flag"
 	"slices"
 	"testing"
@@ -10,12 +11,13 @@ import (
 	"github.com/North-Lab/cadastre/internal/load"
 )
 
-// What the node costs, in CPU time and as a multiple of what the reference costs.
-// Each limit is about twice what was measured, so that only a large regression fails.
+// What the node takes, as a multiple of what the reference takes. Each limit is two
+// to three times what was measured, so that only a large regression fails.
 const (
-	queryLimit  = 5.0
-	startLimit  = 3.0
-	changeLimit = 1.2
+	queryLimit     = 5.0
+	queryTimeLimit = 4.0
+	startLimit     = 20.0
+	changeLimit    = 1.2
 )
 
 const (
@@ -31,49 +33,61 @@ func TestCostsHaveNotGrownMuch(t *testing.T) {
 		t.Skip("only with -regressions, because other tests at the same time would disturb it")
 	}
 	n := startNode(t)
+	n.fillHistory()
+	n.fillCache()
 	n.replaceBlocklist()
 	n.requireMemory("Memory at most, with a replacement")
 	r := startReference(t, n)
 	n.restart()
-	requireCost(t, "Start", cpuTime(t, n.PID()), cpuTime(t, r.pid()), startLimit)
+	requireCost(t, "CPU time for a start", cpuTime(t, n.PID()), cpuTime(t, r.pid()), startLimit)
 	n.connect()
 	n.warmUp()
 
-	var queries, changes, reference []time.Duration
+	var queries, simplest []cost
+	var changes []time.Duration
 	for range comparedRounds {
 		queries = append(queries, costOfQueries(t, n.PID(), n.DNSAddresses[0], n.questions))
-		reference = append(reference, costOfQueries(t, r.pid(), r.address, r.questions))
+		simplest = append(simplest, costOfQueries(t, r.pid(), r.address, r.questions))
 		changes = append(changes, n.costOfChanges())
 	}
-	requireCost(t, "Queries", median(queries), median(reference), queryLimit)
-	requireCost(t, "Changes, compared with queries", median(changes), median(reference), changeLimit)
+	query, simple := median(queries), median(simplest)
+	requireCost(t, "CPU time for queries", query.cpu, simple.cpu, queryLimit)
+	requireCost(t, "Time for queries", query.elapsed, simple.elapsed, queryTimeLimit)
+	slices.Sort(changes)
+	requireCost(t, "CPU time for changes", changes[len(changes)/2], simple.cpu, changeLimit)
 }
 
-func requireCost(t *testing.T, what string, node, reference time.Duration, limit float64) {
+type cost struct{ cpu, elapsed time.Duration }
+
+// median takes each measure by itself.
+func median(all []cost) (middle cost) {
+	slices.SortFunc(all, func(a, b cost) int { return cmp.Compare(a.cpu, b.cpu) })
+	middle.cpu = all[len(all)/2].cpu
+	slices.SortFunc(all, func(a, b cost) int { return cmp.Compare(a.elapsed, b.elapsed) })
+	middle.elapsed = all[len(all)/2].elapsed
+	return middle
+}
+
+func requireCost(t *testing.T, what string, node, simplest time.Duration, limit float64) {
 	t.Helper()
-	if reference == 0 {
-		t.Fatalf("%s: the reference used no CPU time", what)
+	if simplest == 0 {
+		t.Fatalf("%s: the reference took no time", what)
 	}
-	times := float64(node) / float64(reference)
-	report(what, "%.2f times the reference, at most %.1f (%s and %s of CPU time)", times, limit, node, reference)
+	times := float64(node) / float64(simplest)
+	report(what, "%.2f times the reference, at most %.1f (%s and %s)", times, limit, node.Round(time.Millisecond), simplest.Round(time.Millisecond))
 	if times > limit {
-		t.Errorf("%s cost %.2f times as much as the reference, over %.1f", what, times, limit)
+		t.Errorf("%s was %.2f times as much as the reference, over %.1f", what, times, limit)
 	}
 }
 
-func median(all []time.Duration) time.Duration {
-	slices.Sort(all)
-	return all[len(all)/2]
-}
-
-func costOfQueries(t *testing.T, pid int, address string, questions []load.Question) time.Duration {
+func costOfQueries(t *testing.T, pid int, address string, questions []load.Question) cost {
 	t.Helper()
 	before := cpuTime(t, pid)
 	r, err := load.AtOnce(t.Context(), address, questions, comparedQueries, flatOutOpen)
 	if err != nil || r.Answered() != r.Asked {
 		t.Fatalf("not every question was answered: %v, %s", err, r)
 	}
-	return cpuTime(t, pid) - before
+	return cost{cpuTime(t, pid) - before, r.Elapsed}
 }
 
 // costOfChanges is for making and deleting record sets in the zone with all the others.
