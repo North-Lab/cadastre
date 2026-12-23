@@ -13,7 +13,7 @@ supersedes: []
 
 Cadastre is configured as code from the first release:
 
-- The bootstrap file holds only what a node needs before its API can serve. Everything else is replicated state, changed only through the API.
+- The bootstrap file holds only what a node needs before its API can serve, and the addresses it listens on, which differ from node to node (ADR 0003). Everything else is replicated state, changed only through the API.
 - Every setting is an API resource with a stable ID. Nothing exists only in a UI or CLI.
 - Writes can be repeated safely, existing objects can be imported, and a read returns exactly what was written, so a second plan is always empty. Secrets are the exception: they are never returned.
 - A feature is not done until the OpenTofu provider supports it.

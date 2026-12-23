@@ -14,7 +14,7 @@ func TestAPIAnswersOnlyOverTLS(t *testing.T) {
 	node := harness.Start(t, harness.NewConfig(t))
 	response, err := http.Get("http://" + node.Address + "/v1/health")
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {

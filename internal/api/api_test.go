@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/raft"
@@ -47,6 +48,23 @@ func TestNodeWithoutQuorumIsHealthyAndReportsNoLeader(t *testing.T) {
 	}
 	if status.LeaderID != "" || len(status.Nodes) != 2 {
 		t.Errorf("status %+v, want two nodes and no leader", status)
+	}
+
+	zones := httptest.NewRequest(http.MethodGet, "/v1/zones", nil)
+	zones.SetBasicAuth("admin", "password")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, zones)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Errorf("a node that has not loaded its state listed zones with %d: %s", response.Code, response.Body)
+	}
+
+	creation := httptest.NewRequest(http.MethodPost, "/v1/zones", strings.NewReader(`{"name": "home.example", "soa": {}}`))
+	creation.Header.Set("Content-Type", "application/json")
+	creation.SetBasicAuth("admin", "password")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, creation)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Errorf("a node without quorum answered a new zone with %d: %s", response.Code, response.Body)
 	}
 }
 

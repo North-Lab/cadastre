@@ -44,7 +44,7 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		reason  string
 	}{
 		"unknown setting":             {set("api.lisen", "127.0.0.1:0"), "api.lisen", "unknown setting"},
-		"unknown table":               {set("dns.listen", "127.0.0.1:0"), "dns.listen", "unknown setting"},
+		"unknown table":               {set("web.listen", "127.0.0.1:0"), "web.listen", "unknown setting"},
 		"wrong type":                  {set("api.listen", "127.0.0.1:0"), "api.listen", "incompatible types"},
 		"no data directory":           {unset("data_dir"), "data_dir", "required"},
 		"relative data directory":     {set("data_dir", "data"), "data_dir", "not an absolute path"},
@@ -55,6 +55,9 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		"listen address with a name":  {set("api.listen", []string{"localhost:0"}), "api.listen", "is not an IP address and port"},
 		"listen address without port": {set("api.listen", []string{"127.0.0.1"}), "api.listen", "is not an IP address and port"},
 		"listen address not local":    {set("api.listen", []string{"192.0.2.1:0"}), "api.listen", "cannot assign requested address"},
+		"no DNS address":              {unset("dns.listen"), "dns.listen", "required"},
+		"DNS address with a name":     {set("dns.listen", []string{"localhost:53"}), "dns.listen", "is not an IP address and port"},
+		"DNS address not local":       {set("dns.listen", []string{"192.0.2.1:0"}), "dns.listen", "cannot assign requested address"},
 		"no certificate setting":      {unset("api.certificate_file"), "api.certificate_file", "required"},
 		"no certificate file":         {remove("tls.crt"), "api.certificate_file", "no such file"},
 		"damaged certificate":         {write("tls.crt", secret), "api.certificate_file", "certificate input"},

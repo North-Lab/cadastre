@@ -4,29 +4,43 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
+
+	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 const (
 	lockTimeout       = time.Second
 	snapshotsRetained = 2
+	applyTimeout      = 10 * time.Second
+)
+
+var (
+	// ErrOtherNode means that the data directory belongs to another node ID.
+	ErrOtherNode = errors.New("the data directory belongs to another node")
+	// ErrUnavailable means that the cluster cannot take the request now.
+	ErrUnavailable = errors.New("the cluster is unavailable")
 )
 
 type Node struct {
 	id    raft.ServerID
 	raft  *raft.Raft
 	store *raftboltdb.BoltStore
+	state *replicatedState
+	log   *slog.Logger
+	ready atomic.Bool
 }
 
 type Status struct {
@@ -40,7 +54,7 @@ type Status struct {
 // cluster of one.
 func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
 	store, err := raftboltdb.New(raftboltdb.Options{
 		Path:                    filepath.Join(dataDir, "raft.db"),
@@ -48,27 +62,28 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 		MsgpackUseNewTimeFormat: true,
 	})
 	if errors.Is(err, bbolterrors.ErrTimeout) {
-		return nil, fmt.Errorf("data_dir: %s is in use by another process", dataDir)
+		return nil, fmt.Errorf("%s is in use by another process", dataDir)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
-	r, err := startRaft(dataDir, raft.ServerID(id), store, log)
+	state := &replicatedState{zones: zones.NewStore(), log: log}
+	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
 		return nil, err
 	}
-	return &Node{id: raft.ServerID(id), raft: r, store: store}, nil
+	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state, log: log}, nil
 }
 
-func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, log *slog.Logger) (*raft.Raft, error) {
+func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, state raft.FSM, log *slog.Logger) (*raft.Raft, error) {
 	config := raft.DefaultConfig()
 	config.LocalID = id
 	config.Logger = raftLogger(log)
 
 	snapshots, err := raft.NewFileSnapshotStoreWithLogger(dataDir, snapshotsRetained, config.Logger)
 	if err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
 	// Nodes cannot join each other yet, so Raft opens no port, and the cluster's
 	// configuration on disk holds the node ID as a stand-in address. A node opened
@@ -79,17 +94,17 @@ func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, lo
 
 	exists, err := raft.HasExistingState(store, store, snapshots)
 	if err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
 	if !exists {
 		alone := raft.Configuration{Servers: []raft.Server{{ID: id, Address: address}}}
 		if err := raft.BootstrapCluster(config, store, store, snapshots, transport, alone); err != nil {
-			return nil, fmt.Errorf("data_dir: creating the cluster: %w", err)
+			return nil, fmt.Errorf("creating the cluster: %w", err)
 		}
 	}
-	r, err := raft.NewRaft(config, replicatedState{}, store, store, snapshots, transport)
+	r, err := raft.NewRaft(config, state, store, store, snapshots, transport)
 	if err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
 	if err := checkIdentity(r, dataDir, id); err != nil {
 		return nil, errors.Join(err, r.Shutdown().Error())
@@ -104,17 +119,22 @@ func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
 	}
 	servers := configuration.Configuration().Servers
 	if len(servers) == 0 {
-		return fmt.Errorf("data_dir: the first start in %s did not finish; empty the directory and start again", dataDir)
+		return fmt.Errorf("the first start in %s did not finish; empty the directory and start again", dataDir)
 	}
 	for _, server := range servers {
 		if server.ID == id {
 			return nil
 		}
 	}
-	return fmt.Errorf("node.id: %s belongs to node %q, not %q", dataDir, servers[0].ID, id)
+	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, servers[0].ID, id)
 }
 
-func (n *Node) WaitForLeader(ctx context.Context) error {
+// WaitUntilReady returns once the node has applied every change that was
+// committed before it started. Raft names a leader earlier than that, while
+// the changes on disk are still missing from the state. Only a leader can
+// become ready, which is enough for a cluster of one (ADR 0002). A node that
+// cannot read one of the changes never becomes ready, and gets an error.
+func (n *Node) WaitUntilReady(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
 		_, ok := o.Data.(raft.LeaderObservation)
@@ -122,14 +142,60 @@ func (n *Node) WaitForLeader(ctx context.Context) error {
 	})
 	n.raft.RegisterObserver(observer)
 	defer n.raft.DeregisterObserver(observer)
-	for n.Status().LeaderID == "" {
+	for {
+		if leader := n.Status().LeaderID; leader != "" {
+			err := n.raft.Barrier(0).Error()
+			if err == nil {
+				if err := n.state.unreadable(); err != nil {
+					return err
+				}
+				n.ready.Store(true)
+				return nil
+			}
+			n.log.Warn("the node cannot load its state yet, and tries again when the leader changes", "leader", leader, "error", err)
+		}
 		select {
 		case <-changes:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return nil
+}
+
+// Zones returns the zones as this node knows them.
+func (n *Node) Zones() (zones.Reader, error) {
+	if err := n.state.unreadable(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if !n.ready.Load() {
+		return nil, fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+	}
+	return n.state.zones, nil
+}
+
+// ChangeZones returns once the change is committed and this node has applied
+// it. A refusal is a *zones.Problem.
+func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
+	if err := change.Check(); err != nil {
+		return zones.Change{}, err
+	}
+	if err := n.state.unreadable(); err != nil {
+		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return n.apply(logEntry{Zones: &change})
+}
+
+func (n *Node) apply(entry logEntry) (zones.Change, error) {
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		return zones.Change{}, err
+	}
+	future := n.raft.Apply(encoded, applyTimeout)
+	if err := future.Error(); err != nil {
+		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	result := future.Response().(result)
+	return result.change, result.err
 }
 
 func (n *Node) Status() Status {
@@ -145,20 +211,3 @@ func (n *Node) Status() Status {
 func (n *Node) Close() error {
 	return errors.Join(n.raft.Shutdown().Error(), n.store.Close())
 }
-
-// replicatedState is empty until the first kind of object exists.
-type replicatedState struct{}
-
-func (replicatedState) Apply(entry *raft.Log) any {
-	return fmt.Errorf("unknown change in log entry %d", entry.Index)
-}
-
-func (replicatedState) Snapshot() (raft.FSMSnapshot, error) { return emptySnapshot{}, nil }
-
-func (replicatedState) Restore(snapshot io.ReadCloser) error { return snapshot.Close() }
-
-type emptySnapshot struct{}
-
-func (emptySnapshot) Persist(sink raft.SnapshotSink) error { return sink.Close() }
-
-func (emptySnapshot) Release() {}

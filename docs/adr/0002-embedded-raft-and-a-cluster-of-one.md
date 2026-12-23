@@ -17,6 +17,23 @@ A single node runs the same way, as a cluster of one. Growing to three means joi
 
 Losing one of three nodes leaves both answers and changes working with no manual promotion. A node without quorum keeps answering from its last known state and refuses changes.
 
+## When a node may answer after a start
+
+Raft names a leader before the changes on disk are in memory, and an answer from half of the zones could be wrong. So a node answers DNS and zone requests only once it is ready.
+
+Today it is ready when a Raft barrier passes, which only a leader can do. That is enough for a cluster of one, the only kind that can exist until nodes can join. It is not enough for the promise above, and two Tickets must replace it:
+
+- **Joining nodes (#22):** a follower is ready once it has applied its leader's commit index. It has to learn that index from the leader, because a follower that is behind does not know it.
+- **Losing nodes (#23):** a node that restarts without quorum answers from the last state it knows was committed. Raft can restore that by itself (`RestoreCommittedLogs`), but only from a log store that records the commit index, and `raft-boltdb` does not. Until one does, such a node cannot tell committed changes on disk from uncommitted ones, so it waits.
+
+## A change that a node cannot read
+
+A node on an older version can meet a committed change that it does not know. Skipping it would give the node other zones than the rest of the cluster, so its state stops there instead. It logs an error, applies nothing after that change, and takes no Raft snapshot, which would delete the change from its log before a newer version could read it.
+
+At a start, such a node never becomes ready, and `cadastre serve` stops with an error. A node that was already ready keeps answering DNS from its last known state, and refuses zone requests. A complete snapshot from its leader, or a version that knows the change, puts it right.
+
+A change that breaks a rule, such as a name that is taken, is different: every node refuses it alike and goes on.
+
 ## Considered options
 
 - **Primary and secondaries with zone transfer**, as Technitium does. Changes stop when the primary is lost, and promotion is by hand.

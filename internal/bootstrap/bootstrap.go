@@ -32,6 +32,9 @@ type File struct {
 		CertificateFile string   `toml:"certificate_file"`
 		PrivateKeyFile  string   `toml:"private_key_file"`
 	} `toml:"api"`
+	DNS struct {
+		Listen []string `toml:"listen"`
+	} `toml:"dns"`
 	EmergencyAdmin struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
@@ -63,6 +66,7 @@ func Load(path string) (*File, error) {
 	report("data_dir", checkPath(f.DataDir))
 	report("node.id", checkNodeID(f.Node.ID))
 	report("api.listen", checkListen(f.API.Listen))
+	report("dns.listen", checkListen(f.DNS.Listen))
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	report("encryption_key_file", checkEncryptionKey(f.EncryptionKeyFile))
 	f.EmergencyAdminHash, err = readPasswordHash(f.EmergencyAdmin.PasswordHashFile)
