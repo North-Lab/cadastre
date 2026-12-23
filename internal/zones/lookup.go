@@ -61,6 +61,10 @@ func (n *heldName) remove(labels []string, recordType wire.Type) {
 	}
 }
 
+// maxAsked bounds the names in one answer. A DNAME that points below itself makes
+// a new name every time. The client can ask again from where the answer ends.
+const maxAsked = 16
+
 // Lookup answers a question from the zones, following CNAMEs and DNAMEs from
 // zone to zone. It returns false when the name is in none of them.
 func (s *Store) Lookup(q wire.Query) (wire.Response, bool) {
@@ -72,7 +76,7 @@ func (s *Store) Lookup(q wire.Query) (wire.Response, bool) {
 	}
 	response := wire.Response{Authoritative: true}
 	asked := map[wire.Name]bool{}
-	for z != nil && !asked[q.Name.Key()] {
+	for z != nil && !asked[q.Name.Key()] && len(asked) < maxAsked {
 		asked[q.Name.Key()] = true
 		if parent := s.parentSide(q, z); parent != nil {
 			parent.answerDS(q, &response)
@@ -152,6 +156,12 @@ func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) 
 // name exists even if this zone has nothing for it.
 func (z *zone) answerDS(q wire.Query, response *wire.Response) {
 	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
+	for i := len(labels) - 1; i > 0; i-- {
+		if cut := z.apex.find(labels[i:]); cut != nil && cut.sets[wire.TypeNS] != nil {
+			z.refer(cut.sets[wire.TypeNS], response)
+			return
+		}
+	}
 	if place := z.apex.find(labels); place != nil && place.sets[wire.TypeDS] != nil {
 		response.Answer = append(response.Answer, place.sets[wire.TypeDS].records(q.Name)...)
 		return
@@ -162,7 +172,11 @@ func (z *zone) answerDS(q wire.Query, response *wire.Response) {
 // redirect answers for a name below a DNAME, with the CNAME that it stands for
 // (RFC 6672, section 3.2). It returns the target when that is to be followed.
 func (set *recordSet) redirect(q wire.Query, response *wire.Response) (target wire.Name) {
-	response.Answer = append(response.Answer, set.records(set.parsed.name)...)
+	itself := set.records(set.parsed.name)[0]
+	isSame := func(r wire.Record) bool { return r.Name == itself.Name && r.Data.Equal(itself.Data) }
+	if !slices.ContainsFunc(response.Answer, isSame) {
+		response.Answer = append(response.Answer, itself)
+	}
 	target, fits := q.Name.Move(set.parsed.name, set.parsed.values[0].Target())
 	if !fits {
 		response.Code = wire.NameTooLong

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"slices"
@@ -32,6 +33,9 @@ var forms = func() map[Type]*regexp.Regexp {
 		Type(dns.TypeNID):  regexp.MustCompile(node),
 		Type(dns.TypeL64):  regexp.MustCompile(node),
 		TypeCAA:            regexp.MustCompile(`^\S+ [[:alnum:]]+ `),
+		// The library also takes the names of DNSSEC algorithms, whose numbers differ.
+		Type(dns.TypeSSHFP): regexp.MustCompile(`^\d+ \d+ `),
+		Type(dns.TypeX25):   regexp.MustCompile(`^\d+$`),
 	}
 }()
 
@@ -77,11 +81,16 @@ func parseData(t Type, text string) (Data, error) {
 }
 
 func parseRR(t Type, text string) (dns.RR, error) {
-	fields := splitFields(text)
+	fields, isClosed := splitFields(text)
 	if form := forms[t]; form != nil && !form.MatchString(strings.Join(fields, " ")) {
 		return nil, errSyntax
 	}
-	value, err := readValue(t, text, fields)
+	if name := keyNames[t]; name != nil {
+		if err := checkKeyNumbers(text, name); err != nil {
+			return nil, err
+		}
+	}
+	value, err := readValue(t, text, fields, isClosed)
 	if err != nil {
 		return nil, errSyntax
 	}
@@ -90,7 +99,7 @@ func parseRR(t Type, text string) (dns.RR, error) {
 	if hasEmptyList(rr) {
 		return nil, errSyntax
 	}
-	return rr, tidy(rr, text, fields)
+	return rr, tidy(rr, fields)
 }
 
 func pack(rr dns.RR) (string, error) {
@@ -105,24 +114,52 @@ func pack(rr dns.RR) (string, error) {
 	return string(m.Data), nil
 }
 
-func readValue(t Type, text string, fields []string) (dns.RDATA, error) {
-	switch uint16(t) {
-	// The library guesses where the strings of these types end.
-	case dns.TypeHINFO:
+// readers are for the types whose strings the library splits in the wrong place
+// or limits to 255 bytes.
+var readers = map[Type]func(fields []string) (dns.RDATA, error){
+	TypeCAA: func(fields []string) (dns.RDATA, error) {
+		if len(fields) != 3 {
+			return nil, errSyntax
+		}
+		flags, err := strconv.ParseUint(fields[0], 10, 8)
+		return rdata.CAA{Flag: uint8(flags), Tag: fields[1], Value: unescape(fields[2])}, err
+	},
+	Type(dns.TypeURI): func(fields []string) (dns.RDATA, error) {
+		if len(fields) != 3 || fields[2] == "" {
+			return nil, errSyntax
+		}
+		priority, badPriority := strconv.ParseUint(fields[0], 10, 16)
+		weight, badWeight := strconv.ParseUint(fields[1], 10, 16)
+		return rdata.URI{Priority: uint16(priority), Weight: uint16(weight), Target: unescape(fields[2])}, cmp.Or(badPriority, badWeight)
+	},
+	Type(dns.TypeHINFO): func(fields []string) (dns.RDATA, error) {
 		if len(fields) != 2 {
 			return nil, errSyntax
 		}
 		return rdata.HINFO{Cpu: fields[0], Os: fields[1]}, nil
-	case dns.TypeISDN:
+	},
+	Type(dns.TypeISDN): func(fields []string) (dns.RDATA, error) {
 		if len(fields) != 1 && len(fields) != 2 {
 			return nil, errSyntax
 		}
 		return rdata.ISDN{Address: fields[0], SubAddress: strings.Join(fields[1:], "")}, nil
-	case dns.TypeUINFO:
+	},
+	Type(dns.TypeUINFO): func(fields []string) (dns.RDATA, error) {
 		if len(fields) != 1 {
 			return nil, errSyntax
 		}
 		return rdata.UINFO{Uinfo: fields[0]}, nil
+	},
+}
+
+func readValue(t Type, text string, fields []string, isClosed bool) (dns.RDATA, error) {
+	if read := readers[t]; read != nil {
+		if !isClosed {
+			return nil, errSyntax
+		}
+		return read(fields)
+	}
+	switch uint16(t) {
 	case dns.TypeDHCID, dns.TypeEID, dns.TypeNIMLOC, dns.TypeOPENPGPKEY, dns.TypeDELEG, dns.TypeDELEGPARAM:
 		// The library takes a first word with a space after it for the owner's
 		// name, unless a space comes first.
@@ -133,9 +170,9 @@ func readValue(t Type, text string, fields []string) (dns.RDATA, error) {
 }
 
 // splitFields returns the words and quoted strings of a value, with their
-// escapes. It leaves out parentheses, which only group.
-func splitFields(text string) []string {
-	var fields []string
+// escapes, and whether every quote is closed. It leaves out parentheses, which
+// only group.
+func splitFields(text string) (fields []string, isClosed bool) {
 	var field []byte
 	quoted := false
 	finish := func() {
@@ -162,7 +199,7 @@ func splitFields(text string) []string {
 		}
 	}
 	finish()
-	return fields
+	return fields, !quoted
 }
 
 // hasEmptyList finds a value that ends before its data, or its strings, start.
@@ -236,19 +273,12 @@ func canonicalForm(rr dns.RR) dns.RR {
 }
 
 // tidy does for one type what the library leaves to its user.
-func tidy(rr dns.RR, text string, fields []string) error {
+func tidy(rr dns.RR, fields []string) error {
 	switch rr := rr.(type) {
 	case *dns.AAAA:
-		if rr.Addr.Zone() != "" {
+		if hasZone(rr.Addr) {
 			return errAddressZone
 		}
-	case *dns.CAA:
-		rr.Value = unescape(rr.Value)
-	case *dns.URI:
-		if rr.Target == "" {
-			return errSyntax
-		}
-		rr.Target = unescape(rr.Target)
 	case *dns.CSYNC:
 		slices.Sort(rr.TypeBitMap)
 		rr.TypeBitMap = slices.Compact(rr.TypeBitMap)
@@ -259,18 +289,20 @@ func tidy(rr dns.RR, text string, fields []string) error {
 	case *dns.LOC:
 		return checkAltitude(fields)
 	case *dns.SVCB:
-		return cmp.Or(checkKeyNumbers(text), tidyService(&rr.SVCB))
+		return tidyService(&rr.SVCB)
 	case *dns.HTTPS:
-		return cmp.Or(checkKeyNumbers(text), tidyService(&rr.SVCB.SVCB))
+		return tidyService(&rr.SVCB.SVCB)
 	case *dns.DELEG:
-		return cmp.Or(checkKeyNumbers(text), tidyDelegation(&rr.DELEG))
+		return tidyDelegation(&rr.DELEG)
 	case *dns.DELEGPARAM:
-		return cmp.Or(checkKeyNumbers(text), tidyDelegation(&rr.DELEG.DELEG))
+		return tidyDelegation(&rr.DELEG.DELEG)
 	}
 	return nil
 }
 
 var errAddressZone = errors.New("an address in DNS has no zone")
+
+func hasZone(address netip.Addr) bool { return address.Zone() != "" }
 
 func unescape(text string) string {
 	var plain []byte
@@ -335,10 +367,8 @@ func tidyService(s *rdata.SVCB) error {
 				return errors.New("no-default-alpn needs alpn beside it")
 			}
 		case *svcb.IPV6HINT:
-			for _, address := range pair.Hint {
-				if address.Zone() != "" {
-					return errAddressZone
-				}
+			if slices.ContainsFunc(pair.Hint, hasZone) {
+				return errAddressZone
 			}
 		}
 	}
@@ -348,10 +378,8 @@ func tidyService(s *rdata.SVCB) error {
 func tidyDelegation(d *rdata.DELEG) error {
 	for _, info := range d.Value {
 		if addresses, ok := info.(*deleg.SERVERIPV6); ok {
-			for _, address := range addresses.IPs {
-				if address.Zone() != "" {
-					return errAddressZone
-				}
+			if slices.ContainsFunc(addresses.IPs, hasZone) {
+				return errAddressZone
 			}
 		}
 	}
@@ -368,13 +396,34 @@ func sortParameters[P any](parameters []P, key func(P) uint16, name func(uint16)
 	return nil
 }
 
-var numberedKey = regexp.MustCompile(`(?:^|[ ,="(])key([-+]?\d+)`)
+// keyNames are for the types with parameters, which can have a name or a number.
+var keyNames = map[Type]func(uint16) string{
+	Type(dns.TypeSVCB):       svcbutil.KeyToString,
+	Type(dns.TypeHTTPS):      svcbutil.KeyToString,
+	Type(dns.TypeDELEG):      delegutil.KeyToString,
+	Type(dns.TypeDELEGPARAM): delegutil.KeyToString,
+}
 
-// checkKeyNumbers finds the numbers of parameters that the library would cut to 16 bits.
-func checkKeyNumbers(text string) error {
+var (
+	numberedKey       = regexp.MustCompile(`(?:^|[ ,="(])key([-+]?\d+)`)
+	numberedParameter = regexp.MustCompile(`(?:^|[ (])key(\d+)\b`)
+	quotedString      = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+)
+
+// checkKeyNumbers finds the numbers of parameters that the library would cut to
+// 16 bits, and those of parameters that have a name. A value after such a number
+// is in wire format (RFC 9460, section 2.1), but the library reads it as if it
+// came after the name.
+func checkKeyNumbers(text string, name func(uint16) string) error {
 	for _, match := range numberedKey.FindAllStringSubmatch(text, -1) {
 		if _, err := strconv.ParseUint(match[1], 10, 16); err != nil {
 			return fmt.Errorf("key%s is not a parameter; the number goes up to 65534", match[1])
+		}
+	}
+	for _, match := range numberedParameter.FindAllStringSubmatch(quotedString.ReplaceAllString(text, `""`), -1) {
+		number, _ := strconv.ParseUint(match[1], 10, 16)
+		if known := name(uint16(number)); known != "" && !strings.HasPrefix(known, "key") {
+			return fmt.Errorf("write %s instead of key%s, with its value in the usual form", known, match[1])
 		}
 	}
 	return nil

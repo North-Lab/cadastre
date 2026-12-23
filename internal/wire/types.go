@@ -2,7 +2,6 @@ package wire
 
 import (
 	"fmt"
-	"maps"
 
 	"codeberg.org/miekg/dns"
 )
@@ -137,7 +136,7 @@ var refusedTypes = func() map[uint16]string {
 
 var typesByName = func() map[string]Type {
 	byName := map[string]Type{}
-	for t := range maps.Keys(storedTypes) {
+	for t := range storedTypes {
 		byName[Type(t).String()] = Type(t)
 	}
 	return byName

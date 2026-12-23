@@ -41,6 +41,15 @@ func TestParseDataRefusesMistakes(t *testing.T) {
 		{TypeSRV, "0 5 5060 sip", "trailing dot"},
 		{TypeSRV, `0 5 5060 a\.b.example.`, "dot inside a label"},
 		{TypeCAA, `0 issue`, "a tag"},
+		{TypeCAA, `0 issue "ca.example`, "double quotes"},
+		{Type(dns.TypeURI), `10 1 "https://a.example/`, "double quotes"},
+		{Type(dns.TypeHINFO), `a "b`, "an operating system"},
+		{Type(dns.TypeSSHFP), "ED25519 2 abcd", "such as 4 2"},
+		{Type(dns.TypeX25), "abc", "digits"},
+		{Type(dns.TypeSVCB), `1 . key1=\002h2`, "write alpn instead of key1"},
+		{Type(dns.TypeSVCB), "1 . key900 key1=h2", "write alpn instead of key1"},
+		{Type(dns.TypeSVCB), `1 . port=1 key3="\001\187"`, "write port instead of key3"},
+		{Type(dns.TypeDELEG), "key1=192.0.2.1", "instead of key1"},
 		{TypeCAA, `0 is-sue "ca.example"`, "letters and digits"},
 		{TypeCAA, `256 issue "ca.example"`, "flags"},
 		{TypeCAA, `0 issue ca.example extra`, "double quotes"},
@@ -70,7 +79,6 @@ func TestParseDataRefusesMistakes(t *testing.T) {
 		{Type(dns.TypeSVCB), "1 svc", "trailing dot"},
 		{Type(dns.TypeSVCB), "0 svc.example. port=1", "an alias"},
 		{Type(dns.TypeSVCB), "1 . port=1 port=2", "port is there more than once"},
-		{Type(dns.TypeSVCB), "1 . port=1 key3=2", "port is there more than once"},
 		{Type(dns.TypeSVCB), "1 . mandatory=port", "not one of the others"},
 		{Type(dns.TypeSVCB), "1 . mandatory=mandatory", "not one of the others"},
 		{Type(dns.TypeSVCB), "1 . mandatory=port,port port=1", "each once"},
@@ -125,7 +133,7 @@ func TestEqualDataIgnoresSpelling(t *testing.T) {
 		{Type(dns.TypeRP), `joe\.north.example. .`, `joe.north.example. .`, false},
 		{Type(dns.TypeHIP), "2 20AB AQID A.example. b.example.", "2 20ab AQID a.example. B.example.", true},
 		{Type(dns.TypeCSYNC), "1 3 A NS AAAA", "1 3 AAAA A NS NS", true},
-		{Type(dns.TypeHTTPS), `1 . alpn=h2 port=443 mandatory=port,alpn`, `1 . mandatory="alpn,port" key3=443 alpn="h2"`, true},
+		{Type(dns.TypeHTTPS), `1 . alpn=h2 port=443 mandatory=port,alpn`, `1 . mandatory="alpn,key3" port=443 alpn="h2"`, true},
 		{Type(dns.TypeHTTPS), "1 . alpn=h2,h3", "1 . alpn=h3,h2", false},
 		{Type(dns.TypeDELEG), "server-name=A.example. server-ipv4=192.0.2.1", "server-ipv4=192.0.2.1 server-name=a.example.", true},
 		{TypeTXT, `"` + strings.Repeat("a", 300) + `"`, `"` + strings.Repeat("a", 255) + `" "` + strings.Repeat("a", 45) + `"`, true},
@@ -137,6 +145,22 @@ func TestEqualDataIgnoresSpelling(t *testing.T) {
 		}
 		if a.Equal(b) != test.equal {
 			t.Errorf("%q and %q equal: %v", test.a, test.b, !test.equal)
+		}
+	}
+}
+
+func TestOneStringCanBeLongerThan255Bytes(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 300)
+	for recordType, text := range map[Type]string{
+		TypeCAA:           FormatCAA(0, "issue", long),
+		Type(dns.TypeURI): `10 1 "` + long + `"`,
+	} {
+		data, err := ParseData(recordType, text)
+		if err != nil {
+			t.Error(err)
+		} else if !strings.HasSuffix(data.canonical, long) {
+			t.Errorf("%s does not end with the text: %q", recordType, data.canonical)
 		}
 	}
 }

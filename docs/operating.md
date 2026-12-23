@@ -117,7 +117,7 @@ Every other type that holds data works too, such as `LOC`, `OPENPGPKEY`, `SMIMEA
 | `ANY`, `AXFR`, `IXFR` | They only exist in questions. |
 | `OPT`, `TSIG`, `TKEY`, `NXNAME` | They only exist in messages. |
 
-A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TYPE731` with `\# 4 0a000001`, does not work.
+A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TYPE731` with `\# 4 0a000001`, does not work. In `HTTPS` and `SVCB`, write a parameter by its name, such as `alpn` and not `key1`. Numbers are for parameters without a name.
 
 **Spelling.** `2001:db8::1` and `2001:DB8:0::1` are the same value, and so are names in another case and `HTTPS` parameters in another order. A record set cannot have the same value twice, however it is written. A read returns the spelling that you wrote.
 

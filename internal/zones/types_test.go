@@ -23,6 +23,10 @@ func TestDNAMERedirectsTheNamesBelowIt(t *testing.T) {
 		set("z", "6", "loop.example", "DNAME", "loop.example."),
 		set("z", "7", "top.example", "DNAME", "."),
 		set("root", "8", "host", "A", "192.0.2.3"),
+		set("z", "9", "www.new.example", "TXT", "\"x\""),
+		set("z", "10", "twice.example", "DNAME", "hop.example."),
+		set("z", "11", "www.hop.example", "CNAME", "end.twice.example."),
+		set("z", "12", "end.hop.example", "A", "192.0.2.4"),
 	)
 	for _, test := range []struct {
 		name       wire.Name
@@ -41,6 +45,7 @@ func TestDNAMERedirectsTheNamesBelowIt(t *testing.T) {
 		{wire.Name(long + "long.example."), wire.TypeA, wire.NameTooLong, "long.example.", ""},
 		{"x.loop.example.", wire.TypeA, wire.Success, "loop.example. x.loop.example.", ""},
 		{"host.top.example.", wire.TypeA, wire.Success, "top.example. host.top.example. host.", ""},
+		{"www.twice.example.", wire.TypeA, wire.Success, "twice.example. www.twice.example. www.hop.example. end.twice.example. end.hop.example.", ""},
 	} {
 		got, local := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
 		if !local || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {
@@ -104,5 +109,28 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 	apply(t, apex, zone("z", "example"), set("z", "1", "example", "NS", "ns.test."), set("z", "2", "example", "DNAME", "new.test."))
 	if got, _ := apex.Lookup(wire.Query{Name: "x.example.", Type: wire.TypeA}); owners(got.Answer) != "example. x.example." {
 		t.Errorf("a DNAME at the top of a zone answers %+v", got)
+	}
+}
+
+func TestADNAMEThatPointsBelowItselfEndsSoon(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	apply(t, store, zone("z", "example"), set("z", "1", "d.example", "DNAME", "x.d.example."))
+	got, _ := store.Lookup(wire.Query{Name: "www.d.example.", Type: wire.TypeA})
+	if got.Code != wire.Success || len(got.Answer) < 2 || len(got.Answer) > 20 {
+		t.Errorf("code %d and %d records", got.Code, len(got.Answer))
+	}
+}
+
+func TestDSBelowADelegationIsReferred(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	apply(t, store,
+		zone("z", "example"), zone("below", "a.cut.example"),
+		set("z", "1", "cut.example", "NS", "ns.elsewhere.test."),
+	)
+	got, _ := store.Lookup(wire.Query{Name: "a.cut.example.", Type: wire.TypeDS})
+	if got.Authoritative || len(got.Answer) != 0 || owners(got.Authority) != "cut.example." {
+		t.Errorf("answers %+v", got)
 	}
 }

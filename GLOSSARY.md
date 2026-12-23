@@ -56,6 +56,10 @@ _Avoid_: split zone, fallthrough zone, split-horizon
 All the values of one name and record type in one **Zone**, with one TTL. The smallest thing that is created, owned or changed.
 _Avoid_: record, RRset, entry
 
+**Typed field**:
+An attribute of the OpenTofu provider that shows the values of a **Record set** of one type without zone-file syntax, such as `mx`.
+_Avoid_: typed attribute, shorthand
+
 **View**:
 A version of a **Zone** that only one **Client group** sees.
 _Avoid_: split-horizon

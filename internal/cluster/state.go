@@ -66,6 +66,11 @@ func (s *replicatedState) apply(data []byte) (zones.Change, error) {
 	if entry.Zones == nil {
 		return zones.Change{}, errors.New("unknown kind of change")
 	}
+	// The node that wrote the change checked it, so a mistake in it is something
+	// that only another version knows, such as a new record type.
+	if err := entry.Zones.Check(); err != nil {
+		return zones.Change{}, errors.New(err.Error())
+	}
 	return s.zones.Apply(*entry.Zones)
 }
 

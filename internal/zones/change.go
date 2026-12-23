@@ -249,7 +249,7 @@ func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) err
 		return refuse("a name cannot have a DNAME while names below it have record sets")
 	// RFC 6672, section 2.3.
 	case !atApex && (wanted == wire.TypeDNAME && has(wire.TypeNS) || wanted == wire.TypeNS && has(wire.TypeDNAME)):
-		return refuse("a name cannot have both a DNAME and NS records, unless it is the zone's own name")
+		return refuse("a name cannot have both a DNAME and an NS record set, unless it is the zone's own name")
 	}
 	return nil
 }

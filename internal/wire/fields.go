@@ -65,19 +65,21 @@ func (d Data) Text() string {
 	return b.String()
 }
 
-// MX returns the fields of an MX value.
 func (d Data) MX() (preference uint16, exchange Name) {
 	return d.rr.(*dns.MX).Preference, d.target
 }
 
-// SRV returns the fields of an SRV value.
 func (d Data) SRV() (priority, weight, port uint16, target Name) {
 	rr := d.rr.(*dns.SRV)
 	return rr.Priority, rr.Weight, rr.Port, d.target
 }
 
-// CAA returns the fields of a CAA value.
 func (d Data) CAA() (flags uint8, tag, value string) {
 	rr := d.rr.(*dns.CAA)
 	return rr.Flag, rr.Tag, rr.Value
+}
+
+// FormatCAA writes a CAA value, whose text is one string of any length.
+func FormatCAA(flags int32, tag, value string) string {
+	return fmt.Sprintf("%d %s %s", flags, tag, quote(value))
 }

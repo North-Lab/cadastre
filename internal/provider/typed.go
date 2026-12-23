@@ -18,7 +18,7 @@ import (
 // zone-file syntax. It is another view of values, and never holds more (ADR 0012).
 type typedField struct {
 	name        string
-	recordType  string
+	recordType  wire.Type
 	description string
 	// parts are the attributes of each value, or empty when it is one string.
 	parts []part
@@ -55,18 +55,19 @@ var (
 
 var typedFields = []typedField{
 	{
-		name: "a", recordType: "A", description: "IPv4 addresses.",
+		name: "a", recordType: wire.TypeA, description: "IPv4 addresses.",
 		write: text, read: asWritten,
 	},
 	{
-		name: "aaaa", recordType: "AAAA", description: "IPv6 addresses.",
+		name: "aaaa", recordType: wire.TypeAAAA, description: "IPv6 addresses.",
 		write: text, read: asWritten,
 	},
 	{
-		name: "caa", recordType: "CAA", description: "Which authorities may issue certificates.",
+		name: "caa", recordType: wire.TypeCAA, description: "Which authorities may issue certificates.",
 		parts: caaParts,
 		write: func(v attr.Value) string {
-			return fmt.Sprintf("%s %s %s", in(v, "flags"), in(v, "tag"), wire.FormatText(in(v, "value")))
+			attributes := v.(types.Object).Attributes()
+			return wire.FormatCAA(attributes["flags"].(types.Int32).ValueInt32(), in(v, "tag"), in(v, "value"))
 		},
 		read: func(_ string, data wire.Data) attr.Value {
 			flags, tag, value := data.CAA()
@@ -74,12 +75,12 @@ var typedFields = []typedField{
 		},
 	},
 	{
-		name: "cname", recordType: "CNAME", description: "The full name that this name is an alias of, with its trailing dot.", isOne: true,
+		name: "cname", recordType: wire.TypeCNAME, description: "The full name that this name is an alias of, with its trailing dot.", isOne: true,
 		write: func(v attr.Value) string { return wire.FormatName(text(v)) },
 		read:  func(_ string, data wire.Data) attr.Value { return name(data.Target()) },
 	},
 	{
-		name: "mx", recordType: "MX", description: "The servers that take mail for the name.",
+		name: "mx", recordType: wire.TypeMX, description: "The servers that take mail for the name.",
 		parts: mxParts,
 		write: func(v attr.Value) string {
 			return fmt.Sprintf("%s %s", in(v, "preference"), wire.FormatName(in(v, "exchange")))
@@ -90,7 +91,7 @@ var typedFields = []typedField{
 		},
 	},
 	{
-		name: "srv", recordType: "SRV", description: "The servers of the service that the name stands for.",
+		name: "srv", recordType: wire.TypeSRV, description: "The servers of the service that the name stands for.",
 		parts: srvParts,
 		write: func(v attr.Value) string {
 			return fmt.Sprintf("%s %s %s %s", in(v, "priority"), in(v, "weight"), in(v, "port"), wire.FormatName(in(v, "target")))
@@ -101,7 +102,7 @@ var typedFields = []typedField{
 		},
 	},
 	{
-		name: "txt", recordType: "TXT", description: "Texts of any length, without extra quotes. One longer than 255 bytes is split into strings for DNS, which clients join again.",
+		name: "txt", recordType: wire.TypeTXT, description: "Texts of any length, without extra quotes. One longer than 255 bytes is split into strings for DNS, which clients join again.",
 		write: func(v attr.Value) string { return wire.FormatText(text(v)) },
 		read:  func(_ string, data wire.Data) attr.Value { return types.StringValue(data.Text()) },
 	},
@@ -115,7 +116,6 @@ func name(n wire.Name) attr.Value { return types.StringValue(wire.FormatName(str
 
 func number[N uint8 | uint16](n N) attr.Value { return types.Int32Value(int32(n)) }
 
-// in returns one part of a value as text.
 func in(v attr.Value, part string) string {
 	switch p := v.(types.Object).Attributes()[part].(type) {
 	case types.Int32:
@@ -179,13 +179,9 @@ func (f typedField) values(v attr.Value) []string {
 // view returns the attribute that shows the values, or null when they have
 // something that it cannot show.
 func (f typedField) view(values []string) attr.Value {
-	recordType, err := wire.ParseType(f.recordType)
-	if err != nil {
-		return f.null()
-	}
 	var elements []attr.Value
 	for _, value := range values {
-		meaning, err := wire.ParseData(recordType, value)
+		meaning, err := wire.ParseData(f.recordType, value)
 		if err != nil {
 			return f.null()
 		}
@@ -223,7 +219,7 @@ func isText(v attr.Value) bool {
 const oneOfTheFields = "It is another way to write values, and makes the type "
 
 func (f typedField) attribute() schema.Attribute {
-	description := f.description + " " + oneOfTheFields + f.recordType + "."
+	description := f.description + " " + oneOfTheFields + f.recordType.String() + "."
 	switch {
 	case f.isOne:
 		return schema.StringAttribute{Optional: true, Computed: true, Description: description}
@@ -245,20 +241,17 @@ func (f typedField) attribute() schema.Attribute {
 }
 
 func (f typedField) dataAttribute() data.Attribute {
-	description := f.description + " It is null unless the type is " + f.recordType + "."
+	description := f.description + " It is null unless the type is " + f.recordType.String() + "."
 	if f.isOne {
 		return data.StringAttribute{Computed: true, Description: description}
 	}
 	return data.SetAttribute{Computed: true, ElementType: f.elementType(), Description: description}
 }
 
-func namesOf(fields []typedField, last string) string {
+func namesOf(fields []typedField) string {
 	names := make([]string, len(fields))
 	for i, f := range fields {
 		names[i] = f.name
 	}
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " " + last + " " + names[len(names)-1]
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

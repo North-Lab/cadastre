@@ -242,3 +242,24 @@ output "exchange" {
 		t.Errorf("the exchange is %q", got)
 	}
 }
+
+func TestTofuPlansATypedFieldBesideATypeThatIsNotKnownYet(t *testing.T) {
+	t.Parallel()
+	config := func(recordType, address string) string {
+		return `
+resource "terraform_data" "input" {
+  input = "` + recordType + `"
+}
+` + homeZone + block("www", `a = ["`+address+`"]
+  type = terraform_data.input.output`)
+	}
+	node, tofu := startWithTofu(t, config("A", "192.0.2.1"))
+	tofu.Apply()
+	if got := resolve(t, node, "www.home.example."); !slices.Equal(got, []string{"www.home.example. 60 A 192.0.2.1"}) {
+		t.Errorf("the answer is %q", got)
+	}
+	tofu.Write(config("AAAA", "192.0.2.1"))
+	if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "a makes the type A") {
+		t.Errorf("another type: %+v", errs)
+	}
+}
