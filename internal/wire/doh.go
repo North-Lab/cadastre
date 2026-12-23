@@ -111,8 +111,26 @@ func (c *dohClient) replace(old *http.Transport) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.transport == old {
-		c.transport = c.newTransport()
-		old.CloseIdleConnections()
+		c.renewTransport()
+	}
+}
+
+// renewTransport needs the lock.
+func (c *dohClient) renewTransport() {
+	old := c.transport
+	c.transport = c.newTransport()
+	old.CloseIdleConnections()
+}
+
+// noteReply remembers that the server replied, and allows more connections once
+// it turns out to have no HTTP/2.
+func (c *dohClient) noteReply(protoMajor int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastReceived = time.Now()
+	if protoMajor < 2 && !c.withoutHTTP2 {
+		c.withoutHTTP2 = true
+		c.renewTransport()
 	}
 }
 
@@ -168,13 +186,7 @@ func (c *dohClient) post(ctx context.Context, transport *http.Transport, query *
 	if _, err := body.ReadFrom(io.LimitReader(response.Body, dns.MaxMsgSize+1)); err != nil {
 		return httpReply{}, connectionUse(used.Load()), err
 	}
-	c.mu.Lock()
-	c.lastReceived = time.Now()
-	if response.ProtoMajor < 2 && !c.withoutHTTP2 {
-		c.withoutHTTP2 = true
-		c.transport = c.newTransport()
-	}
-	c.mu.Unlock()
+	c.noteReply(response.ProtoMajor)
 	age, _ := strconv.ParseUint(response.Header.Get("Age"), 10, 32)
 	return httpReply{response.StatusCode, response.Header.Get("Content-Type"), uint32(age), body.Bytes()}, connectionUse(used.Load()), nil
 }

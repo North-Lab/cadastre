@@ -45,6 +45,8 @@ type upstreams struct {
 
 	mu    sync.Mutex
 	known map[wire.Server]*upstream
+	// encrypted is whether there was an encrypted upstream at the last question.
+	encrypted bool
 }
 
 // current returns the configured upstreams in their order, those in use
@@ -53,6 +55,7 @@ func (us *upstreams) current() (inUse, out []*upstream) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
 	servers := us.servers()
+	us.warnIfNowPlain(servers)
 	for _, server := range servers {
 		u, ok := us.known[server]
 		if !ok {
@@ -73,6 +76,16 @@ func (us *upstreams) current() (inUse, out []*upstream) {
 		}
 	}
 	return inUse, out
+}
+
+// warnIfNowPlain says so when the last encrypted upstream is gone, because that
+// lets the plain ones be asked that were left out before.
+func (us *upstreams) warnIfNowPlain(servers []wire.Server) {
+	encrypted := slices.ContainsFunc(servers, func(s wire.Server) bool { return s.Protocol != wire.Plain })
+	if us.encrypted && !encrypted && len(servers) > 0 {
+		us.log.Warn("no encrypted upstream is left, so questions go over plain DNS")
+	}
+	us.encrypted = encrypted
 }
 
 // keeps reports whether an upstream is still configured, and forgets its state if

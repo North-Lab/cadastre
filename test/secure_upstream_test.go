@@ -291,7 +291,28 @@ func TestDoHUpstreamIsAskedAtItsPath(t *testing.T) {
 	requireLogged(t, node, "HTTP status 404")
 }
 
-func TestFailingUpstreamIsLeftOutUntilItRecovers(t *testing.T) {
+func TestDoHUpstreamThatAnswersWithAnHTTPErrorIsOutOfUse(t *testing.T) {
+	t.Parallel()
+	broken := startSecureUpstream(t, "doh", tlsName, answerWith(1))
+	working := startSecureUpstream(t, "doh", tlsName, answerWith(2))
+	node := startTrusting(t, broken, working)
+	settings := broken.settings("1")
+	path := "/elsewhere"
+	settings.Path = &path
+	createUpstreamWith(t, node, settings)
+	createUpstreamWith(t, node, working.settings("2"))
+	for _, name := range []string{"first.example.", "later.example."} {
+		requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.2")
+	}
+	requireLogged(t, node, "an upstream is out of use")
+	for line := range strings.Lines(node.Log()) {
+		if strings.Contains(line, "an upstream is out of use") && !strings.Contains(line, "HTTP status 404") {
+			t.Errorf("the log does not give the HTTP status: %s", line)
+		}
+	}
+}
+
+func TestFailingUpstreamIsOutOfUseUntilItRecovers(t *testing.T) {
 	t.Parallel()
 	for _, protocol := range append([]string{"plain"}, secureProtocols...) {
 		t.Run(protocol, func(t *testing.T) {
