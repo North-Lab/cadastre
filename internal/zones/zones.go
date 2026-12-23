@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -138,7 +139,7 @@ func (s *Store) RecordSet(zoneID, id string) (RecordSet, error) {
 func (s *Store) zone(id string) (*zone, error) {
 	z, ok := s.byID[id]
 	if !ok {
-		return nil, &Problem{Kind: NotFound, Reason: fmt.Sprintf("there is no zone with the ID %q", id)}
+		return nil, problem.New(problem.NotFound, "", fmt.Sprintf("there is no zone with the ID %q", id))
 	}
 	return z, nil
 }
@@ -146,7 +147,7 @@ func (s *Store) zone(id string) (*zone, error) {
 func (z *zone) set(id string) (*recordSet, error) {
 	set, ok := z.sets[id]
 	if !ok {
-		return nil, &Problem{Kind: NotFound, Reason: fmt.Sprintf("the zone has no record set with the ID %q", id)}
+		return nil, problem.New(problem.NotFound, "", fmt.Sprintf("the zone has no record set with the ID %q", id))
 	}
 	return set, nil
 }

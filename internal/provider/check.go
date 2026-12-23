@@ -6,7 +6,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/North-Lab/cadastre/internal/zones"
+	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 const invalidConfiguration = "The configuration is invalid"
@@ -14,10 +14,10 @@ const invalidConfiguration = "The configuration is invalid"
 // reportInvalid adds an error for the mistake that one of the node's own rules
 // found, if any.
 func reportInvalid(diags *diag.Diagnostics, err error) {
-	var problem *zones.Problem
+	var refusal *problem.Problem
 	switch {
-	case errors.As(err, &problem):
-		addFault(diags, invalidConfiguration, problem.Field, problem.Reason)
+	case errors.As(err, &refusal):
+		addFault(diags, invalidConfiguration, refusal.Field, refusal.Reason)
 	case err != nil:
 		diags.AddError(invalidConfiguration, err.Error())
 	}

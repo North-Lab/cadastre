@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/wire"
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -95,8 +96,8 @@ func TestRefusedChangeChangesNothing(t *testing.T) {
 			t.Errorf("%+v was accepted", change)
 		}
 	}
-	var problem *zones.Problem
-	if _, err := store.Apply(set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &problem) || problem.Field != "name" {
+	var refusal *problem.Problem
+	if _, err := store.Apply(set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &refusal) || refusal.Field != "name" {
 		t.Errorf("a name outside the zone: %v", err)
 	}
 	if after := store.Snapshot(); !reflect.DeepEqual(after, before) {

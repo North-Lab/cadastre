@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -249,26 +250,26 @@ func fromRecordSet(set zones.RecordSet) RecordSet {
 func newID() string { return strings.ToLower(rand.Text()) }
 
 func toHTTP(err error) error {
-	var problem *zones.Problem
+	var refusal *problem.Problem
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, cluster.ErrUnavailable):
 		return huma.Error503ServiceUnavailable(err.Error())
-	case !errors.As(err, &problem):
+	case !errors.As(err, &refusal):
 		return err
 	}
 	var details []error
-	if problem.Field != "" {
-		details = append(details, &huma.ErrorDetail{Location: "body." + problem.Field, Message: problem.Reason})
+	if refusal.Field != "" {
+		details = append(details, &huma.ErrorDetail{Location: "body." + refusal.Field, Message: refusal.Reason})
 	}
-	switch problem.Kind {
-	case zones.NotFound:
-		return huma.Error404NotFound(problem.Reason, details...)
-	case zones.Conflict:
-		return huma.Error409Conflict(problem.Reason, details...)
+	switch refusal.Kind {
+	case problem.NotFound:
+		return huma.Error404NotFound(refusal.Reason, details...)
+	case problem.Conflict:
+		return huma.Error409Conflict(refusal.Reason, details...)
 	default:
-		return huma.Error422UnprocessableEntity(problem.Reason, details...)
+		return huma.Error422UnprocessableEntity(refusal.Reason, details...)
 	}
 }
 

@@ -174,28 +174,34 @@ func (n *Node) Zones() (zones.Reader, error) {
 }
 
 // ChangeZones returns once the change is committed and this node has applied
-// it. A refusal is a *zones.Problem.
+// it. A refusal is a *problem.Problem.
 func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 	if err := change.Check(); err != nil {
 		return zones.Change{}, err
 	}
-	if err := n.state.unreadable(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return n.apply(logEntry{Zones: &change})
+	return apply[zones.Change](n, logEntry{Zones: &change})
 }
 
-func (n *Node) apply(entry logEntry) (zones.Change, error) {
+// apply returns the change as this node applied it. C is the type of the field
+// that the entry sets.
+func apply[C any](n *Node, entry logEntry) (C, error) {
+	var none C
+	if err := n.state.unreadable(); err != nil {
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		return zones.Change{}, err
+		return none, err
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
 	if err := future.Error(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	result := future.Response().(result)
-	return result.change, result.err
+	applied := future.Response().(result)
+	if applied.err != nil {
+		return none, applied.err
+	}
+	return applied.change.(C), nil
 }
 
 func (n *Node) Status() Status {

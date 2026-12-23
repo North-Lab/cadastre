@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -35,8 +36,9 @@ type logEntry struct {
 	Zones *zones.Change `json:"zones,omitempty"`
 }
 
+// result holds the change as it was applied, whose type depends on its kind.
 type result struct {
-	change zones.Change
+	change any
 	err    error
 }
 
@@ -49,7 +51,7 @@ func (s *replicatedState) Apply(log *raft.Log) any {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
 	change, err := s.apply(log.Data)
-	var refusal *zones.Problem
+	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
 		s.fault.Store(&err)
@@ -58,13 +60,13 @@ func (s *replicatedState) Apply(log *raft.Log) any {
 	return result{change, err}
 }
 
-func (s *replicatedState) apply(data []byte) (zones.Change, error) {
+func (s *replicatedState) apply(data []byte) (any, error) {
 	var entry logEntry
 	if err := json.Unmarshal(data, &entry); err != nil {
-		return zones.Change{}, err
+		return nil, err
 	}
 	if entry.Zones == nil {
-		return zones.Change{}, errors.New("unknown kind of change")
+		return nil, errors.New("unknown kind of change")
 	}
 	return s.zones.Apply(*entry.Zones)
 }
