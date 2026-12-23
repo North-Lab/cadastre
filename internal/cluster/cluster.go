@@ -19,6 +19,7 @@ import (
 	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -68,7 +69,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -164,13 +165,30 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 }
 
 // Zones returns the zones as this node knows them.
-func (n *Node) Zones() (zones.Reader, error) { return n.state.zones, n.readable() }
+func (n *Node) Zones() (zones.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.zones, nil
+}
 
 // Settings returns the settings as this node knows them.
-func (n *Node) Settings() (settings.Reader, error) { return n.state.settings, n.readable() }
+func (n *Node) Settings() (settings.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.settings, nil
+}
 
-// readable returns why the node's state cannot be used yet, or no longer.
-func (n *Node) readable() error {
+// Tokens returns the API tokens as this node knows them.
+func (n *Node) Tokens() (tokens.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.tokens, nil
+}
+
+func (n *Node) checkLoaded() error {
 	if err := n.state.unreadable(); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -183,20 +201,57 @@ func (n *Node) readable() error {
 // ChangeZones returns once the change is committed and this node has applied
 // it. A refusal is a *problem.Problem.
 func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
-	return apply(n, change, logEntry{Zones: &change})
-}
-
-// ChangeSettings returns once the change is committed and this node has
-// applied it. A refusal is a *problem.Problem.
-func (n *Node) ChangeSettings(change settings.Change) (settings.Change, error) {
-	return apply(n, change, logEntry{Settings: &change})
-}
-
-func apply[C interface{ Check() error }](n *Node, change C, entry logEntry) (C, error) {
-	var none C
 	if err := change.Check(); err != nil {
-		return none, err
+		return zones.Change{}, err
 	}
+	return apply[zones.Change](n, logEntry{Zones: &change})
+}
+
+// ChangeSettings does for the settings what ChangeZones does for the zones.
+func (n *Node) ChangeSettings(change settings.Change) (settings.Change, error) {
+	if err := change.Check(); err != nil {
+		return settings.Change{}, err
+	}
+	return apply[settings.Change](n, logEntry{Settings: &change})
+}
+
+// ChangeTokens does for the API tokens what ChangeZones does for the zones. It
+// also refuses a new or changed expiry that has passed, which a node that
+// applies the change later cannot check.
+func (n *Node) ChangeTokens(change tokens.Change) (tokens.Change, error) {
+	if err := change.Check(); err != nil {
+		return tokens.Change{}, err
+	}
+	if err := n.checkNewExpiry(change); err != nil {
+		return tokens.Change{}, err
+	}
+	return apply[tokens.Change](n, logEntry{Tokens: &change})
+}
+
+func (n *Node) checkNewExpiry(change tokens.Change) error {
+	switch change.Operation {
+	case tokens.DeleteToken:
+		return nil
+	case tokens.ReplaceToken:
+		store, err := n.Tokens()
+		if err != nil {
+			return err
+		}
+		existing, err := store.Token(change.Token.ID)
+		if err != nil {
+			return err
+		}
+		if change.Token.ExpiresAt == existing.ExpiresAt {
+			return nil
+		}
+	}
+	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
+}
+
+// apply returns the change as this node applied it. C is the type of the field
+// that the entry sets.
+func apply[C any](n *Node, entry logEntry) (C, error) {
+	var none C
 	if err := n.state.unreadable(); err != nil {
 		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -208,11 +263,11 @@ func apply[C interface{ Check() error }](n *Node, change C, entry logEntry) (C, 
 	if err := future.Error(); err != nil {
 		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	result := future.Response().(result)
-	if result.err != nil {
-		return none, result.err
+	applied := future.Response().(result)
+	if applied.err != nil {
+		return none, applied.err
 	}
-	return result.change.(C), nil
+	return applied.change.(C), nil
 }
 
 func (n *Node) Status() Status {

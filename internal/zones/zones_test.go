@@ -101,8 +101,8 @@ func TestRefusedChangeChangesNothing(t *testing.T) {
 			t.Errorf("%+v was accepted", change)
 		}
 	}
-	var refused *problem.Problem
-	if _, err := store.Apply(set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &refused) || refused.Field != "name" {
+	var refusal *problem.Problem
+	if _, err := store.Apply(set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &refusal) || refusal.Field != "name" {
 		t.Errorf("a name outside the zone: %v", err)
 	}
 	if after := store.Snapshot(); !reflect.DeepEqual(after, before) {

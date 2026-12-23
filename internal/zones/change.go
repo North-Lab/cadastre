@@ -9,7 +9,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-func invalid(field string, err error) error { return problem.New(problem.Invalid, field, err.Error()) }
+func invalid(field string, err error) error {
+	return problem.New(problem.Invalid, field, err.Error())
+}
 
 type Operation string
 
@@ -80,8 +82,7 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // Apply makes a change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
-// *problem.Problem, and any other error means that this version cannot read the
-// change.
+// *problem.Problem, and any other error means that this version cannot read the change.
 func (s *Store) Apply(c Change) (Change, error) {
 	if err := c.checkForm(); err != nil {
 		return Change{}, err

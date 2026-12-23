@@ -86,3 +86,21 @@ func createClusterOfTwo(t *testing.T, dataDir string, id, absent raft.ServerID) 
 		t.Fatal(err)
 	}
 }
+
+func TestTokenCheckOnAnUnreadyNodeTellsStrangersNothing(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	createClusterOfTwo(t, dataDir, "node-1", "node-2")
+	node, err := cluster.Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { node.Close() })
+	request := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	request.Header.Set("Authorization", "Bearer x")
+	response := httptest.NewRecorder()
+	api.New(api.Options{Node: node}).ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"the node cannot check API tokens now"`) {
+		t.Errorf("got %d: %s", response.Code, response.Body)
+	}
+}

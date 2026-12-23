@@ -14,10 +14,10 @@ const invalidConfiguration = "The configuration is invalid"
 // reportInvalid adds an error for the mistake that one of the node's own rules
 // found, if any.
 func reportInvalid(diags *diag.Diagnostics, err error) {
-	var refused *problem.Problem
+	var refusal *problem.Problem
 	switch {
-	case errors.As(err, &refused):
-		addFault(diags, invalidConfiguration, refused.Field, refused.Reason)
+	case errors.As(err, &refusal):
+		addFault(diags, invalidConfiguration, refusal.Field, refusal.Reason)
 	case err != nil:
 		diags.AddError(invalidConfiguration, err.Error())
 	}

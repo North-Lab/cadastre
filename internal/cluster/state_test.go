@@ -9,16 +9,18 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -53,6 +55,11 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
+	if _, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := node.raft.Snapshot().Error(); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +90,9 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	if got := node.state.zones.Snapshot(); !reflect.DeepEqual(got, want) {
 		t.Errorf("zones %+v, want %+v", got, want)
 	}
+	if _, ok := node.state.tokens.Authenticate("value", time.Now()); !ok {
+		t.Error("the token is gone")
+	}
 	for _, name := range []wire.Name{"before.home.example.", "after.home.example."} {
 		if got, _ := store.Lookup(wire.Query{Name: name, Type: wire.TypeA}); len(got.Answer) != 1 {
 			t.Errorf("%s answers %+v", name, got)
@@ -97,36 +107,46 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		badZones     = `[{"zone":{"id":"new","name":""}}]`
 		goodSettings = `{"upstreams":[{"id":"new","name":"new","address":"192.0.2.2"}]}`
 		badSettings  = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
+		goodTokens   = `[{"id":"new","name":"new","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"2"}]`
+		badTokens    = `[{"id":"new"}]`
 	)
 	state := newState()
 	for i, change := range []string{
 		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
 		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
+		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 	} {
 		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `}`)))
+	restore := func(zones, settings, tokens string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `}`)))
 	}
-	before := snapshot{state.zones.Snapshot(), state.settings.Snapshot()}
+	held := func() snapshot {
+		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot()}
+	}
+	before := held()
 	for name, err := range map[string]error{
-		"settings": restore(goodZones, badSettings),
-		"zones":    restore(badZones, goodSettings),
+		"settings": restore(goodZones, badSettings, goodTokens),
+		"zones":    restore(badZones, goodSettings, goodTokens),
+		"tokens":   restore(goodZones, goodSettings, badTokens),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
 		}
 	}
-	if after := (snapshot{state.zones.Snapshot(), state.settings.Snapshot()}); !reflect.DeepEqual(after, before) {
+	if after := held(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings); err != nil {
+	if err := restore(goodZones, goodSettings, goodTokens); err != nil {
 		t.Fatal(err)
 	}
-	if got := state.settings.Upstreams(); len(got) != 1 || got[0].ID != "new" || state.zones.Zones()[0].ID != "new" {
-		t.Errorf("a good snapshot left %+v and %+v", state.zones.Zones(), got)
+	after := held()
+	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
+		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
+		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" {
+		t.Errorf("a good snapshot left %+v", after)
 	}
 }
 
@@ -166,5 +186,33 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
 		}
 		checkStoredAnswers(t, from, state.zones)
+		if got := state.tokens.Snapshot(); !reflect.DeepEqual(got, want.Tokens) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
+		}
+		checkStoredToken(t, from, state.tokens)
+	}
+}
+
+func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
+	t.Helper()
+	const value = "cadastre_STOREDTOKENSTOREDTOKENST"
+	expiry := time.Date(2027, 1, 30, 23, 0, 0, 500_000_000, time.UTC)
+	if got, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || got.Role != tokens.ReadOnly {
+		t.Errorf("from the %s, the token gives %+v, %v", from, got, ok)
+	}
+	if _, ok := store.Authenticate(value, expiry); ok {
+		t.Errorf("from the %s, the token works after its expiry", from)
+	}
+}
+
+// A snapshot from before there were tokens has none.
+func TestSnapshotWithoutTokensLoads(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[]}`))); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.tokens.Tokens(); len(got) != 0 {
+		t.Errorf("there are tokens: %+v", got)
 	}
 }

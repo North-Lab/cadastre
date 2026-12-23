@@ -8,12 +8,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// newOperation is an operation on the replicated state, which a node cannot
-// always reach.
 func newOperation(id, method, path, summary, tag string, statuses ...int) huma.Operation {
 	return huma.Operation{
 		OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{tag},
-		Errors: append(statuses, http.StatusServiceUnavailable),
+		Errors: statuses,
 	}
 }
 

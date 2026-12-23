@@ -28,6 +28,7 @@ const (
 	requestTimeout     = time.Minute
 
 	urlVariable         = "CADASTRE_URL"
+	tokenVariable       = "CADASTRE_TOKEN"
 	passwordVariable    = "CADASTRE_PASSWORD"
 	certificateVariable = "CADASTRE_CA_CERTIFICATE_FILE"
 )
@@ -48,10 +49,15 @@ func (cadastre) Schema(_ context.Context, _ provider.SchemaRequest, resp *provid
 				Optional:    true,
 				Description: "The address of a node's API, such as https://192.0.2.1:8443. The default is the environment variable " + urlVariable + ".",
 			},
+			"token": schema.StringAttribute{
+				Optional:    true,
+				Sensitive:   true,
+				Description: "An API token. A read-only one is enough for a plan. The default is the environment variable " + tokenVariable + ".",
+			},
 			"password": schema.StringAttribute{
 				Optional:    true,
 				Sensitive:   true,
-				Description: "The emergency admin's password. The default is the environment variable " + passwordVariable + ".",
+				Description: "The emergency admin's password, in place of a token. The default is the environment variable " + passwordVariable + ".",
 			},
 			"ca_certificate_file": schema.StringAttribute{
 				Optional:    true,
@@ -63,6 +69,7 @@ func (cadastre) Schema(_ context.Context, _ provider.SchemaRequest, resp *provid
 
 type providerModel struct {
 	URL               types.String `tfsdk:"url"`
+	Token             types.String `tfsdk:"token"`
 	Password          types.String `tfsdk:"password"`
 	CACertificateFile types.String `tfsdk:"ca_certificate_file"`
 }
@@ -84,21 +91,19 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		return value.ValueString()
 	}
 	address := setting("url", config.URL, urlVariable)
+	token := setting("token", config.Token, tokenVariable)
 	password := setting("password", config.Password, passwordVariable)
 	certificateFile := setting("ca_certificate_file", config.CACertificateFile, certificateVariable)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// The password goes with every request, so it must not leave without TLS.
+	// The credentials go with every request, so they must not leave without TLS.
 	if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("url"), "The API's address is missing or invalid",
 			fmt.Sprintf("Set url or %s to an address such as https://192.0.2.1:8443.", urlVariable))
 	}
-	if password == "" {
-		resp.Diagnostics.AddAttributeError(path.Root("password"), "The password is missing",
-			fmt.Sprintf("Set password or %s to the emergency admin's password.", passwordVariable))
-	}
+	login := chooseCredentials(config, credentials{token, password}, &resp.Diagnostics)
 	roots, err := trustedRoots(certificateFile)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("ca_certificate_file"), "The CA certificate cannot be used", err.Error())
@@ -113,19 +118,49 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		client.WithHTTPClient(&http.Client{
 			Transport: transport,
 			Timeout:   requestTimeout,
-			// Go would send the password along, even to http on the same host.
+			// Go would send the credentials along, even to http on the same host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}),
-		client.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
-			r.SetBasicAuth(emergencyAdminUser, password)
-			return nil
-		}))
+		client.WithRequestEditorFn(login.authorize))
 	if err != nil {
 		resp.Diagnostics.AddError("The API client cannot be made", err.Error())
 		return
 	}
 	resp.ResourceData = api
 	resp.DataSourceData = api
+}
+
+// credentials holds a token or the emergency admin's password.
+type credentials struct{ token, password string }
+
+// chooseCredentials picks the one to use from what the block and the variables
+// gave. One in the block wins over both variables.
+func chooseCredentials(config providerModel, given credentials, diags *diag.Diagnostics) credentials {
+	if config.Token.IsNull() && !config.Password.IsNull() {
+		given.token = ""
+	}
+	if config.Password.IsNull() && !config.Token.IsNull() {
+		given.password = ""
+	}
+	const eitherOne = "Set token or " + tokenVariable + " to an API token, or password or " + passwordVariable + " to the emergency admin's password."
+	switch {
+	case given.token != "" && given.password != "":
+		diags.AddAttributeError(path.Root("token"), "There are both a token and a password", eitherOne)
+	case given.token == "" && given.password == "" && !config.Token.IsNull():
+		diags.AddAttributeError(path.Root("token"), "The token is empty", eitherOne)
+	case given.token == "" && given.password == "":
+		diags.AddAttributeError(path.Root("password"), "The credentials are missing", eitherOne)
+	}
+	return given
+}
+
+func (c credentials) authorize(_ context.Context, r *http.Request) error {
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
+	} else {
+		r.SetBasicAuth(emergencyAdminUser, c.password)
+	}
+	return nil
 }
 
 // trustedRoots returns nil, which means the system's certificates, without a file.
@@ -150,6 +185,7 @@ func (cadastre) Resources(context.Context) []func() resource.Resource {
 		func() resource.Resource { return &recordSetResource{} },
 		func() resource.Resource { return &upstreamResource{} },
 		func() resource.Resource { return &clientAccessResource{} },
+		func() resource.Resource { return &tokenResource{} },
 	}
 }
 

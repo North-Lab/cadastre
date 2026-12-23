@@ -4,7 +4,7 @@ A node runs as a cluster of one. It answers DNS for the zones you create through
 
 ## Start a node
 
-You supply every secret. Cadastre never generates or prints one, and does not start without them.
+You supply every secret that a node needs to start. Cadastre never generates or prints one of these, and does not start without them.
 
 1. Put a TLS certificate and its private key, both PEM, where the node can read them.
 2. Make the encryption key, and keep a copy somewhere safe:
@@ -64,13 +64,53 @@ Replace the certificate and key files. New connections use them at once, with no
 
 ## Use the API
 
-`api/openapi.yaml` describes the API, which answers only over HTTPS. Log in as the emergency admin with HTTP basic authentication and the user name `admin`:
+`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token).
 
 ```sh
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
 `/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. `/v1/status` leaves out `leader_id` while there is no leader. Every other request without valid credentials answers 401.
+
+## Create an API token
+
+Give each tool its own token, so that it gets only the role it needs and you can revoke it alone. From a new node to OpenTofu takes one request as the emergency admin:
+
+```sh
+curl --user admin --json '{"name": "opentofu", "role": "admin", "expires_at": "2027-12-31T00:00:00Z"}' https://dns-1.example.com:8443/v1/api-tokens
+```
+
+The answer has the token in `value`, and nothing shows it again: Cadastre keeps only its hash. Store it in your password manager, then [use OpenTofu](#use-opentofu) with it in `CADASTRE_TOKEN`. Other tools send it as a bearer token:
+
+```sh
+read -rs CADASTRE_TOKEN
+curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
+```
+
+| Role | Can do |
+|---|---|
+| `admin` | Everything, including creating and revoking tokens. |
+| `read-only` | Read everything in the API. Any change answers 403. |
+
+**Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
+
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once.
+
+**Lost answers.** Creating a token with a name that exists is refused with 409, even with the same settings, because its value cannot be shown again. If you lost the value, delete the token and create it again.
+
+**Leaks.** Every token matches `cadastre_[A-Z2-7]{26}`, which you can give to a secret scanner.
+
+## Failed logins
+
+The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
+
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens are not affected.
+
+Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
+
+```sh
+curl --user admin --resolve dns-1.example.com:8443:127.0.0.1 https://dns-1.example.com:8443/v1/status
+```
 
 ## Create a zone
 
@@ -136,7 +176,7 @@ Devices often ask over IPv6 from a public address. If yours do, add your network
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams and client access. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access and API tokens. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -176,10 +216,10 @@ resource "cadastre_record_set" "www" {
 }
 ```
 
-Give the emergency admin's password in the environment, so that it is in no file, then apply:
+Give an admin token in the environment, so that it is in no file, then apply. [Create an API token](#create-an-api-token) shows how to make the first one:
 
 ```sh
-read -rs CADASTRE_PASSWORD && export CADASTRE_PASSWORD
+read -rs CADASTRE_TOKEN && export CADASTRE_TOKEN
 tofu init
 tofu apply
 dig @192.0.2.1 www.home.example
@@ -188,8 +228,11 @@ dig @192.0.2.1 www.home.example
 | Provider setting | Environment variable | Meaning |
 |---|---|---|
 | `url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. Use an IP address if the name is one that Cadastre serves. |
-| `password` | `CADASTRE_PASSWORD` | The emergency admin's password. |
+| `token` | `CADASTRE_TOKEN` | An API token. A read-only one is enough for `tofu plan`. |
+| `password` | `CADASTRE_PASSWORD` | The emergency admin's password, in place of a token. |
 | `ca_certificate_file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust. Without it, the provider trusts what the system trusts. |
+
+Give either a token or a password. One in the provider block wins over both environment variables.
 
 **Zones** have the settings of the API: `name` and `soa`, whose settings each have a default. Removing one from the configuration gives it its default again.
 
@@ -210,6 +253,18 @@ resource "cadastre_client_access" "lab" {
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
 
+**API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
+
+```hcl
+resource "cadastre_api_token" "dashboard" {
+  name       = "dashboard"
+  role       = "read-only"
+  expires_at = "2027-12-31T00:00:00Z"
+}
+```
+
+OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
+
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
@@ -223,12 +278,13 @@ tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_upstream.quad9 quad9
 tofu import cadastre_client_access.lab client-access
+tofu import cadastre_api_token.dashboard dashboard
 ```
 
-An ID works in place of the name of a zone or an upstream, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
+An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests about zones. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones, upstreams, client access or tokens. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
