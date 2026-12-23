@@ -19,14 +19,14 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) netip.AddrPort {
+func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) wire.Server {
 	t.Helper()
-	return netip.MustParseAddrPort(harness.StartUpstream(t, answer))
+	return wire.Server{Address: netip.MustParseAddrPort(harness.StartUpstream(t, answer)), Protocol: wire.Plain}
 }
 
-func answererOf(t *testing.T, log io.Writer, server netip.AddrPort) *Answerer {
+func answererOf(t *testing.T, log io.Writer, server wire.Server) *Answerer {
 	t.Helper()
-	return New(t.Context(), func() []netip.AddrPort { return []netip.AddrPort{server} }, slog.New(slog.NewTextHandler(log, nil)))
+	return New(t.Context(), func() []wire.Server { return []wire.Server{server} }, slog.New(slog.NewTextHandler(log, nil)))
 }
 
 func question(name string) wire.Query {
@@ -167,7 +167,7 @@ func TestProblemIsLoggedAgainAfterAWhile(t *testing.T) {
 
 // paddedUpstream sends as many unrelated records as fit with each answer: with
 // an address for names that start with a, and with an SOA for all others.
-func paddedUpstream(t *testing.T) netip.AddrPort {
+func paddedUpstream(t *testing.T) wire.Server {
 	t.Helper()
 	padding := make([]dnsmessage.Resource, 4000)
 	for i := range padding {
@@ -215,4 +215,60 @@ func TestFloodedCacheTakesNoMoreMemoryThanItsLimit(t *testing.T) {
 		t.Errorf("the full cache takes %d bytes, and its limit is %d", taken, limit)
 	}
 	runtime.KeepAlive(a)
+}
+
+func TestOnlyUpstreamIsStillAskedWhileItIsOutOfUse(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	server := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return nil
+		}
+		asked.Add(1)
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+	a := answererOf(t, io.Discard, server)
+	a.upstreams.current()
+	a.upstreams.failed(a.upstreams.known[server])
+	if got := a.Answer(question("www.example.")); len(got.Answer) != 1 || asked.Load() != 1 {
+		t.Errorf("answered %+v after %d questions", got, asked.Load())
+	}
+	if inUse, out := a.upstreams.current(); len(inUse) != 0 || len(out) != 1 {
+		t.Errorf("%d upstreams are in use and %d are out of use", len(inUse), len(out))
+	}
+}
+
+func TestUpstreamThatWasDeletedWhileOutOfUseStartsAfresh(t *testing.T) {
+	t.Parallel()
+	checked := make(chan struct{}, 100)
+	server := startUpstream(t, func(harness.UpstreamQuery) *dnsmessage.Message {
+		checked <- struct{}{}
+		return nil
+	})
+	var deleted atomic.Bool
+	a := New(t.Context(), func() []wire.Server {
+		if deleted.Load() {
+			return nil
+		}
+		return []wire.Server{server}
+	}, slog.New(slog.DiscardHandler))
+	a.upstreams.checkTimeout = 10 * time.Millisecond
+	a.upstreams.current()
+	a.upstreams.failed(a.upstreams.known[server])
+	<-checked
+	deleted.Store(true)
+	remembered := func() int {
+		a.upstreams.mu.Lock()
+		defer a.upstreams.mu.Unlock()
+		return len(a.upstreams.known)
+	}
+	for start := time.Now(); remembered() > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("the state of a deleted upstream is kept")
+		}
+	}
+	deleted.Store(false)
+	if inUse, _ := a.upstreams.current(); len(inUse) != 1 {
+		t.Error("the upstream is still out of use")
+	}
 }

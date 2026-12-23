@@ -114,6 +114,7 @@ func Start(t testing.TB, config *Config) *Node {
 func (n *Node) start() {
 	n.t.Helper()
 	n.cmd = Command("serve", "-bootstrap", n.Config.Write(n.t))
+	n.cmd.Env = append(os.Environ(), n.Config.env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
 		n.t.Fatal(err)
@@ -211,6 +212,9 @@ func (n *Node) HTTPClient() *http.Client {
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true},
 	}
 }
+
+// Log is what the node has logged so far.
+func (n *Node) Log() string { return n.log.String() }
 
 type logBuffer struct {
 	mu sync.Mutex

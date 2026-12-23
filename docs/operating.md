@@ -149,20 +149,32 @@ An answer too large for the UDP size that the client gave is sent truncated, and
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream, over plain DNS. Until you create one, the node refuses such names.
+A name that is in none of the zones goes to an upstream. Until you create one, the node refuses such names.
 
 ```sh
-curl --user admin --json '{"name": "quad9", "address": "9.9.9.9"}' $api/upstreams
-curl --user admin --json '{"name": "router", "address": "192.0.2.1:5353"}' $api/upstreams
+curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
+curl --user admin --json '{"name": "2-cloudflare", "address": "1.1.1.1", "protocol": "doh", "tls_name": "cloudflare-dns.com"}' $api/upstreams
 ```
 
-An address is always an IP address, so that a node can start without DNS. The port is 53 unless you give one. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
+| `protocol` | How the upstream is asked | Usual port |
+|---|---|---|
+| `plain`, the default | DNS over UDP and TCP, which anyone on the way can read and change | 53 |
+| `dot` | DNS over TLS | 853 |
+| `doh` | DNS over HTTPS, at `path`, which is `/dns-query` unless you set it | 443 |
 
-Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
+An address is always an IP address, so that a node can start without DNS. It can have a port, such as `192.0.2.1:5353`. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
+
+**Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
+
+**Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
+
+**Failover.** Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. One that gives no answer, or cannot be connected to, is out of use at once, and later questions go straight to the others. The node checks it in the background, first at once and then at least every 5 seconds, by asking for the name servers of the root. Any answer brings it back. So a single lost packet has hardly any effect, and an upstream that answers only with errors stays in use. When every upstream is out of use, the node still asks them all.
+
+When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
 
 **Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
 
-**DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate. Over plain DNS, anyone on the way can change both.
+**DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate, and ask them over `dot` or `doh`. Over plain DNS, anyone on the way can change both.
 
 ## Choose who may ask
 
@@ -238,12 +250,14 @@ Give either a token or a password. One in the provider block wins over both envi
 
 **Record sets** take `zone_id`, `name`, `type`, `ttl` and `values`, all required. The order of the values has no meaning. TXT strings need their own double quotes: `values = ["\"v=spf1 -all\""]`.
 
-**Upstreams** take `name` and `address`, and **client access** takes `allowed_ranges`, whose order has no meaning:
+**Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path` and `mix_with_encrypted`. **Client access** takes `allowed_ranges`, whose order has no meaning:
 
 ```hcl
 resource "cadastre_upstream" "quad9" {
-  name    = "quad9"
-  address = "9.9.9.9"
+  name     = "1-quad9"
+  address  = "9.9.9.9"
+  protocol = "dot"
+  tls_name = "dns.quad9.net"
 }
 
 resource "cadastre_client_access" "lab" {
@@ -276,7 +290,7 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 ```sh
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
-tofu import cadastre_upstream.quad9 quad9
+tofu import cadastre_upstream.quad9 1-quad9
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_api_token.dashboard dashboard
 ```
@@ -287,4 +301,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones, upstreams, client access or tokens. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones, upstreams, client access or tokens. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

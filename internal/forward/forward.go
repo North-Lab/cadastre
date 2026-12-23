@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -35,7 +34,7 @@ const (
 type Answerer struct {
 	// ctx ends when the node stops.
 	ctx            context.Context
-	servers        func() []netip.AddrPort
+	upstreams      *upstreams
 	log            *slog.Logger
 	cache          *cache
 	flights        singleflight.Group
@@ -47,15 +46,16 @@ type Answerer struct {
 }
 
 // New returns an Answerer that asks the servers in their order until ctx ends.
-func New(ctx context.Context, servers func() []netip.AddrPort, log *slog.Logger) *Answerer {
+func New(ctx context.Context, servers func() []wire.Server, log *slog.Logger) *Answerer {
 	return &Answerer{
-		ctx: ctx, servers: servers, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
+		ctx: ctx, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
 		answerTimeout: answerTimeout, attemptTimeout: attemptTimeout,
+		upstreams: &upstreams{ctx: ctx, servers: servers, log: log, checkTimeout: attemptTimeout, known: map[wire.Server]*upstream{}},
 	}
 }
 
 // Enabled reports whether there is an upstream to ask.
-func (a *Answerer) Enabled() bool { return len(a.servers()) > 0 }
+func (a *Answerer) Enabled() bool { return len(a.upstreams.servers()) > 0 }
 
 // Answer answers from the cache, or else asks the upstreams. Simultaneous
 // identical questions share one query.
@@ -109,29 +109,33 @@ func (a *Answerer) keep(q wire.Query, response wire.Response, seconds uint32) {
 	a.cache.put(k, response, seconds)
 }
 
-// ask tries each upstream in turn, and then again those that were silent.
+// ask tries each upstream in use in turn. If none answers, it tries those that
+// are out of use, and then again those that were silent.
 func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, a.answerTimeout)
 	defer cancel()
 	failures := errors.New("asking every upstream failed")
-	servers := a.servers()
+	round, rest := a.upstreams.current()
+	if len(round) == 0 {
+		round, rest = rest, nil
+	}
 	for range rounds {
-		var silent []netip.AddrPort
-		for i, server := range servers {
-			response, seconds, err := exchange(ctx, a.share(ctx, len(servers)-i), server, q)
+		var silent []*upstream
+		for i, u := range round {
+			response, seconds, err := a.exchange(ctx, a.share(ctx, len(round)-i), u, q)
 			if err == nil {
 				a.keep(q, response, seconds)
 				return response, nil
 			}
-			failures = errors.Join(failures, fmt.Errorf("%s: %w", server, err))
+			failures = errors.Join(failures, fmt.Errorf("%s: %w", u.server, err))
 			if ctx.Err() != nil {
 				return wire.Response{}, failures
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
-				silent = append(silent, server)
+				silent = append(silent, u)
 			}
 		}
-		servers = silent
+		round, rest = append(rest, silent...), nil
 	}
 	return wire.Response{}, failures
 }
@@ -142,14 +146,15 @@ func (a *Answerer) share(ctx context.Context, upstreams int) time.Duration {
 	return min(a.attemptTimeout, time.Until(deadline)/time.Duration(upstreams))
 }
 
-func exchange(ctx context.Context, timeout time.Duration, server netip.AddrPort, q wire.Query) (wire.Response, uint32, error) {
+func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstream, q wire.Query) (wire.Response, uint32, error) {
 	attempt, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	response, err := wire.Exchange(attempt, server, q)
+	response, err := u.client.Exchange(attempt, q)
 	if err != nil {
 		if attempt.Err() != nil {
 			err = attempt.Err()
 		}
+		a.upstreams.failed(u)
 		return wire.Response{}, 0, err
 	}
 	if response.Code != wire.Success && response.Code != wire.NameError {

@@ -18,17 +18,17 @@ const truncatedFlag = 0x02
 
 var errOtherQuestion = errors.New("the answer is to another question")
 
-// Exchange asks a server a question, over UDP and then over TCP if the answer
-// did not fit. The response has what the server said, whether or not it belongs
-// to the question.
-func Exchange(ctx context.Context, server netip.AddrPort, q Query) (Response, error) {
+type plainClient struct{ server netip.AddrPort }
+
+// Exchange asks over UDP, and then over TCP if the answer did not fit.
+func (c plainClient) Exchange(ctx context.Context, q Query) (Response, error) {
 	query, err := newQuery(q)
 	if err != nil {
 		return Response{}, err
 	}
-	answer, err := exchange(ctx, "udp", server, query, readDatagram)
+	answer, err := exchange(ctx, "udp", c.server, query, readDatagram)
 	if err == nil && answer.Truncated {
-		if answer, err = exchange(ctx, "tcp", server, query, readStream); err == nil && answer.Truncated {
+		if answer, err = exchange(ctx, "tcp", c.server, query, readStream); err == nil && answer.Truncated {
 			err = errors.New("the answer is truncated over TCP")
 		}
 	}

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -8,9 +9,12 @@ import (
 	"slices"
 
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-const dnsPort = 53
+const defaultDoHPath = "/dns-query"
+
+var defaultPorts = map[wire.Protocol]uint16{wire.Plain: 53, wire.DoT: 853, wire.DoH: 443}
 
 type Operation string
 
@@ -61,6 +65,12 @@ func (c Change) checkForm() error {
 	if !hasObject {
 		return fmt.Errorf("the change %q has no object", c.Operation)
 	}
+	if c.Upstream != nil && c.Upstream.Protocol != "" {
+		// Another node may know it, so a refusal here would make them differ.
+		if _, known := defaultPorts[c.Upstream.Protocol]; !known {
+			return fmt.Errorf("unknown protocol %q", c.Upstream.Protocol)
+		}
+	}
 	return nil
 }
 
@@ -105,7 +115,7 @@ func (s *Store) createUpstream(wanted Upstream) (Upstream, error) {
 		return Upstream{}, err
 	}
 	if i := s.named(wanted.Name); i >= 0 {
-		if s.upstreams[i].Address == wanted.Address {
+		if s.upstreams[i].hasSettingsOf(wanted) {
 			return s.upstreams[i], nil
 		}
 		return Upstream{}, s.nameTaken(i)
@@ -183,25 +193,79 @@ func invalid(field string, err error) error {
 
 var upstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
 
+// A path has no template, because Cadastre sends every question in a body.
+var dohPath = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$`)
+
+var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
 // Check finds the mistakes that do not depend on what else exists.
 func (u Upstream) Check() error {
 	if !upstreamName.MatchString(u.Name) {
 		return invalid("name", fmt.Errorf("%q is not a name for an upstream: use 1 to 63 letters, digits, dots, hyphens and underscores", u.Name))
 	}
-	if _, err := parseServer(u.Address); err != nil {
-		return invalid("address", err)
+	_, err := u.server()
+	return err
+}
+
+func (u Upstream) protocol() wire.Protocol { return cmp.Or(u.Protocol, wire.Plain) }
+
+func (u Upstream) hasSettingsOf(other Upstream) bool {
+	u.ID, u.Protocol, other.Protocol = other.ID, u.protocol(), other.protocol()
+	return u == other
+}
+
+func (u Upstream) server() (wire.Server, error) {
+	protocol := u.protocol()
+	port, known := defaultPorts[protocol]
+	if !known {
+		return wire.Server{}, invalid("protocol", fmt.Errorf("the protocol is %q, and must be %s, %s or %s", protocol, wire.Plain, wire.DoT, wire.DoH))
+	}
+	address, err := parseAddress(u.Address, port)
+	if err != nil {
+		return wire.Server{}, invalid("address", err)
+	}
+	if protocol == wire.Plain && u.TLSName != "" {
+		return wire.Server{}, invalid("tls_name", errors.New("plain DNS has no TLS; set the protocol to dot or doh, or leave this out"))
+	}
+	if protocol != wire.Plain {
+		if err := checkTLSName(u.TLSName); err != nil {
+			return wire.Server{}, invalid("tls_name", err)
+		}
+		if u.MixWithEncrypted {
+			return wire.Server{}, invalid("mix_with_encrypted", errors.New("this is only for plain upstreams, and this one is encrypted"))
+		}
+	}
+	server := wire.Server{Address: address, Protocol: protocol, TLSName: u.TLSName}
+	if protocol == wire.DoH {
+		server.Path = cmp.Or(u.Path, defaultDoHPath)
+		if !dohPath.MatchString(server.Path) {
+			return wire.Server{}, invalid("path", fmt.Errorf("%q must start with / and have no query or template, such as %s", u.Path, defaultDoHPath))
+		}
+	} else if u.Path != "" {
+		return wire.Server{}, invalid("path", errors.New("only doh has a path"))
+	}
+	return server, nil
+}
+
+func checkTLSName(name string) error {
+	if name == "" {
+		return errors.New("an encrypted upstream needs the name that its certificate has")
+	}
+	_, err := netip.ParseAddr(name)
+	if err == nil || len(name) > 253 || !hostName.MatchString(name) {
+		return fmt.Errorf("%q is not a host name, such as dns.example.com", name)
 	}
 	return nil
 }
 
-func parseServer(text string) (netip.AddrPort, error) {
+func parseAddress(text string, defaultPort uint16) (netip.AddrPort, error) {
 	server, err := netip.ParseAddrPort(text)
 	if err != nil {
 		address, err := netip.ParseAddr(text)
 		if err != nil {
 			return netip.AddrPort{}, fmt.Errorf("%q is not an IP address with an optional port, such as 192.0.2.53, 192.0.2.53:5353 or [2001:db8::53]:5353", text)
 		}
-		server = netip.AddrPortFrom(address, dnsPort)
+		server = netip.AddrPortFrom(address, defaultPort)
 	}
 	if server.Port() == 0 {
 		return netip.AddrPort{}, fmt.Errorf("%q has port 0, which no server can have", text)

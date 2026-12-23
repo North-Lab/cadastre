@@ -84,7 +84,7 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 	second := createUpstream(t, node, "second", "192.0.2.53")
 	first := createUpstream(t, node, "first", "[2001:DB8::53]:5353")
 	wanted := client.UpstreamSettings{Name: "second", Address: "192.0.2.53"}
-	if again, err := api.CreateUpstreamWithResponse(t.Context(), wanted); err != nil || again.JSON200 == nil || *again.JSON200 != second {
+	if again, err := api.CreateUpstreamWithResponse(t.Context(), wanted); err != nil || again.JSON200 == nil || !reflect.DeepEqual(*again.JSON200, second) {
 		t.Errorf("creating the same upstream again answered %s, %v", again.Body, err)
 	}
 	wanted.Address = "192.0.2.54"
@@ -95,7 +95,7 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 		t.Errorf("a new address answered %s, %v", changed.Body, err)
 	}
 	second.Address = "192.0.2.54"
-	if one, err := api.GetUpstreamWithResponse(t.Context(), second.Id); err != nil || one.JSON200 == nil || *one.JSON200 != second {
+	if one, err := api.GetUpstreamWithResponse(t.Context(), second.Id); err != nil || one.JSON200 == nil || !reflect.DeepEqual(*one.JSON200, second) {
 		t.Errorf("reading one upstream answered %s, %v", one.Body, err)
 	}
 
@@ -115,5 +115,25 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 	named := client.UpstreamSettings{Name: "third", Address: "dns.example.com"}
 	if response, err := api.CreateUpstreamWithResponse(t.Context(), named); err != nil || response.StatusCode() != 422 || !strings.Contains(string(response.Body), "body.address") || !strings.Contains(string(response.Body), "not an IP address") {
 		t.Errorf("an address that is a name answered %s, %v", response.Body, err)
+	}
+}
+
+func TestEncryptedUpstreamNeedsATLSNameAndSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	dot, unknown, name := client.UpstreamSettingsProtocol("dot"), client.UpstreamSettingsProtocol("tls"), "dns.quad9.net"
+	for field, wanted := range map[string]client.UpstreamSettings{
+		"body.tls_name": {Name: "a", Address: "9.9.9.9", Protocol: &dot},
+		"body.protocol": {Name: "a", Address: "9.9.9.9", Protocol: &unknown, TlsName: &name},
+	} {
+		response, err := node.AdminClient().CreateUpstreamWithResponse(t.Context(), wanted)
+		if err != nil || response.StatusCode() != 422 || !strings.Contains(string(response.Body), field) {
+			t.Errorf("want a fault in %s, got %s, %v", field, response.Body, err)
+		}
+	}
+	created := createUpstreamWith(t, node, client.UpstreamSettings{Name: "a", Address: "9.9.9.9", Protocol: &dot, TlsName: &name})
+	node.Restart()
+	if got, want := listUpstreams(t, node), []client.Upstream{created}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after a restart the upstreams are %s, want %s", describe(got), describe(want))
 	}
 }

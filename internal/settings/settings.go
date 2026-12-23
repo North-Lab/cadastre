@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/wire"
 )
 
 // Upstream is an upstream as it was written.
@@ -20,6 +21,11 @@ type Upstream struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Address string `json:"address"`
+	// Protocol is empty in what older versions wrote, which means plain DNS.
+	Protocol         wire.Protocol `json:"protocol,omitempty"`
+	TLSName          string        `json:"tls_name,omitempty"`
+	Path             string        `json:"path,omitempty"`
+	MixWithEncrypted bool          `json:"mix_with_encrypted,omitempty"`
 }
 
 // ClientAccess is which clients may ask, as it was written.
@@ -43,7 +49,7 @@ type Reader interface {
 	Upstreams() []Upstream
 	Upstream(id string) (Upstream, error)
 	ClientAccess() ClientAccess
-	Servers() []netip.AddrPort
+	Servers() []wire.Server
 	Allows(client netip.Addr) bool
 }
 
@@ -52,7 +58,7 @@ type Store struct {
 	mu sync.RWMutex
 	// upstreams are in the order of their names.
 	upstreams []Upstream
-	servers   []netip.AddrPort
+	servers   []wire.Server
 	// access is nil while the defaults apply.
 	access  *ClientAccess
 	allowed []netip.Prefix
@@ -97,8 +103,10 @@ func (s *Store) ClientAccess() ClientAccess {
 	return *s.access
 }
 
-// Servers returns the address of each upstream, in the order to ask them.
-func (s *Store) Servers() []netip.AddrPort {
+// Servers returns the upstreams in use, in the order to ask them. While there is
+// an encrypted one, a plain one is only in use if it says that it may be mixed.
+// The slice changes only when the upstreams do.
+func (s *Store) Servers() []wire.Server {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.servers
@@ -149,9 +157,18 @@ func (s *Store) setUpstreams(upstreams []Upstream) {
 	slices.SortFunc(upstreams, func(a, b Upstream) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
-	servers := make([]netip.AddrPort, len(upstreams))
-	for i, u := range upstreams {
-		servers[i], _ = parseServer(u.Address)
+	s.upstreams, s.servers = upstreams, serversInUse(upstreams)
+}
+
+func serversInUse(upstreams []Upstream) []wire.Server {
+	encrypted := slices.ContainsFunc(upstreams, func(u Upstream) bool { return u.protocol() != wire.Plain })
+	servers := make([]wire.Server, 0, len(upstreams))
+	for _, u := range upstreams {
+		if encrypted && u.protocol() == wire.Plain && !u.MixWithEncrypted {
+			continue
+		}
+		server, _ := u.server()
+		servers = append(servers, server)
 	}
-	s.upstreams, s.servers = upstreams, servers
+	return servers
 }

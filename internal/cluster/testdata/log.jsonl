@@ -15,6 +15,9 @@
 {"settings":{"operation":"create-upstream","upstream":{"id":"u2","name":"old","address":"192.0.2.53"}}}
 {"settings":{"operation":"replace-upstream","upstream":{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}}}
 {"settings":{"operation":"delete-upstream","upstream":{"id":"u2","name":"","address":""}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u3","name":"a-dot","address":"9.9.9.9","protocol":"dot","tls_name":"dns.quad9.net"}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u4","name":"b-doh","address":"9.9.9.9","protocol":"doh","tls_name":"dns.quad9.net","path":"/dns-query"}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u5","name":"c-plain","address":"192.0.2.1","protocol":"plain","mix_with_encrypted":true}}}
 {"settings":{"operation":"reset-client-access"}}
 {"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}
 {"settings":{"operation":"reset-client-access"}}

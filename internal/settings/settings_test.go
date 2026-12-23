@@ -9,6 +9,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/wire"
 )
 
 func apply(t *testing.T, store *settings.Store, change settings.Change) settings.Change {
@@ -69,17 +70,85 @@ func TestAllowedRangesReplaceTheDefaultsUntilTheyAreReset(t *testing.T) {
 	}
 }
 
+func encrypted(operation settings.Operation, id, name string, change func(*settings.Upstream)) settings.Change {
+	u := settings.Upstream{ID: id, Name: name, Address: "192.0.2.1", Protocol: wire.DoT, TLSName: "dns.example"}
+	if change != nil {
+		change(&u)
+	}
+	return settings.Change{Operation: operation, Upstream: &u}
+}
+
+func TestEachProtocolHasItsOwnDefaults(t *testing.T) {
+	t.Parallel()
+	store := settings.NewStore()
+	apply(t, store, encrypted(settings.CreateUpstream, "1", "1", nil))
+	apply(t, store, encrypted(settings.CreateUpstream, "2", "2", func(u *settings.Upstream) { u.Protocol = wire.DoH }))
+	apply(t, store, encrypted(settings.CreateUpstream, "3", "3", func(u *settings.Upstream) {
+		u.Protocol, u.Address, u.Path = wire.DoH, "[2001:db8::1]:8443", "/joe"
+	}))
+	want := []wire.Server{
+		{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "dns.example"},
+		{Address: netip.MustParseAddrPort("192.0.2.1:443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/dns-query"},
+		{Address: netip.MustParseAddrPort("[2001:db8::1]:8443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"},
+	}
+	if got := store.Servers(); !reflect.DeepEqual(got, want) {
+		t.Errorf("servers %v, want %v", got, want)
+	}
+}
+
+func TestPlainUpstreamIsNotUsedBesideAnEncryptedOneUnlessItSaysSo(t *testing.T) {
+	t.Parallel()
+	store := settings.NewStore()
+	names := func() string {
+		var protocols []string
+		for _, s := range store.Servers() {
+			protocols = append(protocols, string(s.Protocol))
+		}
+		return strings.Join(protocols, " ")
+	}
+	mixing := upstream(settings.ReplaceUpstream, "2", "2", "192.0.2.2")
+	mixing.Upstream.MixWithEncrypted = true
+	for _, step := range []struct {
+		change settings.Change
+		want   string
+	}{
+		{upstream(settings.CreateUpstream, "2", "2", "192.0.2.2"), "plain"},
+		{upstream(settings.CreateUpstream, "3", "3", "192.0.2.3"), "plain plain"},
+		{encrypted(settings.CreateUpstream, "1", "1", nil), "dot"},
+		{mixing, "dot plain"},
+		{settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: "1"}}, "plain plain"},
+	} {
+		apply(t, store, step.change)
+		if got := names(); got != step.want {
+			t.Errorf("after %s %s the servers are %q, want %q", step.change.Operation, step.change.Upstream.ID, got, step.want)
+		}
+	}
+}
+
+func TestChangeWithAnUnknownProtocolIsNotReadable(t *testing.T) {
+	t.Parallel()
+	store := settings.NewStore()
+	_, err := store.Apply(encrypted(settings.CreateUpstream, "1", "1", func(u *settings.Upstream) { u.Protocol = "doq" }))
+	var refused *problem.Problem
+	if err == nil || errors.As(err, &refused) {
+		t.Errorf("got %v, want an error that is not a refusal", err)
+	}
+}
+
 func TestUpstreamsAreUsedInTheOrderOfTheirNames(t *testing.T) {
 	t.Parallel()
 	store := settings.NewStore()
 	apply(t, store, upstream(settings.CreateUpstream, "1", "second", "[2001:db8::1]:5353"))
 	apply(t, store, upstream(settings.CreateUpstream, "2", "first", "192.0.2.1"))
-	want := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53"), netip.MustParseAddrPort("[2001:db8::1]:5353")}
+	plain := func(address string) wire.Server {
+		return wire.Server{Address: netip.MustParseAddrPort(address), Protocol: wire.Plain}
+	}
+	want := []wire.Server{plain("192.0.2.1:53"), plain("[2001:db8::1]:5353")}
 	if got := store.Servers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("servers %v, want %v", got, want)
 	}
 	apply(t, store, upstream(settings.ReplaceUpstream, "2", "third", "2001:db8::2"))
-	want = []netip.AddrPort{want[1], netip.MustParseAddrPort("[2001:db8::2]:53")}
+	want = []wire.Server{want[1], plain("[2001:db8::2]:53")}
 	if got := store.Servers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a change, servers %v, want %v", got, want)
 	}
@@ -96,23 +165,32 @@ func TestInvalidSettingsAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		kind          problem.Kind
 		field, reason string
 	}{
-		"no name":                {upstream(settings.CreateUpstream, "2", "", "192.0.2.1"), problem.Invalid, "name", "1 to 63"},
-		"a long name":            {upstream(settings.CreateUpstream, "2", strings.Repeat("a", 64), "192.0.2.1"), problem.Invalid, "name", "1 to 63"},
-		"a name with a newline":  {upstream(settings.CreateUpstream, "2", "a\nb", "192.0.2.1"), problem.Invalid, "name", "letters"},
-		"a server's name":        {upstream(settings.CreateUpstream, "2", "b", "dns.example.com"), problem.Invalid, "address", "IP address"},
-		"port 0":                 {upstream(settings.CreateUpstream, "2", "b", "192.0.2.1:0"), problem.Invalid, "address", "port"},
-		"every address":          {upstream(settings.CreateUpstream, "2", "b", "0.0.0.0"), problem.Invalid, "address", "one server"},
-		"a multicast address":    {upstream(settings.CreateUpstream, "2", "b", "ff02::fb"), problem.Invalid, "address", "one server"},
-		"a taken name":           {upstream(settings.CreateUpstream, "2", "taken", "192.0.2.2"), problem.Conflict, "name", `ID "1"`},
-		"another's name":         {upstream(settings.ReplaceUpstream, "other", "taken", "192.0.2.3"), problem.Conflict, "name", `ID "1"`},
-		"a taken ID":             {upstream(settings.CreateUpstream, "1", "new", "192.0.2.2"), problem.Conflict, "", "is taken"},
-		"replacing nothing":      {upstream(settings.ReplaceUpstream, "none", "new", "192.0.2.2"), problem.NotFound, "", `ID "none"`},
-		"deleting nothing":       {upstream(settings.DeleteUpstream, "none", "", ""), problem.NotFound, "", `ID "none"`},
-		"no ranges":              {allow(), problem.Invalid, "allowed_ranges", "at least one"},
-		"a range without a size": {allow("10.0.0.0/8", "192.0.2.1"), problem.Invalid, "allowed_ranges[1]", "such as"},
-		"an address in a range":  {allow("192.0.2.1/24"), problem.Invalid, "allowed_ranges[0]", "192.0.2.0/24"},
-		"a mapped range":         {allow("::ffff:192.0.2.0/120"), problem.Invalid, "allowed_ranges[0]", "IPv4"},
-		"a range twice":          {allow("2001:db8::/32", "2001:DB8:0::/32"), problem.Invalid, "allowed_ranges[1]", "more than once"},
+		"no name":                       {upstream(settings.CreateUpstream, "2", "", "192.0.2.1"), problem.Invalid, "name", "1 to 63"},
+		"a long name":                   {upstream(settings.CreateUpstream, "2", strings.Repeat("a", 64), "192.0.2.1"), problem.Invalid, "name", "1 to 63"},
+		"a name with a newline":         {upstream(settings.CreateUpstream, "2", "a\nb", "192.0.2.1"), problem.Invalid, "name", "letters"},
+		"a server's name":               {upstream(settings.CreateUpstream, "2", "b", "dns.example.com"), problem.Invalid, "address", "IP address"},
+		"port 0":                        {upstream(settings.CreateUpstream, "2", "b", "192.0.2.1:0"), problem.Invalid, "address", "port"},
+		"every address":                 {upstream(settings.CreateUpstream, "2", "b", "0.0.0.0"), problem.Invalid, "address", "one server"},
+		"a multicast address":           {upstream(settings.CreateUpstream, "2", "b", "ff02::fb"), problem.Invalid, "address", "one server"},
+		"a taken name":                  {upstream(settings.CreateUpstream, "2", "taken", "192.0.2.2"), problem.Conflict, "name", `ID "1"`},
+		"DoT without a TLS name":        {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.TLSName = "" }), problem.Invalid, "tls_name", "needs the name"},
+		"a TLS name that is an address": {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.TLSName = "192.0.2.1" }), problem.Invalid, "tls_name", "not a host name"},
+		"a TLS name with a space":       {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.TLSName = "dns example" }), problem.Invalid, "tls_name", "not a host name"},
+		"plain DNS with a TLS name":     {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.Protocol = wire.Plain }), problem.Invalid, "tls_name", "dot or doh"},
+		"no protocol with a TLS name":   {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.Protocol = "" }), problem.Invalid, "tls_name", "dot or doh"},
+		"DoT with a path":               {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.Path = "/dns-query" }), problem.Invalid, "path", "only doh"},
+		"a path without a slash":        {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.Protocol, u.Path = wire.DoH, "dns-query" }), problem.Invalid, "path", "start"},
+		"a path with a template":        {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.Protocol, u.Path = wire.DoH, "/dns-query{?dns}" }), problem.Invalid, "path", "start"},
+		"an encrypted one that mixes":   {encrypted(settings.CreateUpstream, "2", "b", func(u *settings.Upstream) { u.MixWithEncrypted = true }), problem.Invalid, "mix_with_encrypted", "only for plain"},
+		"another's name":                {upstream(settings.ReplaceUpstream, "other", "taken", "192.0.2.3"), problem.Conflict, "name", `ID "1"`},
+		"a taken ID":                    {upstream(settings.CreateUpstream, "1", "new", "192.0.2.2"), problem.Conflict, "", "is taken"},
+		"replacing nothing":             {upstream(settings.ReplaceUpstream, "none", "new", "192.0.2.2"), problem.NotFound, "", `ID "none"`},
+		"deleting nothing":              {upstream(settings.DeleteUpstream, "none", "", ""), problem.NotFound, "", `ID "none"`},
+		"no ranges":                     {allow(), problem.Invalid, "allowed_ranges", "at least one"},
+		"a range without a size":        {allow("10.0.0.0/8", "192.0.2.1"), problem.Invalid, "allowed_ranges[1]", "such as"},
+		"an address in a range":         {allow("192.0.2.1/24"), problem.Invalid, "allowed_ranges[0]", "192.0.2.0/24"},
+		"a mapped range":                {allow("::ffff:192.0.2.0/120"), problem.Invalid, "allowed_ranges[0]", "IPv4"},
+		"a range twice":                 {allow("2001:db8::/32", "2001:DB8:0::/32"), problem.Invalid, "allowed_ranges[1]", "more than once"},
 	} {
 		store := settings.NewStore()
 		apply(t, store, upstream(settings.CreateUpstream, "1", "taken", "192.0.2.1"))
@@ -133,7 +211,9 @@ func TestRepeatedCreationReturnsWhatExists(t *testing.T) {
 	t.Parallel()
 	store := settings.NewStore()
 	apply(t, store, upstream(settings.CreateUpstream, "1", "a", "192.0.2.1"))
-	if got := apply(t, store, upstream(settings.CreateUpstream, "2", "a", "192.0.2.1")); got.Upstream.ID != "1" {
+	explicit := upstream(settings.CreateUpstream, "2", "a", "192.0.2.1")
+	explicit.Upstream.Protocol = wire.Plain
+	if got := apply(t, store, explicit); got.Upstream.ID != "1" {
 		t.Errorf("got %+v, want the upstream that exists", got.Upstream)
 	}
 }
