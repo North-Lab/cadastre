@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
-
-	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
@@ -18,7 +15,7 @@ import (
 const joinProof = "join-token"
 
 // ErrNotEmpty means that the data directory already belongs to a cluster.
-var ErrNotEmpty = errors.New("the data directory already holds a node; a node can only join with an empty one")
+var ErrNotEmpty = errors.New("the data directory already holds a node; this needs an empty one")
 
 type joinRequest struct {
 	Token  string `json:"token"`
@@ -53,24 +50,11 @@ func Join(ctx context.Context, options JoinOptions) error {
 	if err != nil {
 		return err
 	}
-	store, err := openStore(options.DataDir, slog.New(slog.DiscardHandler))
+	store, _, err := openEmpty(options.DataDir)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	snapshots, err := raft.NewFileSnapshotStoreWithLogger(options.DataDir, snapshotsRetained, nil)
-	if err != nil {
-		return err
-	}
-	exists, err := raft.HasExistingState(store, store, snapshots)
-	if err != nil {
-		return err
-	}
-	if saved, err := readRoster(store); err != nil {
-		return err
-	} else if exists || saved != nil {
-		return ErrNotEmpty
-	}
 
 	requester := newRequester(func(ctx context.Context, address string) (net.Conn, error) {
 		return link.DialToJoin(ctx, address, fingerprint)

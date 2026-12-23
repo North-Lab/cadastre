@@ -1,64 +1,112 @@
 package cluster
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"time"
 
 	"github.com/hashicorp/raft"
+
+	"github.com/North-Lab/cadastre/internal/events"
+	"github.com/North-Lab/cadastre/internal/nodes"
+	"github.com/North-Lab/cadastre/internal/sealed"
 )
 
-// restoreState brings the state to the last change that this node knows was committed,
-// before Raft runs. Raft applies those changes only once there is a leader, and its
-// own option for this, RestoreCommittedLogs, forgets which nodes are in the cluster
-// (in v1.8.0) and hangs on a long log.
-func (n *Node) restoreState(snapshots raft.SnapshotStore) error {
-	taken, err := snapshots.List()
+// ErrUnreadable means that this version cannot read a snapshot.
+var ErrUnreadable = errors.New("this version of Cadastre cannot read it")
+
+// WriteSnapshot writes the state of one moment as one line. Changes wait only while it
+// is copied in memory, and queries do not wait. The roster, the join tokens and the
+// certificate authority are left out, because they are only for the nodes of this cluster.
+func (n *Node) WriteSnapshot(to io.Writer) error {
+	if err := n.checkLoaded(); err != nil {
+		return err
+	}
+	n.state.changing.Lock()
+	state := n.state.current()
+	n.state.changing.Unlock()
+	state.Nodes = nodes.Snapshot{}
+	return json.NewEncoder(to).Encode(state)
+}
+
+// RestoreOptions say which node the new cluster starts with.
+type RestoreOptions struct {
+	DataDir string
+	ID      string
+	Secrets *sealed.Box
+	// TakenAt is when WriteSnapshot wrote the state.
+	TakenAt time.Time
+}
+
+// serialsRaised is more than the changes that a zone had since the snapshot, at one a
+// second and with an hour's worth to spare. Other servers may have copied the zone since,
+// and take a lower serial number for an older version. RFC 1982 allows steps below 2^31.
+func serialsRaised(since time.Duration) uint32 {
+	return uint32(min(max(since, 0)+time.Hour, (1<<31-1)*time.Second) / time.Second)
+}
+
+// Restore makes an empty data directory that of the only node of a new cluster, with a
+// state that WriteSnapshot wrote. It checks everything before it writes anything.
+//
+// The new cluster has no roster, join tokens or certificate authority. Its first join
+// token makes another authority, so no node of the old cluster can connect to it. Its
+// zones have higher serial numbers.
+func Restore(options RestoreOptions, from io.Reader) error {
+	state := newReplicatedState(events.NewStream(), slog.New(slog.DiscardHandler))
+	if err := state.restore(io.NopCloser(from)); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnreadable, err)
+	}
+	forgetNodes, err := state.nodes.PrepareRestore(nodes.Snapshot{})
 	if err != nil {
 		return err
 	}
-	var restored uint64
-	committed := n.store.lastCommitted()
-	if len(taken) > 0 {
-		// What is in a snapshot was committed, also if only an older one can be read.
-		committed = max(committed, taken[0].Index)
-		if restored, err = n.restoreNewest(snapshots, taken); err != nil {
-			return err
-		}
+	forgetNodes()
+	if err := state.checkSecrets(options.Secrets); err != nil {
+		return err
 	}
-	var last uint64
-	for index := restored + 1; index <= committed; index++ {
-		var entry raft.Log
-		if err := n.store.GetLog(index, &entry); err != nil {
-			return fmt.Errorf("reading the committed change %d: %w", index, err)
-		}
-		if entry.Type == raft.LogCommand {
-			n.state.Apply(&entry)
-			last = index
-		}
+
+	store, snapshots, err := openEmpty(options.DataDir)
+	if err != nil {
+		return err
 	}
-	// Raft starts after the newest snapshot, also if the state came from an older one.
-	if len(taken) == 0 || last > taken[0].Index {
-		n.state.restoredTo = last
+	defer store.Close()
+	// The ID stands in for the address until the node starts and knows that.
+	address, transport := raft.NewInmemTransport(raft.ServerAddress(options.ID))
+	alone := raft.Configuration{Servers: []raft.Server{{ID: raft.ServerID(options.ID), Address: address}}}
+	// Closing the sink puts the whole state in place at once. Until then the directory
+	// counts as empty, so a restore that was interrupted can be repeated.
+	sink, err := snapshots.Create(raft.SnapshotVersionMax, 1, 1, alone, 1, transport)
+	if err != nil {
+		return err
 	}
-	return nil
+	restored := state.current()
+	restored.Zones.RaiseSerials(serialsRaised(time.Since(options.TakenAt)))
+	return restored.Persist(sink)
 }
 
-func (n *Node) restoreNewest(snapshots raft.SnapshotStore, taken []*raft.SnapshotMeta) (index uint64, err error) {
-	var failed []error
-	for _, meta := range taken {
-		_, content, err := snapshots.Open(meta.ID)
-		if err == nil {
-			err = n.state.restore(content)
-		}
-		if err == nil {
-			if len(failed) > 0 {
-				n.log.Warn("the node starts from an older snapshot and its log, because it cannot read a newer one", "snapshot", meta.ID, "error", errors.Join(failed...))
-			}
-			return meta.Index, nil
-		}
-		failed = append(failed, fmt.Errorf("the snapshot %s: %w", meta.ID, err))
+// openEmpty refuses a data directory that already belongs to a node.
+func openEmpty(dataDir string) (*store, *raft.FileSnapshotStore, error) {
+	store, err := openStore(dataDir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return nil, nil, err
 	}
-	err = unreadableSnapshot(errors.Join(failed...))
-	n.state.stop(err)
-	return 0, err
+	snapshots, err := raft.NewFileSnapshotStoreWithLogger(dataDir, snapshotsRetained, raftLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		return nil, nil, errors.Join(err, store.Close())
+	}
+	exists, err := raft.HasExistingState(store, store, snapshots)
+	if err != nil {
+		return nil, nil, errors.Join(err, store.Close())
+	}
+	saved, err := readRoster(store)
+	if err == nil && (exists || saved != nil) {
+		err = ErrNotEmpty
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, store.Close())
+	}
+	return store, snapshots, nil
 }

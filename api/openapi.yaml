@@ -147,7 +147,7 @@ components:
         id:
           type: string
         kind:
-          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
+          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
           examples:
             - record-set
           type: string
@@ -1321,6 +1321,104 @@ components:
         - role
         - expires_at
       type: object
+    Snapshot:
+      additionalProperties: false
+      properties:
+        kind:
+          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+          examples:
+            - scheduled
+          type: string
+        name:
+          description: The name of the file in the node's snapshots.directory.
+          examples:
+            - cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
+          type: string
+        size_bytes:
+          format: int64
+          type: integer
+        taken_at:
+          format: date-time
+          type: string
+      required:
+        - name
+        - taken_at
+        - kind
+        - size_bytes
+      type: object
+    SnapshotList:
+      additionalProperties: false
+      properties:
+        last_error:
+          description: Why the last scheduled snapshot of this node failed. Absent if it did not.
+          type: string
+        node_id:
+          description: The node that answered.
+          type: string
+        snapshots:
+          description: The latest first.
+          items:
+            $ref: "#/components/schemas/Snapshot"
+          type: array
+      required:
+        - node_id
+        - snapshots
+      type: object
+    SnapshotSchedule:
+      additionalProperties: false
+      properties:
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - snapshot-schedule
+          type: string
+        interval_hours:
+          description: Hours from one scheduled snapshot to the next. 0 means that none are taken.
+          examples:
+            - 24
+          format: int32
+          maximum: 8784
+          minimum: 0
+          type: integer
+        keep:
+          description: How many scheduled snapshots each node keeps. It deletes the oldest after it has taken a new one.
+          examples:
+            - 7
+          format: int32
+          maximum: 1000
+          minimum: 1
+          type: integer
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the schedule or took it over. Nobody else can change or reset it. The default has no owner, and anyone can replace it.
+      required:
+        - id
+        - interval_hours
+        - keep
+      type: object
+    SnapshotScheduleSettings:
+      additionalProperties: false
+      properties:
+        interval_hours:
+          description: Hours from one scheduled snapshot to the next. 0 means that none are taken.
+          examples:
+            - 24
+          format: int32
+          maximum: 8784
+          minimum: 0
+          type: integer
+        keep:
+          description: How many scheduled snapshots each node keeps. It deletes the oldest after it has taken a new one.
+          examples:
+            - 7
+          format: int32
+          maximum: 1000
+          minimum: 1
+          type: integer
+      required:
+        - interval_hours
+        - keep
+      type: object
     StaleAnswers:
       additionalProperties: false
       properties:
@@ -1379,6 +1477,35 @@ components:
         - node_id
         - quorum
         - nodes
+      type: object
+    TakenSnapshot:
+      additionalProperties: false
+      properties:
+        kind:
+          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+          examples:
+            - scheduled
+          type: string
+        name:
+          description: The name of the file in the node's snapshots.directory.
+          examples:
+            - cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
+          type: string
+        node_id:
+          description: The node that has the file.
+          type: string
+        size_bytes:
+          format: int64
+          type: integer
+        taken_at:
+          format: date-time
+          type: string
+      required:
+        - node_id
+        - name
+        - taken_at
+        - kind
+        - size_bytes
       type: object
     UpdateKey:
       additionalProperties: false
@@ -2261,7 +2388,7 @@ paths:
       tags:
         - Audit history
     post:
-      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
       operationId: create-audit-retention
       requestBody:
         content:
@@ -2392,7 +2519,7 @@ paths:
         - Audit history
   /v1/audit-retention/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-audit-retention
       responses:
         "200":
@@ -3047,7 +3174,7 @@ paths:
       tags:
         - Client access
     post:
-      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
       operationId: create-client-access
       requestBody:
         content:
@@ -3177,7 +3304,7 @@ paths:
         - Client access
   /v1/client-access/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-client-access
       responses:
         "200":
@@ -5807,7 +5934,7 @@ paths:
       tags:
         - Query log
     post:
-      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
       operationId: create-query-log
       requestBody:
         content:
@@ -5937,7 +6064,7 @@ paths:
         - Query log
   /v1/query-log/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-query-log
       responses:
         "200":
@@ -6153,6 +6280,386 @@ paths:
       summary: Log in
       tags:
         - Logging in
+  /v1/snapshot-schedule:
+    delete:
+      description: By default, each node takes a snapshot every 24 hours and keeps 7 of them.
+      operationId: reset-snapshot-schedule
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Go back to the default schedule
+      tags:
+        - Snapshots
+    get:
+      operationId: get-snapshot-schedule
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotSchedule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: When the nodes take snapshots by themselves
+      tags:
+        - Snapshots
+    post:
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
+      operationId: create-snapshot-schedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotScheduleSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotSchedule"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set when the nodes take snapshots by themselves, unless that is already set
+      tags:
+        - Snapshots
+    put:
+      operationId: replace-snapshot-schedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotScheduleSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotSchedule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace when the nodes take snapshots by themselves
+      tags:
+        - Snapshots
+  /v1/snapshot-schedule/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
+      operationId: take-over-snapshot-schedule
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotSchedule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the owner of the snapshot schedule
+      tags:
+        - Snapshots
+  /v1/snapshots:
+    get:
+      description: Each node takes snapshots for itself, into the snapshots.directory of its bootstrap file. Only those that this node took and that are still there are in the list.
+      operationId: list-snapshots
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The snapshots that the node that answers has
+      tags:
+        - Snapshots
+    post:
+      description: Only the node that answers takes one, of everything that it has. The answer comes when the file is complete. No schedule deletes it. It is a conflict if the node has no snapshots.directory in its bootstrap file.
+      operationId: take-snapshot
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TakenSnapshot"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Take a snapshot now
+      tags:
+        - Snapshots
   /v1/stale-answers:
     delete:
       description: By default, an answer may be used for 1 day after its TTL.
@@ -6250,7 +6757,7 @@ paths:
       tags:
         - Stale answers
     post:
-      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
       operationId: create-stale-answers
       requestBody:
         content:
@@ -6380,7 +6887,7 @@ paths:
         - Stale answers
   /v1/stale-answers/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-stale-answers
       responses:
         "200":

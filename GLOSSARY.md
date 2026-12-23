@@ -39,8 +39,12 @@ The certificate authority inside a **Cluster**, whose certificates only its **No
 _Avoid_: internal CA, root certificate
 
 **Snapshot**:
-A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
+A copy of the **Replicated state** at one moment, without its **Roster**, **Join tokens** and **Cluster CA**, from which a new **Cluster** can be created.
 _Avoid_: backup, dump, export
+
+**Snapshot schedule**:
+How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. One you ask for is a requested snapshot, and is kept until you delete it.
+_Avoid_: backup job, rotation, retention policy
 
 **Virtual IP**:
 An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.

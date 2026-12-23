@@ -44,6 +44,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown maximum age":       `{"settings":{"operation":"create-stale-answers","stale_answers":{"max_age":1000000}}}`,
 		"missing retention":         `{"settings":{"operation":"create-audit-retention"}}`,
 		"unknown retention":         `{"settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":0,"max_size_mib":1}}}`,
+		"missing schedule":          `{"settings":{"operation":"create-snapshot-schedule"}}`,
+		"unknown schedule":          `{"settings":{"operation":"replace-snapshot-schedule","snapshot_schedule":{"interval_hours":1,"keep":0}}}`,
 		"unknown token operation":   `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":             `{"api_tokens":{"operation":"delete-token"}}`,
 		"unknown role":              `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
@@ -79,6 +81,7 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in an upstream":    `{"settings":{"operation":"create-upstream","upstream":{"future":true,"id":"u","name":"u","address":"192.0.2.1"}}}`,
 		"unknown field in client access":  `{"settings":{"operation":"replace-client-access","client_access":{"future":true,"allowed_ranges":["192.0.2.0/24"]}}}`,
 		"unknown field in retention":      `{"settings":{"operation":"replace-audit-retention","audit_retention":{"future":true,"max_age_days":1,"max_size_mib":1}}}`,
+		"unknown field in a schedule":     `{"settings":{"operation":"replace-snapshot-schedule","snapshot_schedule":{"future":true,"interval_hours":1,"keep":1}}}`,
 		"unknown field in a login":        `{"login":{"future":true}}`,
 		"unknown field in a token change": `{"api_tokens":{"future":true,"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		"unknown field in a token":        `{"api_tokens":{"operation":"create-token","token":{"future":true,"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
@@ -140,7 +143,8 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"stale_answers":{"max_age":60,"owner":{"name":"of-stale","kind":"api-token"}},` +
 		`"query_log":{"enabled":true,"owner":{"name":"of-query-log","kind":"api-token"}},` +
 		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}},` +
-		`"audit_retention":{"max_age_days":1,"max_size_mib":1,"owner":{"name":"of-retention","kind":"api-token"}}},` +
+		`"audit_retention":{"max_age_days":1,"max_size_mib":1,"owner":{"name":"of-retention","kind":"api-token"}},` +
+		`"snapshot_schedule":{"interval_hours":1,"keep":1,"owner":{"name":"of-schedule","kind":"api-token"}}},` +
 		`"audit_history":{"last_id":1,"entries":[{"id":1,"time":"2027-01-01T00:00:00Z","writer":{"name":"of-entry","kind":"api-token"},"action":"a","object":{"kind":"zone"}}]},` +
 		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}],` +
 		`"update_keys":{"keys":[{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s","secret_version":1,"owner":{"name":"of-key","kind":"api-token"}}],` +
@@ -175,6 +179,8 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"the owner of the query log": `{"name":"of-query-log"`,
 		"audit retention":            `{"max_age_days":`,
 		"the owner of retention":     `{"name":"of-retention"`,
+		"the snapshot schedule":      `{"interval_hours":`,
+		"the owner of the schedule":  `{"name":"of-schedule"`,
 		"the audit history":          `{"last_id":`,
 		"an audit entry":             `{"id":1`,
 		"an audit entry's writer":    `{"name":"of-entry"`,
@@ -239,7 +245,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(state.current()); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "query_log", "update_keys", "identity", "networks", "filtering", "nodes", "time", "route", "client", "login", "audit_retention", "audit_history"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "query_log", "update_keys", "identity", "networks", "filtering", "nodes", "time", "route", "client", "login", "audit_retention", "snapshot_schedule", "audit_history"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)

@@ -132,7 +132,7 @@ func (n *Node) becomeReady() error {
 	if err := n.state.unreadable(); err != nil {
 		return err
 	}
-	if err := n.checkSecrets(); err != nil {
+	if err := n.state.checkSecrets(n.secrets); err != nil {
 		return err
 	}
 	n.ready.Store(true)

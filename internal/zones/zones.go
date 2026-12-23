@@ -208,6 +208,15 @@ func (s *Store) Snapshot() Snapshot {
 	return snapshot
 }
 
+// RaiseSerials adds to the serial number of every zone, and skips 0 as a change does.
+func (s Snapshot) RaiseSerials(by uint32) {
+	for i := range s {
+		if s[i].Zone.Serial += by; s[i].Zone.Serial == 0 {
+			s[i].Zone.Serial = 1
+		}
+	}
+}
+
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces every zone and cannot fail.
 func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
