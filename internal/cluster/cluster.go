@@ -148,7 +148,7 @@ func Open(options Options) (node *Node, err error) {
 		return nil, err
 	}
 	n.state.nodesChanged = n.nodesChanged
-	if n.state.replayedUntil, err = n.store.LastIndex(); err != nil {
+	if n.state.events.before, err = n.publishedBefore(); err != nil {
 		return nil, err
 	}
 	if err := n.startRaft(options.DataDir); err != nil {
@@ -522,6 +522,8 @@ type Health struct {
 	// State is one of States.
 	State     string
 	HasLeader bool
+	// HasQuorum is that of Status.
+	HasQuorum bool
 	NodeCount int
 	Term      uint64
 	// CommitIndex and AppliedIndex are of the last change that the cluster
@@ -536,7 +538,7 @@ func (n *Node) Health() Health {
 	status := n.Status()
 	return Health{
 		State:     stateName(n.raft.State()),
-		HasLeader: status.LeaderID != "", NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
+		HasLeader: status.LeaderID != "", HasQuorum: status.HasQuorum, NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
 		CommitIndex: n.raft.CommitIndex(), AppliedIndex: n.raft.AppliedIndex(),
 		Ready: n.ready.Load(), Stopped: n.state.unreadable() != nil,
 	}

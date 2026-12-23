@@ -118,7 +118,7 @@ type Version struct {
 type Status struct {
 	NodeID   string       `json:"node_id" doc:"The node that answered."`
 	LeaderID string       `json:"leader_id,omitempty" doc:"The node that leads the cluster. Absent while there is none."`
-	Quorum   bool         `json:"quorum" doc:"Whether enough nodes reach each other to make changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes."`
+	Quorum   bool         `json:"quorum" doc:"Whether enough nodes reach each other and can take changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes."`
 	Nodes    []NodeStatus `json:"nodes" nullable:"false" doc:"Every node in the cluster."`
 }
 

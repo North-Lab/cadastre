@@ -394,7 +394,7 @@ func TestNodeThatLosesItsQuorumAnswersAndRefusesChanges(t *testing.T) {
 		return nil
 	})
 	requireMetrics(t, nodes[0], map[string]float64{
-		"cadastre_raft_has_leader": 0, `cadastre_raft_state{state="leader"}`: 0, "cadastre_cluster_nodes": 2,
+		"cadastre_node_has_quorum": 0, "cadastre_raft_has_leader": 0, `cadastre_raft_state{state="leader"}`: 0, "cadastre_cluster_nodes": 2,
 		"cadastre_node_ready": 1, "cadastre_replicated_state_stopped": 0,
 	})
 	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
@@ -441,7 +441,7 @@ func TestNodeThatNeverHadTheStateWaitsForIt(t *testing.T) {
 		t.Errorf("the status is %+v", s)
 	}
 	node.MetricsAddresses = []string{metrics}
-	requireMetrics(t, node, map[string]float64{"cadastre_node_ready": 0, "cadastre_raft_has_leader": 0})
+	requireMetrics(t, node, map[string]float64{"cadastre_node_ready": 0, "cadastre_node_has_quorum": 0, "cadastre_raft_has_leader": 0})
 	zones, err := node.AdminClient().ListZonesWithResponse(t.Context())
 	requireStatus(t, "zones", http.StatusServiceUnavailable, "still loading its state")(zones, err)
 	unchecked, err := node.Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
@@ -495,7 +495,7 @@ func TestEncryptionKeyIsFixedAfterTheFirstJoinToken(t *testing.T) {
 	requireRefused := func(when string) {
 		t.Helper()
 		result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t))
-		if result.Code != 1 || !strings.Contains(result.Stderr, "cadastre: encryption_key_file: ") || !strings.Contains(result.Stderr, "certificate authority") {
+		if result.Code != 1 || !strings.Contains(result.Stderr, `"error":"encryption_key_file: `) || !strings.Contains(result.Stderr, "certificate authority") {
 			t.Errorf("%s, the node exited with %d: %s", when, result.Code, result.Stderr)
 		}
 	}

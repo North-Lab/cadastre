@@ -67,6 +67,13 @@ func openReady(t *testing.T, dataDir string) *Node {
 	return node
 }
 
+// homeZone creates the zone that address adds to.
+func homeZone() zones.Change {
+	return zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}
+}
+
 func address(id, name, value string) zones.Change {
 	return zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
 		ID: id, ZoneID: "z", Name: name, Type: "A", TTL: 60, Values: []string{value},
@@ -83,9 +90,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}})
+	change(homeZone())
 	change(address("1", "before.home.example", "192.0.2.1"))
 	if _, err := node.ChangeTokens(origin, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
@@ -343,9 +348,7 @@ func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 		return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Zones: &c})
 	}
 	old := owners.Owner{}
-	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}}, old); err != nil {
+	if err := apply(homeZone(), old); err != nil {
 		t.Fatal(err)
 	}
 	deletion := zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z"}}

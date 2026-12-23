@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, raft, storage, access]
-related: ["#23", "#34", "#12", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0014-the-command-line-logs-in-and-the-node-checks", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
+related: ["#23", "#34", "#12", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0014-the-command-line-logs-in-and-the-node-checks", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca", "cadastre/adr/0021-watchers-follow-an-event-stream-that-never-waits"]
 supersedes: []
 ---
 
@@ -13,7 +13,7 @@ supersedes: []
 
 A node that is cut off keeps answering, also after a restart, and takes no changes. Old answers are better than none for a network that is already in trouble. This settles what ADR 0002 left open.
 
-**A node records how far the log is committed**, in a key of its own beside the log. Raft does not keep that, so a restarted node could not tell a committed change on its disk from one that was never agreed on. A node that takes a change records it before it answers, so an acknowledged change is in its answers after any restart. The others record it as soon as they hear of it. An entry is on disk before it can be committed, and is never taken back after that, so the two writes need not be one.
+**A node records how far the log is committed**, in a key of its own beside the log. Raft does not keep that, so a restarted node could not tell a committed change on its disk from one that was never agreed on. A node that takes a change records it before it answers, so an acknowledged change is in its answers after any restart. The others record it as soon as they hear of it. An entry is on disk before it can be committed, and is never taken back after that, so the two writes need not be one. The same record tells which changes the node has published as events (ADR 0021).
 
 **The key exists once the node has been ready.** Until then the node has a part of the state at most, and half of the zones would give wrong answers. So a node that has just joined waits for the leader, however long that takes.
 
@@ -31,7 +31,7 @@ A node with less than 16 MiB free on the disk of `data_dir` takes no changes, ne
 
 The 16 MiB are for what a node must write even so, such as the term of an election. If even that fails, Raft would panic and take the answers with it. So the node keeps the term in memory, and until it is on disk it keeps no entry and gives no vote. A promise in a term that the node could forget might be broken after a restart, and a change lost with it.
 
-Such a node still answers the leader, which therefore keeps its place even if nobody has room for its changes. So a leader waits 10 seconds for a change at most. After that it says that it does not know what will become of the change, reports no quorum, and refuses others until that one is through. For the removal of another node, a node without room counts as one that cannot be reached.
+Such a node still answers the leader, which therefore keeps its place even if nobody has room for its changes. So a leader waits 10 seconds for a change at most. After that it says that it does not know what will become of the change, reports no quorum, and refuses others until that one is through. Only the leader knows this. The others see a leader, so they report a quorum. For the removal of another node, a node without room counts as one that cannot be reached.
 
 ## Clocks
 
@@ -51,5 +51,5 @@ No clock decides which changes there are, their order, or who leads. Raft measur
 ## Consequences
 
 - Each change costs one more write to disk. Changes at the same time share it.
-- A node that was cut off for long gives old answers, without a mark in them. `quorum` in `/v1/status` and the log say so.
+- A node that was cut off for long gives old answers, without a mark in them. `quorum` in `/v1/status`, `cadastre_node_has_quorum` and the log say so.
 - A node that was never ready under a version with this decision waits for quorum once more.

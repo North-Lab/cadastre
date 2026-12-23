@@ -276,9 +276,8 @@ func (n *Node) StopAndReadLog() string {
 
 func (n *Node) URL() string { return "https://" + n.Address }
 
-// HTTPClient trusts the certificate the node's bootstrap file names now, which is for
-// 127.0.0.1 wherever the node listens, and
-// opens a new connection for every request.
+// HTTPClient trusts the certificate that the node's bootstrap file names now, which is
+// for 127.0.0.1 wherever the node listens. It opens a new connection for every request.
 func (n *Node) HTTPClient() *http.Client {
 	n.t.Helper()
 	certificate, err := os.ReadFile(n.Config.Path("tls.crt"))

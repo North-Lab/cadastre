@@ -111,9 +111,7 @@ func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(node, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}})
+	change(node, homeZone())
 	for _, id := range []string{"1", "2"} {
 		change(node, address(id, "n"+id+".home.example", "192.0.2.1"))
 		if err := node.raft.Snapshot().Error(); err != nil {
@@ -161,9 +159,7 @@ func TestSnapshotOfANewerVersionIsPassedOverForAnOlderOne(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
 	node := openReady(t, dataDir)
-	if _, err := node.ChangeZones(origin, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}}); err != nil {
+	if _, err := node.ChangeZones(origin, homeZone()); err != nil {
 		t.Fatal(err)
 	}
 	if err := node.raft.Snapshot().Error(); err != nil {
@@ -424,9 +420,7 @@ func TestClocksThatDifferLoseNoChange(t *testing.T) {
 		}
 		all = append(all, openWithClock(t, dataDir, id, secrets, clock(ahead)))
 	}
-	if _, err := leader.ChangeZones(origin, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}}); err != nil {
+	if _, err := leader.ChangeZones(origin, homeZone()); err != nil {
 		t.Fatal(err)
 	}
 	changed := 0

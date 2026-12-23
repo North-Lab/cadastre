@@ -183,10 +183,18 @@ func (n *Node) loadAll(ctx context.Context) error {
 // load returns once the state has every change that is committed now.
 func (n *Node) load(ctx context.Context) error {
 	if n.raft.State() == raft.Leader {
-		if err := n.raft.Barrier(0).Error(); err != nil {
-			return err
+		// Raft waits without a limit while the others answer but have no room.
+		reached := make(chan error, 1)
+		go func() { reached <- n.raft.Barrier(0).Error() }()
+		select {
+		case err := <-reached:
+			if err != nil {
+				return err
+			}
+			return n.announceAddress()
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		return n.announceAddress()
 	}
 	if n.link == nil {
 		return errNoLeader
@@ -211,18 +219,38 @@ func (n *Node) followCommitted(ctx context.Context) {
 }
 
 // saveCommitted records how far the log is committed, so that this node can answer
-// from that state if it starts without a quorum. If that fails, such a start only
-// knows an older state.
+// from that state if it starts without a quorum, and publishes what waited for that. If
+// it fails, such a start only knows an older state.
 func (n *Node) saveCommitted() {
-	err := n.store.saveCommitted(func() uint64 {
-		applied, _ := n.state.progress.now()
-		return max(applied, n.raft.AppliedIndex())
-	})
+	err := n.store.saveCommitted(n.lastApplied)
 	if err == nil {
+		n.state.events.publish(n.store.lastCommitted())
 		n.saveFailed.Store(false)
 		return
 	}
 	if alreadyLogged := n.saveFailed.Swap(true); !alreadyLogged {
 		n.log.Error("the node could not record which changes are committed, so without a quorum it would start from an older state", "error", err)
 	}
+}
+
+// lastApplied returns the last change that the state has. Raft counts one as applied as
+// soon as it hands it to the state, so that only serves a node without any change.
+func (n *Node) lastApplied() uint64 {
+	if applied, _ := n.state.progress.now(); applied > 0 {
+		return applied
+	}
+	if snapshot := n.snapshotIndex(); snapshot > 0 {
+		return snapshot
+	}
+	return n.raft.AppliedIndex()
+}
+
+// publishedBefore returns the last change that this node may have published before it
+// started. A node that never recorded one can have published any on its disk, because
+// versions before ADR 0023 recorded none.
+func (n *Node) publishedBefore() (uint64, error) {
+	if recorded := n.store.lastCommitted(); recorded > 0 {
+		return recorded, nil
+	}
+	return n.store.LastIndex()
 }

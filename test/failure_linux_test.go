@@ -22,10 +22,7 @@ func TestSplitNetworkLosesNoAcknowledgedChange(t *testing.T) {
 			zone, token := createEverywhere(t, nodes)
 			reader := createToken(t, nodes[0], "reader", "read-only", inAnHour())
 			waitForSame(t, nodes, func(n *harness.Node) any { tokens, _ := listTokens(t, n); return tokens })
-			alone, others := leaderOf(t, nodes)
-			if !leads {
-				alone, others = others[0], []*harness.Node{alone, others[1]}
-			}
+			alone, others := pickNode(t, nodes, leads)
 			id := status(t, alone).NodeId
 			changes := startTraffic(t, zone.Id, token.Value, "during", nodes...)
 			changes.waitForMore(t, 10)
@@ -106,10 +103,7 @@ func TestFullDiskStopsChangesOnlyOnItsNode(t *testing.T) {
 			}
 			nodes := harness.StartClusterOf(t, configs...)
 			zone, token := createEverywhere(t, nodes)
-			full, others := leaderOf(t, nodes)
-			if !leads {
-				full, others = others[0], []*harness.Node{full, others[1]}
-			}
+			full, others := pickNode(t, nodes, leads)
 
 			full.Config.FillDisk(t)
 			requireStatus(t, "a change on the node with the full disk", http.StatusServiceUnavailable, diskIsFull)(
@@ -161,6 +155,7 @@ func TestFollowerWithAFullDiskDoesNotCountForTheQuorum(t *testing.T) {
 	if s := status(t, leader); s.Quorum {
 		t.Errorf("the status is %+v", s)
 	}
+	requireMetrics(t, leader, map[string]float64{"cadastre_node_has_quorum": 0, "cadastre_raft_has_leader": 1})
 	leader.RequireLogged("this node has no quorum")
 	requireAddress(t, "without a quorum", leader, "www.home.example", "192.0.2.1")
 
@@ -174,6 +169,7 @@ func TestFollowerWithAFullDiskDoesNotCountForTheQuorum(t *testing.T) {
 	created, err := create("third.example")
 	requireStatus(t, "a change with room again", http.StatusCreated, "")(created, err)
 	leader.RequireLogged("this node has a quorum again")
+	requireMetrics(t, leader, map[string]float64{"cadastre_node_has_quorum": 1})
 	both := []*harness.Node{leader, full}
 	waitForSame(t, both, func(n *harness.Node) any { return listZones(t, n) })
 	var names []string

@@ -126,6 +126,16 @@ func leaderOf(t *testing.T, nodes []*harness.Node) (leader *harness.Node, others
 	return leader, others
 }
 
+// pickNode returns the leader if leads is set, and otherwise a node that follows it.
+func pickNode(t *testing.T, nodes []*harness.Node, leads bool) (picked *harness.Node, others []*harness.Node) {
+	t.Helper()
+	leader, followers := leaderOf(t, nodes)
+	if leads {
+		return leader, followers
+	}
+	return followers[0], append([]*harness.Node{leader}, followers[1:]...)
+}
+
 func createEverywhere(t *testing.T, nodes []*harness.Node) (zone client.Zone, token client.CreatedAPIToken) {
 	t.Helper()
 	zone = createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
@@ -166,10 +176,7 @@ func TestAnyNodeCanDie(t *testing.T) {
 			t.Parallel()
 			nodes := harness.StartCluster(t, 3)
 			zone, token := createEverywhere(t, nodes)
-			victim, others := leaderOf(t, nodes)
-			if !leads {
-				victim, others = others[0], []*harness.Node{victim, others[1]}
-			}
+			victim, others := pickNode(t, nodes, leads)
 			changes := startTraffic(t, zone.Id, token.Value, "during", nodes...)
 			changes.waitForMore(t, 10)
 

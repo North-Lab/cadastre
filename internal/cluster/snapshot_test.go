@@ -46,9 +46,7 @@ func TestNewNodeCatchesUpFromASnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
-	}})
+	change(homeZone())
 	change(address("1", "www.home.example", "192.0.2.1"))
 	_, value, err := first.CreateJoinToken(origin, time.Hour)
 	if err != nil {
