@@ -425,6 +425,14 @@ func TestResponseGetsNoReply(t *testing.T) {
 	}
 }
 
+// largeValues are TXT values that almost fill the largest message.
+func largeValues() (values []string) {
+	for i := range 229 {
+		values = append(values, fmt.Sprintf(`"%0255d"`, i))
+	}
+	return values
+}
+
 func TestLargestRecordSetIsAcceptedAndResolves(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))

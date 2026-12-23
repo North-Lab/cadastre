@@ -21,6 +21,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/api"
 	"github.com/North-Lab/cadastre/internal/blocklists"
 	"github.com/North-Lab/cadastre/internal/bootstrap"
+	"github.com/North-Lab/cadastre/internal/bounded"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/forward"
@@ -34,6 +35,7 @@ import (
 const (
 	defaultBootstrapFile = "/etc/cadastre/bootstrap.toml"
 	shutdownTimeout      = 10 * time.Second
+	apiWriteTimeout      = 30 * time.Second
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -83,7 +85,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		if err != nil {
 			return fmt.Errorf("api.listen: %w", err)
 		}
-		apiListeners = append(apiListeners, listener)
+		apiListeners = append(apiListeners, bounded.NewListener(bounded.WithWriteTimeout(listener, apiWriteTimeout), log))
 	}
 	for _, address := range settings.DNS.Listen {
 		listener, err := wire.Listen(netip.MustParseAddrPort(address))
@@ -98,6 +100,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		if clusterListener, err = net.Listen("tcp", address); err != nil {
 			return fmt.Errorf("cluster.address: %w", err)
 		}
+		clusterListener = bounded.NewListener(clusterListener, log)
 		defer clusterListener.Close()
 		log.Info("cluster listening", "address", clusterListener.Addr().String())
 	}

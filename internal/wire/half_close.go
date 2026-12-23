@@ -17,7 +17,7 @@ const (
 	// replyWriteTimeout is for a client that does not read what it asked for.
 	replyWriteTimeout = 4 * time.Second
 	// maxUnanswered is how many queries of one connection can be in progress. Each can
-	// hold a query and a reply of 64 KiB.
+	// be 64 KiB large.
 	maxUnanswered = 16
 )
 
@@ -38,7 +38,7 @@ func (l halfCloseListener) Accept() (net.Conn, error) {
 func newHalfCloseConn(connection net.Conn) *halfCloseConn {
 	return &halfCloseConn{
 		Conn: connection, from: bufio.NewReader(connection), replied: make(chan struct{}, 1),
-		writing: make(turns, 1), transferring: make(turns, 1),
+		replying: make(turns, 1), writing: make(turns, 1), transferring: make(turns, 1),
 	}
 }
 
@@ -48,6 +48,8 @@ type halfCloseConn struct {
 	queries frameCounter
 	replied chan struct{}
 
+	// replying lets one reply at a time be packed.
+	replying turns
 	// writing makes each reply's deadline its own.
 	writing turns
 	// transferring lets a client have one zone transfer at a time.

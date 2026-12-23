@@ -1,0 +1,126 @@
+package test
+
+import (
+	"crypto/tls"
+	"encoding/binary"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+// connectionsOfOneClient is what docs/operating.md says that one address can have.
+const connectionsOfOneClient = 64
+
+// dialFrom connects from another address of this machine, which makes it another client.
+func dialFrom(t *testing.T, source, address string) net.Conn {
+	t.Helper()
+	connection, err := (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(source)}}).Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	return connection
+}
+
+func TestOneClientHasALimitedNumberOfConnections(t *testing.T) {
+	t.Parallel()
+	const greedy, other, more = "127.0.0.2", "127.0.0.3", 20
+	node := harness.Start(t, harness.NewConfig(t))
+	query := question{name: "home.example.", recordType: dnsmessage.TypeA}.pack(t)
+	for name, test := range map[string]struct {
+		address string
+		works   func(net.Conn) bool
+	}{
+		"DNS": {node.DNSAddresses[0], func(connection net.Conn) bool {
+			if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(query))), query...)); err != nil {
+				return false
+			}
+			_, err := readFrame(connection)
+			return err == nil
+		}},
+		"the API": {node.Address, func(connection net.Conn) bool {
+			return tls.Client(connection, &tls.Config{InsecureSkipVerify: true}).Handshake() == nil
+		}},
+	} {
+		var open []net.Conn
+		for range connectionsOfOneClient + more {
+			open = append(open, dialFrom(t, greedy, test.address))
+		}
+		working := 0
+		for _, connection := range open {
+			if test.works(connection) {
+				working++
+			}
+		}
+		if working != connectionsOfOneClient {
+			t.Errorf("%s: %d connections of one client work, want %d", name, working, connectionsOfOneClient)
+		}
+		if !test.works(dialFrom(t, other, test.address)) {
+			t.Errorf("%s: another client cannot connect", name)
+		}
+		for _, connection := range open {
+			connection.Close()
+		}
+		// The node may notice only after a moment that they are closed.
+		for start := time.Now(); !test.works(dialFrom(t, greedy, test.address)); time.Sleep(10 * time.Millisecond) {
+			if time.Since(start) > 30*time.Second {
+				t.Fatalf("%s: the client cannot connect again", name)
+			}
+		}
+	}
+	node.RequireLogged("a client has too many connections")
+}
+
+// Every answer here is the largest that there is, and none is read.
+func TestMemoryIsBoundedWhenClientsDoNotReadTheirAnswers(t *testing.T) {
+	t.Parallel()
+	const clients, queries, limit = 4 * connectionsOfOneClient, 200, 350 << 20
+	node := harness.Start(t, harness.NewConfig(t))
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	createRecordSet(t, node, zone.Id, recordSet("big.home.example", "TXT", 60, largeValues()...))
+	packet := question{name: "big.home.example.", recordType: dnsmessage.TypeTXT}.pack(t)
+	var all []byte
+	for range queries {
+		all = append(binary.BigEndian.AppendUint16(all, uint16(len(packet))), packet...)
+	}
+	for i := range clients {
+		connection := dialFrom(t, net.IPv4(127, 0, 1, byte(i/connectionsOfOneClient)).String(), node.DNSAddresses[0])
+		connection.(*net.TCPConn).SetReadBuffer(4 << 10)
+		if _, err := connection.Write(all); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The node gives up on them after a few seconds, and meanwhile answers others.
+	got := ask(t, node, "tcp", question{name: "home.example.", recordType: dnsmessage.TypeSOA})
+	if got.RCode != dnsmessage.RCodeSuccess {
+		t.Errorf("another client is answered %s", got.RCode)
+	}
+	if peak := peakMemory(t, node); peak > limit {
+		t.Errorf("the node used %d MiB", peak>>20)
+	} else {
+		t.Logf("the node used %d MiB", peak>>20)
+	}
+}
+
+func TestAPIStaysUsableWhileClientsNeverFinishTheirRequests(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	for i := range 2 * connectionsOfOneClient {
+		connection := dialFrom(t, net.IPv4(127, 0, 2, byte(i%4)).String(), node.Address)
+		if i%2 == 0 {
+			continue
+		}
+		secured := tls.Client(connection, &tls.Config{InsecureSkipVerify: true})
+		if _, err := secured.Write([]byte("GET /v1/health HTTP/1.1\r\nHost: x\r\nX-Slow: ")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireStatus(t, "health", http.StatusOK, "")(node.Client().GetHealthWithResponse(t.Context()))
+}

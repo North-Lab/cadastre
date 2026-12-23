@@ -13,8 +13,8 @@ import (
 	"codeberg.org/miekg/dns"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
-	"golang.org/x/net/netutil"
 
+	"github.com/North-Lab/cadastre/internal/bounded"
 	"github.com/North-Lab/cadastre/internal/logs"
 )
 
@@ -23,11 +23,10 @@ const (
 	// fragments on any network (RFC 9715).
 	udpQuerySize = 1232
 	// What fits in one IPv4 packet with its headers.
-	maxUDPPayload     = 65507
-	maxTCPConnections = 512
-	tcpReadTimeout    = 5 * time.Second
-	tcpIdleTimeout    = 10 * time.Second
-	portAttempts      = 20
+	maxUDPPayload  = 65507
+	tcpReadTimeout = 5 * time.Second
+	tcpIdleTimeout = 10 * time.Second
+	portAttempts   = 20
 )
 
 type Code uint16
@@ -194,7 +193,7 @@ func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
 
 func (s *server) overTCP(listener net.Listener) *dns.Server {
 	server := s.forLibrary()
-	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
+	server.Listener = halfCloseListener{bounded.NewListener(listener, s.log)}
 	return server
 }
 
@@ -301,6 +300,11 @@ func becomeResponse(m *dns.Msg) {
 }
 
 func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+	// A client that does not read costs one packed reply, and not one for each query.
+	if stream, ok := w.Conn().(*halfCloseConn); ok {
+		stream.replying.take()
+		defer stream.replying.leave()
+	}
 	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
 	becomeResponse(m)
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
