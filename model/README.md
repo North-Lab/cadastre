@@ -57,7 +57,7 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,191,664 |
 | `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 697,287 |
 
-† From before the review of PR #77, whose changes do not affect these.
+† From before the review of PR #77. Neither its changes nor `HeardFirst`, which is off here, affect these.
 
 On two cores, the small ones took about 3 minutes together, and the large ones up to 20 minutes each. A configuration that must fail stops at the first fault, so its number of states says nothing.
 
@@ -170,4 +170,4 @@ The repairs:
 - **`CutFirst`** (`guard`): the leader never sends a node the entry that takes it out of Raft.
 - **`VoteLast`** (`guard`): the leader does not send a node the entry with its vote until that is committed, as long as it reaches enough of the others to commit it. So those know of the vote first.
 
-The last two look at each request that Raft sends, and at the last two lists of servers in the log. Only the latest can be uncommitted, so the one before says who had a vote. This depends on the log and not on what the leader is doing, so it also holds for one that lost its place and leads again, or was restarted. A node counts as reached until it has not answered for a second, also at the start of a term. One that cannot store what it is sent does not count: at once if its disk is full, and after two seconds if it hangs.
+The last two look at each request that Raft sends, and at the last two lists of servers in the log. Only the latest can be uncommitted, so the one before says who had a vote. This depends on the log and not on what the leader is doing, so it also holds for one that lost its place and leads again, or was restarted. A node counts as reached until it has not answered for a second, also at the start of a term. One that cannot store what it is sent does not count: at once if its disk is full, and if it hangs after two seconds, or up to about 12 if a request was already under way in a pipeline.
