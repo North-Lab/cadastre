@@ -19,7 +19,9 @@ CONSTANTS
     Changes,    \* how often a leader loses its place without a reason
     WaitForJoined, \* a start counts the nodes that have joined and not started yet
     CheckInLog,    \* whether all can read a format is decided where its start is in the log
-    CutOff         \* a node talks Raft only with nodes that can read all of its log
+    CutOff,        \* a node talks Raft only with nodes that can read all of its log
+    ReadyOnceSaid, \* a node is ready only once what it can read now is committed
+    NumberCounts   \* what a node says has no effect once a later number of it is there
 
 Nodes == 1..(Start + Fresh)
 
@@ -75,12 +77,14 @@ Append(l, state) == log' = [log EXCEPT ![l] = InTerm([state EXCEPT !.length = @ 
 \* A version that meets the start of a format that it cannot read stops.
 AfterLearning(n, state, now) == IF state.format > version[n] THEN "refused" ELSE now
 
+HasSaid(state, n) == ReadyOnceSaid => state.said[n] = turn[n]
+
 Replicate(l, n) ==
     /\ leader = l /\ n # l /\ n \in log[l].raft \cup known[l].raft /\ Connected(l, n) /\ stage[n] # "refused"
     /\ LET heard == Learn(known[n], known[l])
            \* A node is ready once what it can read now is committed.
            now == AfterLearning(n, heard,
-                    IF settled /\ stage[n] = "joined" /\ heard.said[n] = turn[n] THEN "ready" ELSE stage[n])
+                    IF settled /\ stage[n] = "joined" /\ HasSaid(heard, n) THEN "ready" ELSE stage[n])
        IN  /\ log[n] # log[l] \/ heard # known[n] \/ now # stage[n]
            /\ log' = [log EXCEPT ![n] = log[l]]
            /\ known' = [known EXCEPT ![n] = heard]
@@ -93,7 +97,7 @@ Commit(l) ==
     /\ ~settled \/ known[l].length < log[l].length
     /\ Majority({n \in log[l].raft : log[n] = log[l]}, log[l].raft)
     /\ LET heard == Learn(known[l], State(log[l]))
-           now == AfterLearning(l, heard, IF heard.said[l] = turn[l] THEN "ready" ELSE stage[l])
+           now == AfterLearning(l, heard, IF HasSaid(heard, l) THEN "ready" ELSE stage[l])
        IN  /\ known' = [known EXCEPT ![l] = heard]
            /\ stage' = [stage EXCEPT ![l] = now]
            /\ up' = [up EXCEPT ![l] = now # "refused"]
@@ -160,7 +164,7 @@ GoBack(n) ==
 \* an older number, and a version that cannot read the format in use.
 Announce(l, n) ==
     /\ Current(l) /\ n \in known[l].roster
-    /\ \E t \in (known[l].said[n] + 1)..turn[n] :
+    /\ \E t \in IF NumberCounts THEN (known[l].said[n] + 1)..turn[n] ELSE (0..turn[n]) \ {known[l].said[n]} :
         /\ t = turn[n] => up[n]
         /\ VersionAt(t) >= known[l].format
         /\ Append(l, [State(log[l]) EXCEPT !.said[n] = t])

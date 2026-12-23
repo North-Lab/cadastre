@@ -62,7 +62,8 @@ func start(ctx context.Context, java, memory string, large bool, names []string)
 func fetch(ctx context.Context, dir, url, checksum string) (path string, err error) {
 	path = filepath.Join(dir, checksum+".jar")
 	content, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing {
 		content, err = download(ctx, url)
 	}
 	if err != nil {
@@ -71,20 +72,28 @@ func fetch(ctx context.Context, dir, url, checksum string) (path string, err err
 	if sum := sha256.Sum256(content); hex.EncodeToString(sum[:]) != checksum {
 		return "", fmt.Errorf("the checksum of %s is %x, not %s; if the file is in %s, delete it", url, sum, checksum, dir)
 	}
+	if !missing {
+		return path, nil
+	}
+	return path, store(path, content)
+}
+
+func store(path string, content []byte) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return err
 	}
 	// Another run can be reading it.
 	temporary, err := os.CreateTemp(dir, "download-")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.Remove(temporary.Name())
 	_, err = temporary.Write(content)
 	if err := errors.Join(err, temporary.Close()); err != nil {
-		return "", err
+		return err
 	}
-	return path, os.Rename(temporary.Name(), path)
+	return os.Rename(temporary.Name(), path)
 }
 
 func download(ctx context.Context, url string) ([]byte, error) {
@@ -108,7 +117,8 @@ type configuration struct {
 	name, module string
 	// expect is what TLC must print. A model that cannot fail shows nothing.
 	expect string
-	large  bool
+	// large is in the name, as in Nodes-large-fresh: too big for the check.
+	large bool
 }
 
 func find(dir string) ([]configuration, error) {
@@ -127,13 +137,12 @@ func find(dir string) ([]configuration, error) {
 		}
 		name := strings.TrimSuffix(filepath.Base(path), ".cfg")
 		module, _, _ := strings.Cut(name, "-")
-		c := configuration{name: name, module: module}
+		c := configuration{name: name, module: module, large: strings.Contains(name, "-large-")}
 		for line := range strings.Lines(string(text)) {
 			line = strings.TrimSpace(line)
 			if expect, ok := strings.CutPrefix(line, `\* Expect: `); ok {
 				c.expect = expect
 			}
-			c.large = c.large || line == `\* Large`
 		}
 		if c.expect == "" {
 			return nil, fmt.Errorf(`%s has no line "\* Expect: " with what TLC must print`, path)

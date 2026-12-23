@@ -23,7 +23,8 @@ CONSTANTS
     GuardRaft,   \* it changes Raft's servers only if nobody else has since its checks
     GuardRoster, \* it takes a node off the roster only in the term of its checks
     Unlisted,    \* a node that only Raft has can be removed
-    CutFirst     \* the leader stops sending to a node before it takes it out of Raft
+    CutFirst,    \* the leader stops sending to a node before it takes it out of Raft
+    VoteLast     \* a node gets the entry with its own vote after those who are enough without it
 
 Machines == 1..(Start + Fresh + Again)
 Ids == 1..(Start + Fresh)
@@ -124,8 +125,18 @@ Deposed(l) == works' = {w \in works : ~(w.at = l /\ Waits(w))}
 BeingDropped(l, m) ==
     \E w \in works : w.at = l /\ w.step = "dropping" /\ known[l].conf[w.id].at = m
 
+\* The vote of a node is not committed yet, and can be without that node. If it got the entry
+\* first and the leader were lost, those without the entry would refuse it their votes, and
+\* it would refuse them its own.
+TooEarly(l, m) ==
+    LET i == IdOf(m)
+        vote == [at |-> m, votes |-> TRUE]
+        voters == Voters(log[l].conf)
+    IN  /\ log[l].conf[i] = vote /\ known[l].conf[i] # vote
+        /\ Majority({v \in voters \ {i} : Connected(l, log[l].conf[v].at)}, voters)
+
 Replicate(l, m) ==
-    /\ leader = l /\ m # l /\ Connected(l, m)
+    /\ leader = l /\ m # l /\ Connected(l, m) /\ (VoteLast => ~TooEarly(l, m))
     /\ (\E i \in Ids : log[l].conf[i].at = m) \/ (~CutFirst /\ BeingDropped(l, m))
     /\ LET heard == Learn(known[m], known[l])
            now == IF ~settled \/ stage[m] \notin {"joined", "caught"} THEN stage[m]
@@ -170,36 +181,30 @@ Elect(m) ==
 Reachable(l) == {i \in Voters(log[l].conf) : Connected(l, log[l].conf[i].at)}
 
 \* A leader that reaches too few others gives up its place by itself (checkLeaderLease).
+CutLeader(l) == leader = l /\ ~Majority(Reachable(l), Voters(log[l].conf))
 StepDown(l) ==
     /\ leader = l
-    /\ \/ ~Majority(Reachable(l), Voters(log[l].conf)) /\ left' = left
+    /\ \/ CutLeader(l) /\ left' = left
        \/ left.changes > 0 /\ left' = [left EXCEPT !.changes = @ - 1]
     /\ leader' = 0 /\ settled' = FALSE
     /\ Deposed(l)
     /\ UNCHANGED <<log, known, number, stage, up, term, asks, wanted>>
 
-Stop(m) ==
+\* A machine whose join gets no answer has no certificate.
+WithoutAnswer(m) == {a.who : a \in {a \in asks : a.via = m}}
+
+Stop(m, then) ==
     /\ up[m] /\ number[m] # 0 /\ stage[m] # "asked"
     /\ up' = [up EXCEPT ![m] = FALSE]
     /\ works' = {w \in works : w.at # m}
     /\ asks' = {a \in asks : a.via # m}
+    /\ stage' = [q \in Machines |-> IF q = m THEN then ELSE IF q \in WithoutAnswer(m) THEN "out" ELSE stage[q]]
+    /\ number' = [q \in Machines |-> IF q \in WithoutAnswer(m) THEN 0 ELSE number[q]]
     /\ IF leader = m THEN leader' = 0 /\ settled' = FALSE ELSE UNCHANGED <<leader, settled>>
     /\ UNCHANGED <<log, known, term, wanted>>
 
-\* A machine whose join gets no answer has no certificate.
-WithoutAnswer(m) == {a.who : a \in {a \in asks : a.via = m}}
-
-Crash(m) ==
-    /\ left.crashes > 0 /\ left' = [left EXCEPT !.crashes = @ - 1]
-    /\ Stop(m)
-    /\ stage' = [q \in Machines |-> IF q = m THEN "joined" ELSE IF q \in WithoutAnswer(m) THEN "out" ELSE stage[q]]
-    /\ number' = [q \in Machines |-> IF q \in WithoutAnswer(m) THEN 0 ELSE number[q]]
-
-Lose(m) ==
-    /\ left.losses > 0 /\ left' = [left EXCEPT !.losses = @ - 1]
-    /\ Stop(m)
-    /\ stage' = [q \in Machines |-> IF q = m THEN "lost" ELSE IF q \in WithoutAnswer(m) THEN "out" ELSE stage[q]]
-    /\ number' = [q \in Machines |-> IF q \in WithoutAnswer(m) THEN 0 ELSE number[q]]
+Crash(m) == left.crashes > 0 /\ left' = [left EXCEPT !.crashes = @ - 1] /\ Stop(m, "joined")
+Lose(m) == left.losses > 0 /\ left' = [left EXCEPT !.losses = @ - 1] /\ Stop(m, "lost")
 
 Restart(m) ==
     /\ ~up[m] /\ stage[m] # "lost"
@@ -289,7 +294,7 @@ Add(w) ==
 (* Leaving: RemoveNode and removeAsLeader. *)
 
 InUse(i) ==
-    \/ leader # 0 /\ (known[leader].roster[i] # 0 \/ log[leader].conf[i].at # 0)
+    leader # 0 /\ (known[leader].roster[i] # 0 \/ log[leader].conf[i].at # 0)
 
 Want(i) ==
     /\ left.removals > 0 /\ i \notin wanted
@@ -410,7 +415,7 @@ Fair ==
         /\ WF_vars(\E w \in works : w.at = m /\ (CheckAttend(w) \/ Add(w) \/ CheckRemove(w) \/ Drop(w) \/ Strike(w) \/ GiveUp(w)))
     /\ WF_vars(\E m \in Machines : Commit(m))
     /\ WF_vars(\E m \in Machines : Elect(m))
-    /\ WF_vars(\E m \in Machines : ~Majority(Reachable(m), Voters(log[m].conf)) /\ StepDown(m))
+    /\ WF_vars(\E m \in Machines : CutLeader(m) /\ StepDown(m))
     /\ \A i \in Ids :
         /\ WF_vars(\E l \in Machines : Remove(l, i) \/ (i = IdOf(l) /\ \E m \in Machines : HandOver(l, m)))
         /\ WF_vars(WantOrphan(i)) /\ WF_vars(Gone(i))
@@ -454,11 +459,17 @@ QuorumStays ==
     \A w \in works : w.step = "dropping" =>
         Majority(w.reached \cap Voters(log[w.at].conf), Voters(log[w.at].conf))
 
-Lost(i) == \E m \in Machines : stage[m] = "lost" /\ \E q \in Machines : log[q].conf[i].at = m
-\* Too many nodes are gone for good, or it is the last one that votes.
+\* Too many nodes are gone for good, or it is the last one that votes. The newest log that
+\* is left decides: one that is behind, or a machine without a log, does not know who votes.
 Hopeless(i) ==
-    \/ \E m \in Machines : up[m] /\ LET v == Voters(log[m].conf) \ {i}
-                                    IN  ~Majority({j \in v : ~Lost(j)}, v)
+    \E m \in Machines :
+        /\ up[m] /\ log[m].length > 0
+        /\ \A q \in Machines : up[q] => Newer(log[m], log[q])
+        /\ LET v == Voters(log[m].conf) \ {i}
+           IN  ~Majority({j \in v : stage[log[m].conf[j].at] # "lost"}, v)
+\* Without a loss there is no such excuse, so the rules below are really tested.
+NeverHopeless == ~Hopeless(0)
+
 \* The bound on Handovers can leave a leader that cannot go. The code has no such bound.
 Stranded(i) == left.handovers = 0 /\ leader # 0 /\ i = IdOf(leader)
 RemovalEnds == \A i \in Ids : i \in wanted ~> (i \notin wanted \/ Hopeless(i) \/ Stranded(i))

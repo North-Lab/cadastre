@@ -46,7 +46,7 @@ func TestEachConfigurationMustGiveWhatItExpects(t *testing.T) {
 		"A-now-good.cfg":    `\* Expect: Invariant Safe is violated.` + passes,
 		"B-other-error.cfg": `\* Expect: Invariant Safe is violated.` + "\nError: Invariant Other is violated.\nFAIL\n",
 		"B-crashes.cfg":     `\* Expect: No error has been found.` + passes + "FAIL\n",
-		"B-big.cfg":         `\* Expect: No error has been found.` + "\n" + `\* Large` + "\nnothing\n",
+		"B-large-one.cfg":   `\* Expect: No error has been found.` + "\nnothing\n",
 	})
 	var out strings.Builder
 	err := run(t.Context(), dir, fakeTLC(t), false, nil, &out)
@@ -54,17 +54,17 @@ func TestEachConfigurationMustGiveWhatItExpects(t *testing.T) {
 		t.Fatal("there is no error")
 	}
 	for name, fails := range map[string]bool{
-		"A-good": false, "A-broken": false, "A-now-good": true, "B-other-error": true, "B-crashes": true, "B-big": false,
+		"A-good": false, "A-broken": false, "A-now-good": true, "B-other-error": true, "B-crashes": true, "B-large-one": false,
 	} {
 		if strings.Contains(err.Error(), name+":") != fails {
 			t.Errorf("%s fails: %t is wrong, in the error\n%v", name, !fails, err)
 		}
 	}
-	if strings.Contains(out.String(), "B-big") {
+	if strings.Contains(out.String(), "B-large-one") {
 		t.Error("a large configuration ran without being asked for")
 	}
 
-	if err := run(t.Context(), dir, fakeTLC(t), true, nil, &out); err == nil || !strings.Contains(err.Error(), "B-big:") {
+	if err := run(t.Context(), dir, fakeTLC(t), true, nil, &out); err == nil || !strings.Contains(err.Error(), "B-large-one:") {
 		t.Errorf("the large configuration did not run: %v", err)
 	}
 	if err := run(t.Context(), dir, fakeTLC(t), false, []string{"A-good"}, &out); err != nil {
@@ -117,14 +117,26 @@ func TestOnlyTheKnownTLCIsUsed(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
+	var first os.FileInfo
 	for range 2 {
 		path, err := fetch(t.Context(), dir, server.URL, known)
 		if err != nil {
 			t.Fatal(err)
 		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first != nil && !os.SameFile(first, info) {
+			t.Error("a file that was there was written again")
+		}
+		first = info
 		if text, _ := os.ReadFile(path); string(text) != body {
 			t.Errorf("the file has %q", text)
 		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("the directory has %v, want only the file", left)
 	}
 	if asked != 1 {
 		t.Errorf("it was downloaded %d times, want once", asked)
