@@ -39,11 +39,13 @@
         in
         {
           inherit (packages) cadastre terraform-provider-cadastre;
-        }
-        // {
           cluster = import ./nix/tests/cluster.nix {
             inherit pkgs module;
             inherit (packages) cadastre;
+          };
+          provider = import ./nix/tests/provider.nix {
+            inherit pkgs;
+            inherit (packages) terraform-provider-cadastre;
           };
           module = import ./nix/tests/module.nix { inherit pkgs module nixpkgs; };
         }

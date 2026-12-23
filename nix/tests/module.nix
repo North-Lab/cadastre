@@ -80,7 +80,14 @@ let
       && (serviceOf plain).CapabilityBoundingSet == [ "CAP_NET_BIND_SERVICE" ]
       && !(lib.elem "AF_PACKET" (serviceOf plain).RestrictAddressFamilies);
     "a node with high ports has no privileges" =
-      (serviceOf (machine { dns.listen = [ "192.0.2.1:5353" ]; } { })).CapabilityBoundingSet == [ ];
+      let
+        lines =
+          lib.splitString "\n"
+            (machine {
+              dns.listen = [ "192.0.2.1:5353" ];
+            } { }).systemd.units."cadastre.service".text;
+      in
+      lib.elem "CapabilityBoundingSet=" lines && !(lib.any (lib.hasInfix "CAP_") lines);
     "a virtual IP brings its privileges" =
       (serviceOf opened).CapabilityBoundingSet == [
         "CAP_NET_BIND_SERVICE"

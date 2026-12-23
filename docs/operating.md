@@ -112,14 +112,17 @@ The repo's flake has a NixOS module that writes the bootstrap file, makes the us
   };
 
   sops.secrets."cadastre/encryption-key".owner = "cadastre";
-  sops.secrets."cadastre/admin-hash".owner = "cadastre";
+  sops.secrets."cadastre/admin-hash" = {
+    owner = "cadastre";
+    restartUnits = [ "cadastre.service" ];
+  };
   users.users.cadastre.extraGroups = [ "acme" ];
 }
 ```
 
 `settings` has the settings of [the bootstrap file](#the-bootstrap-file) under the same names. `node.id` is the host name at first, and `data_dir` is `/var/lib/cadastre`. The package needs Go 1.27 from your nixpkgs, which NixOS 26.05 has.
 
-**Secrets** are paths of files on the machine, which the user `cadastre` must be able to read, as above with [sops-nix](https://github.com/Mic92/sops-nix). A file in the Nix store is refused, because every user can read it there.
+**Secrets** are paths of files on the machine, which the user `cadastre` must be able to read, as above with [sops-nix](https://github.com/Mic92/sops-nix). A file in the Nix store is refused, because every user can read it there. The node reads the password hash and the encryption key only when it starts, so `restartUnits` restarts it for a new password. It notices a new certificate by itself.
 
 **Privileges.** The service can use ports below 1024 only if a setting has one. It can change the machine's addresses and send raw packets only if `virtual_ip.interface` is set.
 
@@ -144,7 +147,7 @@ Set it on every node once the cluster has others, also on the first. A machine t
 
 `systemd-resolved` listens on port 53 of `127.0.0.53`, so `dns.listen` cannot be `0.0.0.0:53` or `[::]:53` beside it. Name the machine's addresses, or turn it off with `services.resolved.enable = false`.
 
-The flake also has the [OpenTofu provider](#use-opentofu) as the package `terraform-provider-cadastre`, for `opentofu.withPlugins`.
+The flake also has the [OpenTofu provider](#use-opentofu) as the package `terraform-provider-cadastre`, for `opentofu.withPlugins`. Its version there is `0.0.` and the time of the commit, so run `tofu init -upgrade` after an update of the flake.
 
 ## Run three nodes
 

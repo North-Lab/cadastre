@@ -67,11 +67,14 @@ in
 pkgs.testers.runNixOSTest {
   name = "cadastre-cluster";
 
+  # The machines have fixed addresses, and waiting for others is slow without KVM.
+  defaults.networking.useDHCP = lib.mkForce false;
+
   nodes = {
     dns1 = node;
     dns2 = node;
     dns3 = node;
-    # The client also has a node of its own, without a virtual IP.
+    # The client's own node shows which privileges one without a virtual IP has.
     client = {
       imports = [
         module

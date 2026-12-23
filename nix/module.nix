@@ -16,16 +16,13 @@ let
   cfg = config.services.cadastre;
   inherit (cfg) settings;
 
-  listen =
-    description: extra:
-    mkOption (
-      {
-        type = types.listOf types.str;
-        inherit description;
-      }
-      // extra
-    );
-  optional =
+  addresses =
+    example: description:
+    mkOption {
+      type = types.listOf types.str;
+      inherit example description;
+    };
+  unsetAtFirst =
     type: example: description:
     mkOption {
       type = types.nullOr type;
@@ -42,7 +39,8 @@ let
       description = "${description} The user `cadastre` must be able to read it.";
     };
 
-  # An empty table is an error in the bootstrap file, and so is null.
+  # An empty table is an error in the bootstrap file, and TOML has no null. The second
+  # pass takes out the tables that the first one emptied.
   withoutUnset = lib.filterAttrsRecursive (_: value: value != null && value != { });
   bootstrapFile = (pkgs.formats.toml { }).generate "cadastre-bootstrap.toml" (
     withoutUnset (withoutUnset settings)
@@ -111,22 +109,22 @@ in
             description = "The node's name in the cluster.";
           };
           api = {
-            listen = listen "IP addresses and ports for the API." { example = [ "192.0.2.1:8443" ]; };
+            listen = addresses [ "192.0.2.1:8443" ] "IP addresses and ports for the API.";
             certificate_file = secretFile "/var/lib/acme/dns-1.example.com/fullchain.pem" "The API's TLS certificate chain.";
             private_key_file = secretFile "/var/lib/acme/dns-1.example.com/key.pem" "The private key of the certificate.";
           };
-          dns.listen = listen "IP addresses and ports for DNS." { example = [ "192.0.2.1:53" ]; };
-          metrics.listen = optional (types.listOf types.str) [
+          dns.listen = addresses [ "192.0.2.1:53" ] "IP addresses and ports for DNS.";
+          metrics.listen = unsetAtFirst (types.listOf types.str) [
             "192.0.2.1:9153"
           ] "IP addresses and ports for the metrics. Without them there are none.";
           cluster.address =
-            optional types.str "192.0.2.1:8444"
+            unsetAtFirst types.str "192.0.2.1:8444"
               "The IP address and port where the other nodes reach this one.";
-          virtual_ip.interface = optional types.str "ens18" ''
+          virtual_ip.interface = unsetAtFirst types.str "ens18" ''
             The network interface on which this node can hold a virtual IP. Only with it
             does the service get the privileges that this needs.'';
           snapshots.directory =
-            optional types.externalPath "/var/backups/cadastre"
+            unsetAtFirst types.externalPath "/var/backups/cadastre"
               "Where the node writes its snapshots. Without it the node takes none.";
           emergency_admin.password_hash_file = secretFile "/run/secrets/cadastre/admin-hash" "The file with the output of `cadastre hash-password`.";
         };
@@ -182,15 +180,14 @@ in
         User = "cadastre";
         Group = "cadastre";
         Restart = "always";
-        RestartSec = 1;
-        RestartSteps = 5;
-        RestartMaxDelaySec = 30;
+        RestartSec = 2;
         # The exit code of a node that waits to join.
         SuccessExitStatus = 3;
         RestartPreventExitStatus = 3;
 
         AmbientCapabilities = capabilities;
-        CapabilityBoundingSet = capabilities;
+        # Without a line for it, the unit would keep every capability in reach.
+        CapabilityBoundingSet = if capabilities == [ ] then "" else capabilities;
         ReadWritePaths = directories;
         UMask = "0077";
         LimitNOFILE = 65536;

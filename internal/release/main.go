@@ -19,7 +19,8 @@ import (
 
 var (
 	programs      = []string{"cadastre", "terraform-provider-cadastre"}
-	architectures = map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
+	architectures = []string{"amd64", "arm64"}
+	machines      = map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
 )
 
 func main() {
@@ -38,13 +39,13 @@ func main() {
 }
 
 func run(ctx context.Context, to string, out io.Writer) error {
-	for architecture, machine := range architectures {
+	for _, architecture := range architectures {
 		for _, program := range programs {
 			path := filepath.Join(to, program+"_linux_"+architecture)
 			if err := build(ctx, path, program, architecture); err != nil {
 				return err
 			}
-			version, err := inspect(path, machine)
+			version, err := inspect(path, machines[architecture])
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}

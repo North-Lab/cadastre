@@ -7,6 +7,9 @@
 }:
 let
   sourceAddress = "registry.opentofu.org/north-lab/cadastre";
+  # OpenTofu passes over a version of a commit, because it takes it for a pre-release. The
+  # time of the commit makes one that it accepts, and that grows.
+  pluginVersion = "0.0.${lib.elemAt (lib.splitString "-" version) 1}";
   isProvider = program == "terraform-provider-cadastre";
 in
 (buildGoModule.override { go = go_1_27; }) {
@@ -39,11 +42,12 @@ in
   # The go-test check runs the tests, which need a network and several programs.
   doCheck = false;
 
-  # Where OpenTofu's withPlugins looks.
+  # OpenTofu's withPlugins looks there, and does not follow links.
   postInstall = lib.optionalString isProvider ''
-    dir=$out/libexec/terraform-providers/${sourceAddress}/${lib.removePrefix "v" version}/$(go env GOOS)_$(go env GOARCH)
+    dir=$out/libexec/terraform-providers/${sourceAddress}/${pluginVersion}/$(go env GOOS)_$(go env GOARCH)
     mkdir -p "$dir"
-    ln -s $out/bin/${program} "$dir/${program}"
+    mv $out/bin/${program} "$dir/"
+    ln -s "$dir/${program}" $out/bin/${program}
   '';
   passthru = lib.optionalAttrs isProvider { provider-source-address = sourceAddress; };
 
