@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -44,6 +45,7 @@ type updateKeyModel struct {
 	Zones         types.Set    `tfsdk:"zones"`
 	Names         types.Set    `tfsdk:"names"`
 	Types         types.Set    `tfsdk:"types"`
+	ZoneTransfers types.Bool   `tfsdk:"zone_transfers"`
 	Takeover      types.Bool   `tfsdk:"takeover"`
 }
 
@@ -53,7 +55,7 @@ func (r *updateKeyResource) Metadata(_ context.Context, _ resource.MetadataReque
 
 func (r *updateKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A TSIG key that signs DNS updates (RFC 2136), and what those may change.",
+		Description: "A TSIG key that signs DNS updates (RFC 2136) and zone transfers, and what it may change and read.",
 		Attributes: map[string]schema.Attribute{
 			"id":   idAttribute("The key's ID in Cadastre, which never changes."),
 			"name": schema.StringAttribute{Required: true, Description: "The name that DNS software sends with a signature. No other update key can have the same name."},
@@ -66,6 +68,7 @@ func (r *updateKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"zones":          schema.SetAttribute{Required: true, ElementType: types.StringType, Description: "The names of the zones that the key may change. They need not exist yet."},
 			"names":          schema.SetAttribute{Optional: true, ElementType: types.StringType, Description: "The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without it, the key may change every name in its zones."},
 			"types":          schema.SetAttribute{Optional: true, ElementType: types.StringType, Description: "The record types that the key may change. Without it, the key may change every type."},
+			"zone_transfers": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change. The default is false."},
 			"takeover":       takeoverAttribute(),
 		},
 	}
@@ -99,7 +102,7 @@ func (r *updateKeyResource) ValidateConfig(ctx context.Context, req resource.Val
 func replaceUpdateKey(api *client.Client, ctx context.Context, id string, wanted client.NewUpdateKey, editors ...client.RequestEditorFn) (*http.Response, error) {
 	return api.ReplaceUpdateKey(ctx, id, client.ChangedUpdateKey{
 		Name: wanted.Name, Algorithm: (*client.ChangedUpdateKeyAlgorithm)(wanted.Algorithm), Secret: &wanted.Secret,
-		Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types,
+		Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types, ZoneTransfers: wanted.ZoneTransfers,
 	}, editors...)
 }
 
@@ -108,6 +111,7 @@ func (m updateKeyModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Take
 func (m updateKeyModel) settings(ctx context.Context, diags *diag.Diagnostics) client.NewUpdateKey {
 	wanted := client.NewUpdateKey{
 		Name: m.Name.ValueString(), Algorithm: new(client.NewUpdateKeyAlgorithm(m.Algorithm.ValueString())), Secret: m.Secret.ValueString(),
+		ZoneTransfers: m.ZoneTransfers.ValueBoolPointer(),
 	}
 	diags.Append(m.Zones.ElementsAs(ctx, &wanted.Zones, false)...)
 	optional := func(from types.Set) *[]string {
@@ -144,6 +148,7 @@ func (m updateKeyModel) showing(_ context.Context, k client.UpdateKey, _ *diag.D
 	return updateKeyModel{
 		ID: types.StringValue(k.Id), Name: types.StringValue(k.Name), Algorithm: types.StringPointerValue((*string)(k.Algorithm)),
 		Secret: secret, SecretVersion: types.Int64Value(k.SecretVersion),
-		Zones: textSet(&k.Zones), Names: textSet(k.Names), Types: textSet(k.Types), Takeover: m.Takeover,
+		Zones: textSet(&k.Zones), Names: textSet(k.Names), Types: textSet(k.Types),
+		ZoneTransfers: types.BoolValue(k.ZoneTransfers != nil && *k.ZoneTransfers), Takeover: m.Takeover,
 	}
 }

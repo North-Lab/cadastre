@@ -185,8 +185,9 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		return fmt.Errorf("data_dir: %w", err)
 	}
 	handlers := wire.Handlers{
-		Query:   query.Handler(settings, zones, filter, lists, elsewhere),
-		Updates: update.New(settings, node, log),
+		Query:     query.Handler(settings, zones, filter, lists, elsewhere),
+		Updates:   update.New(settings, node, log),
+		Transfers: update.NewTransferrer(settings, node, log),
 	}
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
