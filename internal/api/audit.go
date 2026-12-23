@@ -156,7 +156,10 @@ func fromEntry(e audit.Entry) (AuditEntry, error) {
 	entry := AuditEntry{
 		ID: e.ID, Time: e.Time, Writer: Owner{string(e.Writer.Kind), e.Writer.Name}, Route: string(e.Route), Client: e.Client,
 		Action: e.Action, Object: AuditObject{string(e.Object.Kind), e.Object.ID, e.Object.Name, e.Object.ZoneID, e.Object.Type},
-		SecretChanged: e.SecretChanged, Omitted: e.Omitted, Refused: e.Refused,
+		SecretChanged: e.SecretChanged, Omitted: e.Omitted,
+	}
+	if e.Refused != nil {
+		entry.Refused = e.Refused.String()
 	}
 	for _, value := range []struct {
 		from json.RawMessage

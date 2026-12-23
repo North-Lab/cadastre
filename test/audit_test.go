@@ -311,11 +311,24 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "setting client access", http.StatusOK, "")(tofu.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
+	second, err := tofu.CreateApiTokenWithResponse(ctx, client.APITokenSettings{Name: "second", Role: "read-only", ExpiresAt: inAnHour()})
+	if err != nil || second.JSON201 == nil {
+		t.Fatalf("creating a second token: %v", err)
+	}
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", second.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
+		renames := 0
+		for _, entry := range entries {
+			if entry.Action == "replace-token" {
+				renames++
+			}
+		}
+		if renames != 1 {
+			t.Errorf("%s has %d entries of the new name, want one", object, renames)
+		}
 		last := entries[len(entries)-1]
 		if last.Action != "replace-token" || last.Before == nil || last.After == nil ||
 			!reflect.DeepEqual((*last.Before)["owner"], ownedBy("api-token", "opentofu")) || !reflect.DeepEqual((*last.After)["owner"], ownedBy("api-token", "tofu")) {
@@ -337,6 +350,7 @@ func TestRefusedChangeOfAnothersObjectHasAnEntry(t *testing.T) {
 	www.Ttl = 90
 	requireStatus(t, "changing another's record set", http.StatusConflict, "belongs to")(other.ReplaceRecordSetWithResponse(ctx, zone, set, www))
 	requireStatus(t, "changing no record set", http.StatusNotFound, "")(other.ReplaceRecordSetWithResponse(ctx, zone, "none", www))
+	requireStatus(t, "creating a record set that another has", http.StatusConflict, "belongs to")(other.CreateRecordSetWithResponse(ctx, zone, www))
 	requireStatus(t, "deleting the zone of another", http.StatusConflict, "belongs to")(other.DeleteZoneWithResponse(ctx, zone, nil))
 
 	name := "external-dns"

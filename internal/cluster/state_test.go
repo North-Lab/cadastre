@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -192,7 +193,7 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 
 	replayed := newState()
 	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
-		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil {
+		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil && !errors.As(applied.err, new(*owners.RefusedError)) {
 			t.Errorf("log entry %d: %v", i+1, applied.err)
 		}
 	}

@@ -78,7 +78,7 @@ type Store struct {
 	upstreams []Upstream
 	servers   []wire.Server
 	access    singleton[ClientAccess]
-	// allowed are the ranges of access.
+	// allowed are the ranges of access. Only changeAccess changes them.
 	allowed   []netip.Prefix
 	retention singleton[AuditRetention]
 }
@@ -88,7 +88,9 @@ func NewStore() *Store {
 		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
 		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
 	}
-	s.updateAllowed()
+	if err := s.changeAccess(func(*singleton[ClientAccess]) error { return nil }); err != nil {
+		panic(err)
+	}
 	return s
 }
 
@@ -161,10 +163,9 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.access.create(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.createAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
-		restored.updateAllowed()
 	}
 	if snapshot.AuditRetention != nil {
 		if _, err := restored.retention.create(*snapshot.AuditRetention); err != nil {

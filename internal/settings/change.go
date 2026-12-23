@@ -102,7 +102,6 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 		return Change{Operation: c.Operation, Upstream: &u}, err
 	}
 	ofAccess := func(a ClientAccess, err error) (Change, error) {
-		s.updateAllowed()
 		return Change{Operation: c.Operation, ClientAccess: &a}, err
 	}
 	ofRetention := func(r AuditRetention, err error) (Change, error) {
@@ -118,15 +117,13 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	case DeleteUpstream:
 		return Change{Operation: c.Operation}, s.deleteUpstream(writer, c.Upstream.ID)
 	case CreateClientAccess:
-		return ofAccess(s.access.create(c.ClientAccess.ownedBy(writer)))
+		return ofAccess(s.createAccess(c.ClientAccess.ownedBy(writer)))
 	case ReplaceClientAccess:
-		return ofAccess(s.access.replace(c.ClientAccess.ownedBy(writer)))
+		return ofAccess(s.replaceAccess(c.ClientAccess.ownedBy(writer)))
 	case TakeOverClientAccess:
 		return ofAccess(s.access.takeOver(writer))
 	case ResetClientAccess:
-		err := s.access.reset(writer)
-		s.updateAllowed()
-		return Change{Operation: c.Operation}, err
+		return Change{Operation: c.Operation}, s.resetAccess(writer)
 	case CreateAuditRetention:
 		return ofRetention(s.retention.create(c.AuditRetention.ownedBy(writer)))
 	case ReplaceAuditRetention:
@@ -242,8 +239,41 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.retention.renameOwner(from, to)
 }
 
-// updateAllowed must follow every change to client access.
-func (s *Store) updateAllowed() { s.allowed, _ = parseRanges(s.access.get().AllowedRanges) }
+func (s *Store) createAccess(wanted ClientAccess) (created ClientAccess, err error) {
+	err = s.changeAccess(func(access *singleton[ClientAccess]) error {
+		created, err = access.create(wanted)
+		return err
+	})
+	return created, err
+}
+
+func (s *Store) replaceAccess(wanted ClientAccess) (replaced ClientAccess, err error) {
+	err = s.changeAccess(func(access *singleton[ClientAccess]) error {
+		replaced, err = access.replace(wanted)
+		return err
+	})
+	return replaced, err
+}
+
+func (s *Store) resetAccess(writer owners.Owner) error {
+	return s.changeAccess(func(access *singleton[ClientAccess]) error { return access.reset(writer) })
+}
+
+// changeAccess is for every change of the ranges. It keeps allowed the same as
+// them, and changes nothing if either cannot be done.
+func (s *Store) changeAccess(change func(*singleton[ClientAccess]) error) error {
+	access := s.access
+	if err := change(&access); err != nil {
+		return err
+	}
+	allowed, err := parseRanges(access.get().AllowedRanges)
+	if err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return errors.New("reading the ranges of client access: " + err.Error())
+	}
+	s.access, s.allowed = access, allowed
+	return nil
+}
 
 func invalid(field string, err error) error {
 	return problem.New(problem.Invalid, field, err.Error())

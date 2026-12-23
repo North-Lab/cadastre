@@ -88,8 +88,8 @@ type Entry struct {
 	SecretChanged bool `json:"secret_changed,omitempty"`
 	// Omitted says that Before, After or both were too large to keep.
 	Omitted bool `json:"omitted,omitempty"`
-	// Refused is why nothing was changed, or empty.
-	Refused string `json:"refused,omitempty"`
+	// Refused is why nothing was changed, or nil.
+	Refused *owners.Refusal `json:"refused,omitempty"`
 }
 
 // Query chooses entries. A field with its zero value chooses all of them.
@@ -142,7 +142,7 @@ func NewStore() *Store { return &Store{} }
 func (s *Store) Record(e Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.Refused != "" && s.hasRefused(e) {
+	if e.Refused != nil && s.hasRefused(e) {
 		return
 	}
 	for _, value := range []*json.RawMessage{&e.Before, &e.After} {
@@ -164,7 +164,7 @@ func (s *Store) hasRefused(wanted Entry) bool {
 		if age >= refusalInterval {
 			return false
 		}
-		if age >= 0 && e.Refused == wanted.Refused && e.Origin == wanted.Origin && e.Action == wanted.Action && e.Object == wanted.Object {
+		if age >= 0 && e.Refused != nil && e.Refused.Equal(*wanted.Refused) && e.Origin == wanted.Origin && e.Action == wanted.Action && e.Object == wanted.Object {
 			return true
 		}
 	}

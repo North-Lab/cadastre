@@ -59,8 +59,9 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	}
 	change, err := s.applyChange(entry)
 	if err != nil {
-		if reason, ok := refusedForItsOwner(err); ok {
-			record(audit.Entry{Object: before[0].object, Refused: reason})
+		var refused *owners.RefusedError
+		if errors.As(err, &refused) {
+			record(audit.Entry{Object: before[0].object, Refused: &refused.Refusal})
 		}
 		return change, err
 	}
@@ -91,12 +92,18 @@ func (s *replicatedState) prune(now time.Time) {
 	s.audit.Prune(now.Add(-retention.MaxAge()), retention.MaxSize())
 }
 
-func refusedForItsOwner(err error) (reason string, ok bool) {
+// unlessNotFound returns the error of a lookup, unless it only says that the
+// object does not exist. Any other one taken for that would make a false entry.
+func unlessNotFound(err error) error {
 	var refusal *problem.Problem
-	if !errors.As(err, &refusal) || refusal.Type != problem.NotOwner && refusal.Type != problem.ZoneHoldsOthers {
-		return "", false
+	if errors.As(err, &refusal) && refusal.Kind == problem.NotFound {
+		return nil
 	}
-	return refusal.Reason, true
+	if err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return errors.New("the audit history cannot read an object: " + err.Error())
+	}
+	return nil
 }
 
 func (e logEntry) action() string {
@@ -154,7 +161,10 @@ func (s *replicatedState) touchedInZones(change zones.Change) ([]audit.Object, e
 			break
 		}
 		touched := []audit.Object{zoneObject(*change.Zone)}
-		sets, _ := s.zones.RecordSets(change.Zone.ID)
+		sets, err := s.zones.RecordSets(change.Zone.ID)
+		if err := unlessNotFound(err); err != nil {
+			return nil, err
+		}
 		for _, set := range sets {
 			touched = append(touched, recordSetObject(set))
 		}
@@ -189,6 +199,9 @@ func (s *replicatedState) touchedWithTokens(change tokens.Change) ([]audit.Objec
 	}
 	touched := []audit.Object{tokenObject(*change.Token)}
 	existing, err := s.tokens.Token(change.Token.ID)
+	if err := unlessNotFound(err); err != nil {
+		return nil, err
+	}
 	if err != nil || change.Operation != tokens.ReplaceToken || existing.Name == change.Token.Name {
 		return touched, nil
 	}
@@ -279,7 +292,8 @@ var (
 )
 
 // held needs a case for each kind of object. The value has the fields that the
-// API shows, and every secret must stay out of it.
+// API shows, and every secret must stay out of it. Nodes with other fields keep
+// other histories, so new ones need the care that ADR 0016 describes.
 func (s *replicatedState) held(object audit.Object) (held, error) {
 	var value any
 	var secret string
@@ -325,7 +339,7 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		return held{}, fmt.Errorf("the audit history does not know the kind of object %q", object.Kind)
 	}
 	if err != nil {
-		return held{object: object}, nil
+		return held{object: object}, unlessNotFound(err)
 	}
 	encoded, err := json.Marshal(value)
 	return held{object, encoded, secret}, err

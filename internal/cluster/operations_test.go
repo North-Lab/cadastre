@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -19,6 +20,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -152,7 +154,7 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		if len(entries) == 0 || entries[len(entries)-1].ID != before+1 {
 			t.Fatalf("%s made no entry", action)
 		}
-		if last := entries[len(entries)-1]; last.Action != action || last.Object.Kind != step.kind || last.Refused != "" || last.Before == nil && last.After == nil {
+		if last := entries[len(entries)-1]; last.Action != action || last.Object.Kind != step.kind || last.Refused != nil || last.Before == nil && last.After == nil {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
@@ -232,7 +234,15 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"token":                  `"api_tokens":{"operation":"delete-token"}`,
 	} {
 		state := newState()
-		state.Apply(&raft.Log{Index: 1, Data: []byte(`{"time":"2027-01-01T00:00:00Z",` + change + `}`)})
+		data := []byte(`{"time":"2027-01-01T00:00:00Z",` + change + `}`)
+		var entry logEntry
+		if err := json.Unmarshal(data, &entry); err != nil {
+			t.Fatal(err)
+		}
+		if touched, err := state.touchedBy(entry); err == nil {
+			t.Errorf("without a known %s, the change touches %+v and gives no error", name, touched)
+		}
+		state.Apply(&raft.Log{Index: 1, Data: data})
 		if state.unreadable() == nil {
 			t.Errorf("without a known %s, the state goes on", name)
 		}
@@ -242,6 +252,18 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 	}
 	if _, err := newState().held(audit.Object{Kind: "lease", ID: "l"}); err == nil {
 		t.Error("an unknown kind of object has a value")
+	}
+}
+
+func TestOnlyAMissingObjectCountsAsNone(t *testing.T) {
+	t.Parallel()
+	if err := unlessNotFound(problem.New(problem.NotFound, "", "there is none")); err != nil {
+		t.Errorf("a missing object gives %v", err)
+	}
+	for _, failed := range []error{errors.New("broken"), problem.New(problem.Conflict, "", "broken")} {
+		if err := unlessNotFound(failed); err == nil || errors.As(err, new(*problem.Problem)) {
+			t.Errorf("the failed lookup %#v gives %#v, want an error that is no refusal", failed, err)
+		}
 	}
 }
 
