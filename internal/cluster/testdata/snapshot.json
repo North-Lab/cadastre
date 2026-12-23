@@ -23,4 +23,6 @@
 {"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},"api_tokens":[
 {"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"},
 {"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}
-]}
+],"identity":{"provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"],"owner":{"kind":"person","name":"https://id.example.com/#u1"}},"sessions":[
+{"id":"s3","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-31T00:00:00Z","hash":"bcf4be8a4afa78499beda62376ce87a72e7bb79e9437b45ac159d4bf5dc0d604"}
+]}}

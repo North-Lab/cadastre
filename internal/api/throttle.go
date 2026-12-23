@@ -1,9 +1,14 @@
 package api
 
 import (
+	"context"
+	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 const (
@@ -12,6 +17,49 @@ const (
 	longestDelay = time.Minute
 	forgetAfter  = 15 * time.Minute
 )
+
+// loginGuard lets one login at a time be checked, and delays the clients that
+// keep failing.
+type loginGuard struct {
+	// turn is a lock that a request can stop waiting for. It guards failures,
+	// which only a loginTurn may touch.
+	turn     chan struct{}
+	failures throttle
+}
+
+func newLoginGuard() *loginGuard {
+	return &loginGuard{turn: make(chan struct{}, 1), failures: throttle{}}
+}
+
+// enter takes the turn before it looks at the client's failures, so that logins
+// sent at the same time do not avoid the delay. Without an error, the caller
+// has the turn until it calls leave.
+func (g *loginGuard) enter(ctx context.Context, client netip.Addr) (*loginTurn, error) {
+	select {
+	case g.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, huma.Error503ServiceUnavailable("the login was given up before its turn came")
+	}
+	turn := &loginTurn{g, client}
+	if wait := g.failures.wait(client); wait > 0 {
+		turn.leave()
+		return nil, huma.ErrorWithHeaders(
+			huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"),
+			http.Header{"Retry-After": {retryAfter(wait)}})
+	}
+	return turn, nil
+}
+
+// loginTurn is one client's turn to have a login checked. Nothing may use it
+// after leave.
+type loginTurn struct {
+	guard  *loginGuard
+	client netip.Addr
+}
+
+func (t *loginTurn) failed()    { t.guard.failures.failed(t.client) }
+func (t *loginTurn) succeeded() { t.guard.failures.succeeded(t.client) }
+func (t *loginTurn) leave()     { <-t.guard.turn }
 
 // throttle delays the logins of a client that keeps failing. It counts each
 // client by itself, so a stranger's guesses do not keep the emergency admin
@@ -52,7 +100,9 @@ func (t throttle) succeeded(client netip.Addr) { delete(t, client) }
 // its /64. A whole network is often one /64, and counting it as one client
 // would let any device in it keep the emergency admin out. Checking one
 // password at a time still limits a device that changes its address.
-func clientOf(r *http.Request) netip.Addr {
-	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+func clientOf(remoteAddress string) netip.Addr {
+	from, _ := netip.ParseAddrPort(remoteAddress)
 	return from.Addr().Unmap()
 }
+
+func retryAfter(wait time.Duration) string { return strconv.Itoa(int(math.Ceil(wait.Seconds()))) }
