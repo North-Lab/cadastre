@@ -1,0 +1,294 @@
+package test
+
+import (
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+func listNodes(t *testing.T, node *harness.Node) []client.Node {
+	t.Helper()
+	response, err := node.AdminClient().ListNodesWithResponse(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.JSON200 == nil {
+		t.Fatalf("listing nodes answered %s: %s", response.Status(), response.Body)
+	}
+	return response.JSON200.Nodes
+}
+
+func follower(t *testing.T, nodes []*harness.Node) *harness.Node {
+	t.Helper()
+	for _, node := range nodes {
+		if s := status(t, node); s.LeaderId != nil && *s.LeaderId != s.NodeId {
+			return node
+		}
+	}
+	t.Fatal("no node follows another")
+	return nil
+}
+
+func TestThreeNodesGiveTheSameAnswers(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	zone := createZone(t, first, client.ZoneSettings{Name: "home.example"})
+	createRecordSet(t, first, zone.Id, recordSet("before.home.example", "A", 60, "192.0.2.100"))
+	nodes := []*harness.Node{first}
+	for _, id := range []string{"node-2", "node-3"} {
+		node := harness.StartJoined(t, harness.NewClusterConfig(t, id), nodes[len(nodes)-1])
+		if got := resolve(t, node, "before.home.example."); len(got) != 1 {
+			t.Errorf("%s was ready and answered %q for a name from before it joined", id, got)
+		}
+		nodes = append(nodes, node)
+	}
+
+	// Each node takes a change, and has it when the call returns.
+	for i, node := range nodes {
+		name := fmt.Sprintf("n%d.home.example", i)
+		createRecordSet(t, node, zone.Id, recordSet(name, "A", 60, fmt.Sprintf("192.0.2.%d", i+1)))
+		if got := resolve(t, node, name+"."); len(got) != 1 {
+			t.Errorf("node %d answered %q for the name that it had just taken", i+1, got)
+		}
+	}
+	_, tool := createUpdateKey(t, nodes[1], client.NewUpdateKey{Name: "tool", Zones: []string{"home.example"}})
+	for i, node := range nodes {
+		name := fmt.Sprintf("u%d.home.example.", i)
+		waitForSame(t, nodes, func(n *harness.Node) any { keys, _ := listUpdateKeys(t, n); return keys })
+		tool.update(t, node, "an update to "+name, updateOf("home.example.", addA(name, byte(50+i))), codeSuccess)
+		if got := resolve(t, node, name); len(got) != 1 {
+			t.Errorf("node %d answered %q for the name of the update that it had just taken", i+1, got)
+		}
+	}
+
+	waitForSame(t, nodes, func(n *harness.Node) any { return listRecordSets(t, n, zone.Id) })
+	waitForSame(t, nodes, func(n *harness.Node) any { return serial(t, n, zone.Id) })
+	waitForSame(t, nodes, func(n *harness.Node) any {
+		return show(ask(t, n, "udp", question{name: "home.example.", recordType: dnsmessage.TypeSOA}).Answers)
+	})
+	waitForSame(t, nodes, func(n *harness.Node) any { return auditHistory(t, n, client.ListAuditHistoryParams{}) })
+	if sets := listRecordSets(t, nodes[2], zone.Id); len(sets) != 7 {
+		t.Errorf("the cluster has %d record sets, want 7", len(sets))
+	}
+	waitForSame(t, nodes, func(n *harness.Node) any { return listNodes(t, n) })
+	want := []client.Node{}
+	for i, node := range nodes {
+		want = append(want, client.Node{Id: fmt.Sprintf("node-%d", i+1), Address: &node.ClusterAddress, State: client.Active})
+	}
+	if got := listNodes(t, first); !reflect.DeepEqual(got, want) {
+		t.Errorf("the nodes are %+v, want %+v", got, want)
+	}
+
+	// It may come back at another address.
+	nodes[1].Config.Set("cluster.address", "127.0.0.1:0")
+	nodes[1].Restart()
+	if got := listNodes(t, nodes[1]); deref(got[1].Address) != nodes[1].ClusterAddress || got[1].State != client.Active {
+		t.Errorf("after a move of node 2 the nodes are %+v", got)
+	}
+	if got := resolve(t, nodes[1], "n2.home.example."); len(got) != 1 {
+		t.Errorf("a node that restarted answered %q", got)
+	}
+}
+
+// waitForSame waits for the followers, which can hear of a change after the call
+// that made it on another node.
+func waitForSame(t *testing.T, nodes []*harness.Node, read func(*harness.Node) any) {
+	t.Helper()
+	harness.Eventually(t, func() error {
+		want := read(nodes[0])
+		for i, node := range nodes[1:] {
+			if got := read(node); !reflect.DeepEqual(got, want) {
+				return fmt.Errorf("node %d has %+v\nnode 1 has %+v", i+2, got, want)
+			}
+		}
+		return nil
+	})
+}
+
+func TestRefusedChangeOnAFollowerSaysWhy(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 2)
+	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	node := follower(t, nodes)
+	createZone(t, node, client.ZoneSettings{Name: "other.example"})
+	response, err := writer(t, node, "tool").DeleteZoneWithResponse(t.Context(), zone.Id, nil)
+	requireStatus(t, "deleting another's zone on a follower", http.StatusConflict, "belongs to the emergency admin")(response, err)
+}
+
+func TestJoinTokenLetsOneNodeIn(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	refused := func(what string, config *harness.Config, token, reason string) {
+		t.Helper()
+		result := harness.RunJoin(t, config, first, token)
+		if result.Code != 1 || !strings.Contains(result.Stderr, reason) {
+			t.Errorf("%s: exit code %d, %q, want %q", what, result.Code, result.Stderr, reason)
+		}
+		if strings.Contains(result.Stderr, token) && token != "" {
+			t.Errorf("%s: the message has the token", what)
+		}
+	}
+	token := first.NewJoinToken()
+
+	otherKey := harness.NewClusterConfig(t, "node-2")
+	otherKey.WriteFile(t, "encryption.key", testSecret(9))
+	refused("another encryption key", otherKey, token.Value, "the encryption key of the new node is not that of the cluster")
+	refused("no token", harness.NewClusterConfig(t, "node-2"), "", "this is not a join token")
+	refused("the ID of another node", harness.NewClusterConfig(t, "node-1"), token.Value, "already has a node")
+	stranger := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	refused("the token of another cluster", harness.NewClusterConfig(t, "node-2"), stranger.NewJoinToken().Value, "not of the cluster that the join token is for")
+
+	// None of those used the token up.
+	if result := harness.RunJoin(t, harness.NewClusterConfig(t, "node-2"), first, token.Value); result.Code != 0 {
+		t.Fatalf("joining exited with %d: %s", result.Code, result.Stderr)
+	}
+	refused("a used token", harness.NewClusterConfig(t, "node-3"), token.Value, "is unknown, was used or has expired")
+	nodes := listNodes(t, first)
+	if len(nodes) != 2 || nodes[1].State != client.Joined || nodes[1].Address != nil {
+		t.Errorf("before the new node starts, the nodes are %+v", nodes)
+	}
+
+	deleted := first.NewJoinToken()
+	response, err := first.AdminClient().DeleteJoinTokenWithResponse(t.Context(), deleted.Id)
+	requireStatus(t, "deleting a join token", http.StatusNoContent, "")(response, err)
+	refused("a deleted token", harness.NewClusterConfig(t, "node-3"), deleted.Value, "is unknown, was used or has expired")
+
+	history := auditHistory(t, first, client.ListAuditHistoryParams{})
+	var joined *client.AuditEntry
+	for _, entry := range history.Entries {
+		if entry.Action == "join-node" && entry.Object.Kind == "node" {
+			joined = &entry
+		}
+	}
+	if joined == nil || joined.Route != "join" || joined.Writer.Kind != "join-token" || joined.Writer.Name != token.Id || deref(joined.Object.Id) != "node-2" {
+		t.Errorf("the entry of the new node is %+v", joined)
+	}
+}
+
+func TestNodeCannotJoinWithAUsedDataDirectory(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	config := harness.NewClusterConfig(t, "node-2")
+	harness.Start(t, config).Stop()
+	if result := harness.RunJoin(t, config, first, first.NewJoinToken().Value); result.Code != 1 || !strings.Contains(result.Stderr, "already holds a node") {
+		t.Errorf("exit code %d: %s", result.Code, result.Stderr)
+	}
+}
+
+func TestRemovedNodeStopsAndNeedsANewToken(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 3)
+	createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	remove := func(what string, through *harness.Node, id string, status int, reason string) {
+		t.Helper()
+		response, err := through.AdminClient().RemoveNodeWithResponse(t.Context(), id)
+		requireStatus(t, what, status, reason)(response, err)
+	}
+	remove("removing an unknown node", nodes[1], "node-9", http.StatusNotFound, "there is no node")
+
+	// One that is off hears nothing, and finds out when it starts.
+	nodes[2].Stop()
+	remove("removing a node that is off, through a follower", nodes[1], "node-3", http.StatusNoContent, "")
+	result := harness.Run(t, "", "serve", "-bootstrap", nodes[2].Config.Write(t))
+	if result.Code != 1 || !strings.Contains(result.Stderr, "removed from the cluster") {
+		t.Errorf("the removed node exited with %d: %s", result.Code, result.Stderr)
+	}
+
+	again := harness.NewClusterConfig(t, "node-3")
+	third := harness.StartJoined(t, again, nodes[0])
+	if got := listZones(t, third); len(got) != 1 {
+		t.Errorf("the node that joined again has the zones %+v", got)
+	}
+
+	// The leader can be removed too, and through itself.
+	leader := *status(t, third).LeaderId
+	running := map[string]*harness.Node{"node-1": nodes[0], "node-2": nodes[1], "node-3": third}
+	remove("removing the leader", running[leader], leader, http.StatusNoContent, "")
+	if code := running[leader].RequireExit(); code != 1 {
+		t.Errorf("the removed leader exited with %d", code)
+	}
+	delete(running, leader)
+	for id, node := range running {
+		createZone(t, node, client.ZoneSettings{Name: id + ".example"})
+		if got := listNodes(t, node); len(got) != 2 {
+			t.Errorf("%s has the nodes %+v", id, got)
+		}
+	}
+}
+
+func TestLastWorkingNodesCannotBeRemoved(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 1)
+	remove := func(node *harness.Node, id, reason string) {
+		t.Helper()
+		response, err := node.AdminClient().RemoveNodeWithResponse(t.Context(), id)
+		requireStatus(t, "removing "+id, http.StatusConflict, reason)(response, err)
+	}
+	remove(nodes[0], "node-1", "only node")
+	nodes = append(nodes, harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), nodes[0]))
+	nodes = append(nodes, harness.StartJoined(t, harness.NewClusterConfig(t, "node-3"), nodes[0]))
+	nodes[2].Kill()
+	remove(nodes[0], "node-2", "too few of the others")
+}
+
+func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 2)
+	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	createRecordSet(t, nodes[0], zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
+	nodes[1].Kill()
+	harness.Eventually(t, func() error {
+		if s := status(t, nodes[0]); s.LeaderId != nil || len(s.Nodes) != 2 {
+			return fmt.Errorf("status %+v, want two nodes and no leader", s)
+		}
+		return nil
+	})
+	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
+	requireStatus(t, "health", http.StatusOK, "")(health, err)
+	if got := resolve(t, nodes[0], "www.home.example."); len(got) != 1 {
+		t.Errorf("without quorum the node answers %q", got)
+	}
+	response, err := nodes[0].AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "new.example"})
+	requireStatus(t, "a change without quorum", http.StatusServiceUnavailable, "unavailable")(response, err)
+
+	// After a start it cannot tell which changes on its disk are committed.
+	nodes[0].Stop()
+	nodes[0].StartUnready()
+	zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
+	requireStatus(t, "zones of a node that has not loaded its state", http.StatusServiceUnavailable, "")(zones, err)
+	unchecked, err := nodes[0].Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
+	requireStatus(t, "a token on such a node", http.StatusServiceUnavailable, "the node cannot check API tokens now")(unchecked, err)
+}
+
+func TestNodeCanGetAnAddressForOthersLater(t *testing.T) {
+	t.Parallel()
+	config := harness.NewClusterConfig(t, "node-1")
+	reachable := harness.NewClusterConfig(t, "node-1")
+	config.Unset("cluster.address")
+	first := harness.Start(t, config)
+	response, err := first.AdminClient().CreateJoinTokenWithResponse(t.Context(), client.JoinTokenSettings{})
+	requireStatus(t, "a join token of a node without an address", http.StatusConflict, "cluster.address")(response, err)
+	createZone(t, first, client.ZoneSettings{Name: "home.example"})
+
+	config.Set("cluster.address", "127.0.0.1:0")
+	first.Restart()
+	reachable.Set("node.id", "node-2")
+	second := harness.StartJoined(t, reachable, first)
+	if got := listZones(t, second); len(got) != 1 {
+		t.Errorf("the new node has the zones %+v", got)
+	}
+
+	second.Stop()
+	reachable.Unset("cluster.address")
+	result := harness.Run(t, "", "serve", "-bootstrap", reachable.Write(t))
+	if result.Code != 1 || !strings.Contains(result.Stderr, "cluster.address: required") {
+		t.Errorf("without its address the node exited with %d: %s", result.Code, result.Stderr)
+	}
+}

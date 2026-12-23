@@ -21,7 +21,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -135,6 +137,16 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		change.Operation = operation
 		return logEntry{Identity: &change}
 	}
+	certificate, _, err := link.NewAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeChange := func(operation nodes.Operation, id, token string) logEntry {
+		return logEntry{Nodes: &nodes.Change{
+			Operation: operation, Authority: &nodes.Authority{Certificate: certificate, SealedKey: "sealed"},
+			Node: &nodes.Node{ID: id}, Token: &nodes.JoinToken{ID: token, Hash: "hash-of-" + token, ExpiresAt: at.Add(time.Hour)},
+		}}
+	}
 	covered := map[string]bool{}
 	for _, step := range []struct {
 		from  audit.Origin
@@ -200,23 +212,33 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, session(identity.DeleteSession), audit.Session},
 		{other, provider(identity.TakeOverProvider, "b"), audit.IdentityProvider},
 		{other, provider(identity.DeleteProvider, "b"), audit.IdentityProvider},
+		{origin, nodeChange(nodes.CreateAuthority, "node-1", ""), audit.Node},
+		{origin, nodeChange(nodes.CreateJoinToken, "", "a"), audit.JoinToken},
+		{origin, nodeChange(nodes.DeleteJoinToken, "", "a"), audit.JoinToken},
+		{origin, nodeChange(nodes.CreateJoinToken, "", "b"), audit.JoinToken},
+		{origin, nodeChange(nodes.JoinNode, "node-2", "b"), audit.JoinToken},
+		{origin, nodeChange(nodes.RemoveNode, "node-2", ""), audit.Node},
 	} {
 		action := step.entry.action()
 		covered[action] = true
 		step.entry.Origin, step.entry.Time = step.from, at
 		before := state.audit.Snapshot().LastID
+		wanted := uint64(1)
+		if action == string(nodes.CreateAuthority) || action == string(nodes.JoinNode) {
+			wanted = 2
+		}
 		if err := applyEntry(t, state, step.entry); err != nil {
 			t.Fatalf("%s: %v", action, err)
 		}
 		entries := state.audit.Snapshot().Entries
-		if len(entries) == 0 || entries[len(entries)-1].ID != before+1 {
-			t.Fatalf("%s made no entry", action)
+		if len(entries) == 0 || entries[len(entries)-1].ID != before+wanted {
+			t.Fatalf("%s did not make %d entries", action, wanted)
 		}
 		if last := entries[len(entries)-1]; last.Action != action || last.Object.Kind != step.kind || last.Refused != nil || last.Before == nil && last.After == nil {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
-	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../updatekeys"), operationsIn(t, "../identity")) {
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../updatekeys"), operationsIn(t, "../identity"), operationsIn(t, "../nodes")) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
@@ -298,6 +320,8 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"record set":                 `"zones":{"operation":"create-record-set"}`,
 		"upstream":                   `"settings":{"operation":"delete-upstream"}`,
 		"forwarding rule":            `"settings":{"operation":"delete-forwarding-rule"}`,
+		"operation on a node":        `"nodes":{"operation":"rename-node","node":{"id":"n"}}`,
+		"node":                       `"nodes":{"operation":"remove-node"}`,
 		"token":                      `"api_tokens":{"operation":"delete-token"}`,
 	} {
 		state := newState()

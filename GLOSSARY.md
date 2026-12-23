@@ -30,6 +30,10 @@ _Avoid_: config file, settings file
 A short-lived, single-use secret that lets one new **Node** into a **Cluster**.
 _Avoid_: invite, cluster key
 
+**Cluster CA**:
+The certificate authority inside a **Cluster**, whose certificates only its **Nodes** have. The API's certificate is another one, from the operator.
+_Avoid_: internal CA, root certificate
+
 **Snapshot**:
 A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
 _Avoid_: backup, dump, export

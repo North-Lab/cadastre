@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"go.etcd.io/bbolt"
@@ -23,6 +27,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
@@ -36,6 +41,9 @@ const (
 	snapshotsRetained = 2
 	applyTimeout      = 10 * time.Second
 	clockTolerance    = time.Minute
+	transportTimeout  = 10 * time.Second
+	loadTimeout       = time.Minute
+	forwardTimeout    = 15 * time.Second
 )
 
 var (
@@ -43,6 +51,9 @@ var (
 	ErrOtherNode = errors.New("the data directory belongs to another node")
 	// ErrUnavailable means that the cluster cannot take the request now.
 	ErrUnavailable = errors.New("the cluster is unavailable")
+
+	// ErrNoAddress means that a node of a larger cluster has no address for the others.
+	ErrNoAddress = errors.New("required, because the node belongs to a cluster with others")
 
 	errLoading = fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
 )
@@ -56,6 +67,18 @@ type Node struct {
 	secrets *sealed.Box
 	log     *slog.Logger
 	ready   atomic.Bool
+
+	// link is nil for a node that others cannot reach.
+	link      *link.Link
+	requester *http.Client
+	// stop ends what runs beside Raft.
+	stop func()
+
+	rosterLock sync.Mutex
+	// roster is nil while the cluster has no certificate authority.
+	roster      *savedRoster
+	removed     chan struct{}
+	removedOnce sync.Once
 }
 
 type Status struct {
@@ -65,9 +88,51 @@ type Status struct {
 	NodeIDs  []string
 }
 
+type Options struct {
+	DataDir string
+	ID      string
+	Secrets *sealed.Box
+	Log     *slog.Logger
+	// Listener is where other nodes reach this one. The node closes it. Without
+	// one, the node can only be a cluster of one.
+	Listener net.Listener
+}
+
 // Open starts the node on its data directory. An empty directory becomes a new
 // cluster of one.
-func Open(dataDir, id string, secrets *sealed.Box, log *slog.Logger) (*Node, error) {
+func Open(options Options) (node *Node, err error) {
+	n := &Node{
+		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
+		state: newReplicatedState(options.Log), removed: make(chan struct{}), stop: func() {},
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, n.Close())
+		}
+	}()
+	if options.Listener != nil {
+		n.link = link.New(options.Listener, options.Log)
+	}
+	if n.store, err = openStore(options.DataDir); err != nil {
+		return nil, err
+	}
+	if n.roster, err = readRoster(n.store); err != nil {
+		return nil, err
+	}
+	if err := n.useRoster(); err != nil {
+		return nil, err
+	}
+	n.state.nodesChanged = n.nodesChanged
+	if err := n.startRaft(options.DataDir); err != nil {
+		return nil, err
+	}
+	if n.link != nil {
+		n.startRequests()
+	}
+	return n, nil
+}
+
+func openStore(dataDir string) (*raftboltdb.BoltStore, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -79,77 +144,103 @@ func Open(dataDir, id string, secrets *sealed.Box, log *slog.Logger) (*Node, err
 	if errors.Is(err, bbolterrors.ErrTimeout) {
 		return nil, fmt.Errorf("%s is in use by another process", dataDir)
 	}
-	if err != nil {
-		return nil, err
-	}
-	state := newReplicatedState(log)
-	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
-	if err != nil {
-		store.Close()
-		return nil, err
-	}
-	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state, secrets: secrets, log: log}, nil
+	return store, err
 }
 
-func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, state raft.FSM, log *slog.Logger) (*raft.Raft, error) {
+func (n *Node) startRaft(dataDir string) error {
 	config := raft.DefaultConfig()
-	config.LocalID = id
-	config.Logger = raftLogger(log)
+	config.LocalID = n.id
+	config.Logger = raftLogger(n.log)
 
 	snapshots, err := raft.NewFileSnapshotStoreWithLogger(dataDir, snapshotsRetained, config.Logger)
 	if err != nil {
-		return nil, err
-	}
-	// Nodes cannot join each other yet, so Raft opens no port, and the cluster's
-	// configuration on disk holds the node ID as a stand-in address. A node opened
-	// with a real transport still leads its cluster of one, whatever address is
-	// stored, and raft.AddVoter with its own ID then replaces the address. Joining
-	// must do that before it adds a second node, which would dial the stand-in.
-	address, transport := raft.NewInmemTransport(raft.ServerAddress(id))
-
-	exists, err := raft.HasExistingState(store, store, snapshots)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		alone := raft.Configuration{Servers: []raft.Server{{ID: id, Address: address}}}
-		if err := raft.BootstrapCluster(config, store, store, snapshots, transport, alone); err != nil {
-			return nil, fmt.Errorf("creating the cluster: %w", err)
-		}
-	}
-	r, err := raft.NewRaft(config, state, store, store, snapshots, transport)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkIdentity(r, dataDir, id); err != nil {
-		return nil, errors.Join(err, r.Shutdown().Error())
-	}
-	return r, nil
-}
-
-func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
-	configuration := r.GetConfiguration()
-	if err := configuration.Error(); err != nil {
 		return err
 	}
-	servers := configuration.Configuration().Servers
+	address, transport := n.transport(config.Logger)
+	exists, err := raft.HasExistingState(n.store, n.store, snapshots)
+	if err != nil {
+		return err
+	}
+	// A node that has just joined waits for the leader to send it everything.
+	if !exists && n.roster == nil {
+		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
+		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
+			return fmt.Errorf("creating the cluster: %w", err)
+		}
+	}
+	if n.raft, err = raft.NewRaft(config, n.state, n.store, n.store, snapshots, transport); err != nil {
+		return err
+	}
+	return n.checkIdentity(dataDir)
+}
+
+// transport opens no port for a node that others cannot reach. Its ID stands in for
+// the address then, which gives way to a real one once the node has that.
+func (n *Node) transport(log hclog.Logger) (raft.ServerAddress, raft.Transport) {
+	if n.link == nil {
+		return raft.NewInmemTransport(raft.ServerAddress(n.id))
+	}
+	transport := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
+		Stream: raftStream{n.link.Raft(), n.link}, MaxPool: 3, Timeout: transportTimeout, Logger: log, MsgpackUseNewTimeFormat: true,
+	})
+	return raft.ServerAddress(n.link.Address()), transport
+}
+
+type raftStream struct {
+	net.Listener
+	link *link.Link
+}
+
+func (s raftStream) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return s.link.Dial(ctx, link.Raft, string(address))
+}
+
+func (n *Node) startRequests() {
+	n.requester = newRequester(func(ctx context.Context, address string) (net.Conn, error) {
+		return n.link.Dial(ctx, link.Requests, address)
+	})
+	server := n.serveRequests()
+	ctx, cancel := context.WithCancel(context.Background())
+	var watching sync.WaitGroup
+	watching.Go(func() { n.watch(ctx) })
+	n.stop = func() {
+		cancel()
+		server.Close()
+		watching.Wait()
+		n.requester.CloseIdleConnections()
+	}
+}
+
+func (n *Node) checkIdentity(dataDir string) error {
+	servers := n.servers()
+	if n.roster != nil {
+		if self, ok := n.roster.Numbered(n.roster.Self); ok && self.ID != string(n.id) {
+			return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, self.ID, n.id)
+		}
+		if n.link == nil && len(n.roster.Nodes) > 1 {
+			return ErrNoAddress
+		}
+		return nil
+	}
 	if len(servers) == 0 {
 		return fmt.Errorf("the first start in %s did not finish; empty the directory and start again", dataDir)
 	}
 	for _, server := range servers {
-		if server.ID == id {
+		if server.ID == n.id {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, servers[0].ID, id)
+	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, servers[0].ID, n.id)
 }
 
 // WaitUntilReady returns once the node has applied every change that was
 // committed before it started. Raft names a leader earlier than that, while
-// the changes on disk are still missing from the state. Only a leader can
-// become ready, which is enough for a cluster of one (ADR 0002). A node that
-// cannot read one of the changes never becomes ready, and gets an error, and so
-// does one that cannot decrypt a secret.
+// the changes on disk are still missing from the state. Any other node asks the
+// leader how far it has to come, because it cannot know that itself (ADR 0002).
+// A node that cannot read one of the changes never becomes ready, and gets an
+// error, and so does one that cannot decrypt a secret or was removed.
 func (n *Node) WaitUntilReady(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
@@ -158,26 +249,78 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 	})
 	n.raft.RegisterObserver(observer)
 	defer n.raft.DeregisterObserver(observer)
+	var last string
 	for {
-		if leader := n.Status().LeaderID; leader != "" {
-			err := n.raft.Barrier(0).Error()
-			if err == nil {
-				if err := n.state.unreadable(); err != nil {
-					return err
-				}
-				if err := n.checkSecrets(); err != nil {
-					return err
-				}
-				n.ready.Store(true)
-				return nil
+		err := n.load(ctx)
+		if unreadable := n.state.unreadable(); unreadable != nil {
+			return unreadable
+		}
+		if err == nil {
+			if err := n.checkSecrets(); err != nil {
+				return err
 			}
-			n.log.Warn("the node cannot load its state yet, and tries again when the leader changes", "leader", leader, "error", err)
+			n.ready.Store(true)
+			return nil
+		}
+		if errors.Is(err, ErrRemoved) || n.isRemoved() {
+			return ErrRemoved
+		}
+		if text := err.Error(); text != last && ctx.Err() == nil && !errors.Is(err, errNoLeader) {
+			n.log.Warn("the node cannot load its state yet, and tries again", "error", err)
+			last = text
+		}
+		var again <-chan time.Time
+		if n.link != nil {
+			again = time.After(retryInterval)
 		}
 		select {
 		case <-changes:
+		case <-again:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// load returns once the state has every change that is committed now.
+func (n *Node) load(ctx context.Context) error {
+	if n.raft.State() == raft.Leader {
+		if err := n.raft.Barrier(0).Error(); err != nil {
+			return err
+		}
+		return n.announceAddress()
+	}
+	if n.link == nil {
+		return errNoLeader
+	}
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	return n.catchUp(ctx)
+}
+
+// announceAddress replaces the address that a node had when it started its cluster,
+// before another node dials that.
+func (n *Node) announceAddress() error {
+	if n.link == nil {
+		return nil
+	}
+	for _, server := range n.servers() {
+		if server.ID == n.id && string(server.Address) != n.link.Address() {
+			return n.raft.AddVoter(n.id, raft.ServerAddress(n.link.Address()), 0, applyTimeout).Error()
+		}
+	}
+	return nil
+}
+
+// Removed is closed once the node knows that it was removed from the cluster.
+func (n *Node) Removed() <-chan struct{} { return n.removed }
+
+func (n *Node) isRemoved() bool {
+	select {
+	case <-n.removed:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -366,11 +509,10 @@ func (n *Node) commit(entry logEntry) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	future := n.raft.Apply(encoded, applyTimeout)
-	if err := future.Error(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	applied, err := n.propose(encoded)
+	if err != nil {
+		return nil, err
 	}
-	applied := future.Response().(result)
 	return applied.change, applied.err
 }
 
@@ -388,5 +530,16 @@ func (n *Node) Status() Status {
 }
 
 func (n *Node) Close() error {
-	return errors.Join(n.raft.Shutdown().Error(), n.store.Close())
+	n.stop()
+	var failed []error
+	if n.raft != nil {
+		failed = append(failed, n.raft.Shutdown().Error())
+	}
+	if n.link != nil {
+		failed = append(failed, n.link.Close())
+	}
+	if n.store != nil {
+		failed = append(failed, n.store.Close())
+	}
+	return errors.Join(failed...)
 }

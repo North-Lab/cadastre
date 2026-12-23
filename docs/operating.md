@@ -1,6 +1,6 @@
 # Operating Cadastre
 
-A node runs as a cluster of one. It answers DNS for the zones you create through its management API, and asks the upstreams you choose for every other name.
+A node starts as a cluster of one, and [others can join it](#run-three-nodes). It answers DNS for the zones you create through its management API, and asks the upstreams you choose for every other name.
 
 ## Start a node
 
@@ -42,11 +42,13 @@ You supply every secret that a node needs to start. Cadastre never generates or 
 
 5. Run `cadastre serve`, or `cadastre serve -bootstrap FILE` for a file elsewhere.
 
+To let other nodes join later, add `cluster.address` as in [Run three nodes](#run-three-nodes).
+
 Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addresses may ask at first; see [Choose who may ask](#choose-who-may-ask).
 
 ## The bootstrap file
 
-Every setting is required, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -56,13 +58,75 @@ Every setting is required, and every path is absolute. An unknown or invalid set
 | `api.listen` | IP addresses and ports for the API, such as `192.0.2.1:8443` or `[::]:8443`. Names are not accepted, because a node must start without DNS. |
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
+| `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
+
+## Run three nodes
+
+Three nodes keep taking changes when one of them is lost. Two are no safer than one for changes, because both are needed. Every node answers DNS and serves the API, and any of them takes a change: it passes it to the leader, and has it itself when the answer comes.
+
+1. Give the first node an address for the others in its bootstrap file, and restart it. A node that already has zones keeps them:
+
+   ```toml
+   [cluster]
+   address = "192.0.2.1:8444"
+   ```
+
+2. On the new machine, write a [bootstrap file](#the-bootstrap-file) with its own `node.id`, addresses and `cluster.address`. Copy the encryption key from the first node: it must be the same on all of them. The certificate can differ, and so can the emergency admin's password. Do not run `cadastre serve` yet, because that would make a cluster of its own.
+3. Create a join token on a node of the cluster. It works once, for an hour, or for as many minutes as `valid_minutes` says, up to 1440:
+
+   ```sh
+   curl --user admin --json '{}' https://dns-1.example.com:8443/v1/join-tokens
+   ```
+
+4. On the new machine, join through the `cluster.address` of any node. The command asks for the token, or reads it from a pipe. It needs no DNS. Run it as the user that the service runs as, because it writes to `data_dir`:
+
+   ```sh
+   cadastre join 192.0.2.1:8444
+   cadastre serve
+   ```
+
+The new node answers DNS once it has everything that the cluster has. Repeat steps 2 to 4 for the third node. To see all of them:
+
+```sh
+curl --user admin https://dns-1.example.com:8443/v1/nodes
+```
+
+| `state` | Meaning |
+|---|---|
+| `joined` | The node has used its token, and has not started yet. |
+| `catching-up` | It is getting the cluster's state, and does not answer yet. |
+| `active` | It counts for the quorum, whether it can be reached now or not. |
+
+**What the port needs.** The nodes must reach each other's `cluster.address` over TCP, and nobody else has to. They use certificates from the cluster's own CA, which renew by themselves, and refuse everyone else. The clocks of the nodes may not differ by more than a month.
+
+**The token** names the cluster. The new node checks that it talks to that cluster before it sends the token. A token matches `cadastre_join_[A-Z2-7]{26}_[A-Z2-7]{52}` for a secret scanner. `GET /v1/join-tokens` lists those that still work, and `DELETE /v1/join-tokens/JOIN_TOKEN_ID` ends one early.
+
+**If joining fails,** the message says why, and the token still works unless the cluster had accepted the node. If the answer was lost after that, the node is in the list as `joined`: remove it, and join again with a new token and an empty `data_dir`.
+
+**Remove a node** with a request to any node, also to the one that goes:
+
+```sh
+curl --user admin -X DELETE https://dns-1.example.com:8443/v1/nodes/dns-3
+```
+
+It then stops, and `cadastre serve` exits with an error each time it is started. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it.
+
+Removing a node does not protect against someone who has stolen its disk with the encryption key. Build a new cluster with another encryption key then.
+
+**Move a node** to another address by changing `cluster.address` and restarting it, one node at a time, while the others run. With only two nodes that does not work, because neither can make changes without the other: remove the one that moves, and join it again.
+
+**Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
+
+**Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
 
 ## The encryption key
 
 A node that cannot decrypt the secrets in `data_dir` stops with a message that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
 
-To change the key while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without update keys has no secrets to decrypt, so it accepts any key.
+To change the key of a node that never made a join token, while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without secrets to decrypt accepts any key.
+
+Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed.
 
 ## Renew the certificate
 
@@ -356,7 +420,7 @@ external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc
 
 ## See who changed what
 
-The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
+The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, `join` for a [node that joined](#run-three-nodes), whose writer is its join token, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
 
 ```sh
 curl --user admin "$api/audit-history?object=www.home.example"
@@ -771,4 +835,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

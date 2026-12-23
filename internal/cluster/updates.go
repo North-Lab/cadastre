@@ -112,6 +112,11 @@ func (n *Node) secretOf(key updatekeys.Key) ([]byte, error) {
 
 // checkSecrets finds a secret that this node cannot decrypt.
 func (n *Node) checkSecrets() error {
+	if sealedKey := n.state.nodes.Roster().Authority.SealedKey; sealedKey != "" {
+		if _, err := n.secrets.Open(authorityKeySecret, sealedKey); err != nil {
+			return fmt.Errorf("the key of the cluster's certificate authority: %w", err)
+		}
+	}
 	for _, key := range n.state.updateKeys.Keys() {
 		if _, err := n.secretOf(key); err != nil {
 			return err

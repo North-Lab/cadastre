@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -38,16 +39,21 @@ type replicatedState struct {
 	tokens     *tokens.Store
 	updateKeys *updatekeys.Store
 	identity   *identity.Store
+	nodes      *nodes.Store
 	audit      *audit.Store
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
+	progress   *progress
+	// nodesChanged is called after each change to the nodes. It can be nil.
+	nodesChanged func()
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), audit: audit.NewStore(),
+		log: log, progress: newProgress(),
 	}
 }
 
@@ -77,6 +83,7 @@ type logEntry struct {
 	UpdateKeys *updatekeys.Change `json:"update_keys,omitempty"`
 	Update     *signedUpdate      `json:"update,omitempty"`
 	Identity   *identity.Change   `json:"identity,omitempty"`
+	Nodes      *nodes.Change      `json:"nodes,omitempty"`
 	Login      *login             `json:"login,omitempty"`
 }
 
@@ -94,10 +101,23 @@ type snapshot struct {
 	Tokens     tokens.Snapshot     `json:"api_tokens"`
 	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
 	Identity   identity.Snapshot   `json:"identity,omitzero"`
+	Nodes      nodes.Snapshot      `json:"nodes,omitzero"`
 	Audit      audit.Snapshot      `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
+	applied := s.applyLog(log)
+	s.progress.record(log.Index, applied)
+	return applied
+}
+
+func (s *replicatedState) reportNodes() {
+	if s.nodesChanged != nil {
+		s.nodesChanged()
+	}
+}
+
+func (s *replicatedState) applyLog(log *raft.Log) result {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
@@ -155,6 +175,9 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 		return applied.outcome, err
 	case entry.Identity != nil:
 		return s.identity.Apply(entry.Writer, *entry.Identity)
+	case entry.Nodes != nil:
+		defer s.reportNodes()
+		return s.nodes.Apply(*entry.Nodes, entry.Time)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -242,7 +265,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 func (s *replicatedState) current() snapshot {
 	return snapshot{
 		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
-		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot(),
+		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.audit.Snapshot(),
 	}
 }
 
@@ -261,7 +284,8 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr); err != nil {
+	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes)
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr); err != nil {
 		return err
 	}
 	replaceZones()
@@ -271,8 +295,10 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceTokens()
 	replaceUpdateKeys()
 	replaceIdentity()
+	replaceNodes()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
+	s.reportNodes()
 	return nil
 }
 
