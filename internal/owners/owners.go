@@ -8,7 +8,7 @@ import (
 )
 
 // Kind is an open set. A node must load and show an owner whose kind it does
-// not know, so nothing may refuse one (ADR 0012).
+// not know, so nothing may refuse one (ADR 0013).
 type Kind string
 
 const (

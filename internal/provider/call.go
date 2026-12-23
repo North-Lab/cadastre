@@ -18,13 +18,23 @@ import (
 type refusal struct {
 	status  int
 	problem client.ErrorModel
+	// hint is what to do about it in OpenTofu, or empty.
+	hint string
 }
 
 func (r *refusal) Error() string {
+	reason := http.StatusText(r.status)
 	if r.problem.Detail != nil {
-		return *r.problem.Detail
+		reason = *r.problem.Detail
 	}
-	return http.StatusText(r.status)
+	return r.withHint(reason)
+}
+
+func (r *refusal) withHint(reason string) string {
+	if r.hint == "" {
+		return reason
+	}
+	return reason + ". " + r.hint
 }
 
 // object is what the API answers with. isComplete needs a case for each.
@@ -90,13 +100,10 @@ func read(response *http.Response, err error) ([]byte, error) {
 		response.Body.Close()
 		return nil, errExists
 	}
-	return readWithStatus(successes[method], response, nil)
+	return readWithStatus(successes[method], response)
 }
 
-func readWithStatus(success int, response *http.Response, err error) ([]byte, error) {
-	if err != nil {
-		return nil, err
-	}
+func readWithStatus(success int, response *http.Response) ([]byte, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -129,7 +136,7 @@ func report(diags *diag.Diagnostics, summary string, err error) {
 	for _, fault := range *refused.problem.Errors {
 		reason := refused.Error()
 		if fault.Message != nil {
-			reason = *fault.Message
+			reason = refused.withHint(*fault.Message)
 		}
 		var field string
 		if fault.Location != nil {

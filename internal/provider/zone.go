@@ -33,6 +33,11 @@ type zoneResourceModel struct {
 	ForceDestroy types.Bool `tfsdk:"force_destroy"`
 }
 
+type zoneDataModel struct {
+	zoneModel
+	Owner types.Object `tfsdk:"owner"`
+}
+
 type soaModel struct {
 	PrimaryServer types.String `tfsdk:"primary_server"`
 	Mailbox       types.String `tfsdk:"mailbox"`
@@ -196,7 +201,10 @@ func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 	zone, err := call[client.Zone](r.api.CreateZone(ctx, settings))
 	if err != nil {
-		report(&resp.Diagnostics, "The zone was not created", err)
+		report(&resp.Diagnostics, "The zone was not created", hintedImport(err, func() error {
+			_, err := findZone(ctx, r.api, settings.Name)
+			return err
+		}))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{newZoneModel(ctx, zone, &resp.Diagnostics), plan.Takeover, plan.ForceDestroy})...)

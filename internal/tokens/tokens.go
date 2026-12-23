@@ -48,7 +48,7 @@ type Token struct {
 }
 
 // Identity is the owner of what the token creates. It is the name and not the
-// ID, so that a new token of the same name owns what the old one made (ADR 0012).
+// ID, so that a new token of the same name owns what the old one made (ADR 0013).
 func (t Token) Identity() owners.Owner { return owners.Owner{Kind: owners.APIToken, Name: t.Name} }
 
 // Reader is a Store without the means to change it.

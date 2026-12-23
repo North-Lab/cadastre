@@ -1,6 +1,6 @@
 ---
 type: adr
-id: cadastre/adr/0012-an-owner-is-a-kind-and-a-name
+id: cadastre/adr/0013-an-owner-is-a-kind-and-a-name
 project: cadastre
 date: 2026-12-23
 status: accepted
@@ -27,7 +27,7 @@ ADR 0004 gives every object one owner. An owner is stored as a kind and a name, 
 
 ## In the OpenTofu provider
 
-`takeover = true` on a resource takes the object over before each change or deletion. It does not adopt an object that OpenTofu does not know, which must still be imported (ADR 0006). The provider does not compare owners in a plan: if someone else takes an object over and changes nothing, the plan is empty, and OpenTofu takes the object back with its next change.
+`takeover = true` on a resource takes the object over before each change or deletion. It does not adopt an object that OpenTofu does not know, which must still be imported (ADR 0006). The provider does not compare owners in a plan: if someone else takes an object over and changes nothing, the plan is empty, and OpenTofu takes the object back with its next change. The data sources for zones and record sets show `owner`. The resources do not, because a new owner would then show as a change made outside OpenTofu.
 
 ## Considered options
 

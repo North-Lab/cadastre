@@ -103,13 +103,13 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	case CreateZone:
 		return ofZone(s.createZone(c.Zone.ownedBy(writer)))
 	case ReplaceZone:
-		return ofZone(s.replaceZone(c.Zone.ownedBy(writer)))
+		return ofZone(s.replaceZone(writer, *c.Zone))
 	case TakeOverZone:
 		return ofZone(s.takeOverZone(writer, c.Zone.ID))
 	case CreateRecordSet:
 		return ofSet(s.createRecordSet(c.RecordSet.ownedBy(writer)))
 	case ReplaceRecordSet:
-		return ofSet(s.replaceRecordSet(c.RecordSet.ownedBy(writer)))
+		return ofSet(s.replaceRecordSet(writer, *c.RecordSet))
 	case TakeOverRecordSet:
 		return ofSet(s.takeOverRecordSet(writer, c.RecordSet.ZoneID, c.RecordSet.ID))
 	case DeleteZone:
@@ -155,12 +155,12 @@ func (s *Store) createZone(wanted Zone) (Zone, error) {
 	return z.Zone, nil
 }
 
-func (s *Store) replaceZone(wanted Zone) (Zone, error) {
+func (s *Store) replaceZone(writer owners.Owner, wanted Zone) (Zone, error) {
 	z, err := s.zone(wanted.ID)
 	if err != nil {
 		return Zone{}, err
 	}
-	if err := z.checkWriter(wanted.Owner); err != nil {
+	if err := z.checkWriter(writer); err != nil {
 		return Zone{}, err
 	}
 	parsed, err := parseZone(wanted)
@@ -208,17 +208,16 @@ func (s *Store) deleteZone(writer owners.Owner, id string, force bool) error {
 }
 
 func (z *zone) checkHoldsNoOthers() error {
-	others := 0
 	var names []string
 	for _, set := range z.sets {
 		if set.Owner != z.Owner {
-			others++
 			names = append(names, set.Owner.String())
 		}
 	}
-	if others == 0 {
+	if len(names) == 0 {
 		return nil
 	}
+	others := len(names)
 	slices.Sort(names)
 	return problem.New(problem.Conflict, "", fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", others, strings.Join(slices.Compact(names), ", ")))
 }
@@ -276,7 +275,7 @@ func checkCNAME(place *heldName, atApex bool, wanted wire.Type) error {
 	return nil
 }
 
-func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
+func (s *Store) replaceRecordSet(writer owners.Owner, wanted RecordSet) (RecordSet, error) {
 	z, err := s.zone(wanted.ZoneID)
 	if err != nil {
 		return RecordSet{}, err
@@ -285,7 +284,7 @@ func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
 	if err != nil {
 		return RecordSet{}, err
 	}
-	if err := set.checkWriter(wanted.Owner); err != nil {
+	if err := set.checkWriter(writer); err != nil {
 		return RecordSet{}, err
 	}
 	parsed, err := parseSet(wanted)
@@ -301,7 +300,7 @@ func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
 	if set.sameSettings(wanted) {
 		return set.RecordSet, nil
 	}
-	set.RecordSet, set.parsed = wanted, parsed
+	set.RecordSet, set.parsed = wanted.ownedBy(set.Owner), parsed
 	z.changed()
 	return set.RecordSet, nil
 }

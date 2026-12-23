@@ -83,16 +83,22 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	}
 }
 
-// applyToTokens lets a token that gets another name keep what it owns.
+// applyToTokens lets a token that gets another name keep what it owns, which
+// can include itself.
 func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Change) (any, error) {
 	var before tokens.Token
 	if change.Token != nil {
 		before, _ = s.tokens.Token(change.Token.ID)
 	}
 	applied, err := s.tokens.Apply(writer, change)
-	if err == nil && change.Operation == tokens.ReplaceToken && applied.Token.Name != before.Name {
-		s.zones.RenameOwner(before.Identity(), applied.Token.Identity())
+	if err != nil || change.Operation != tokens.ReplaceToken || applied.Token.Name == before.Name {
+		return applied, err
 	}
+	from, to := before.Identity(), applied.Token.Identity()
+	s.zones.RenameOwner(from, to)
+	s.tokens.RenameOwner(from, to)
+	renamed, err := s.tokens.Token(applied.Token.ID)
+	applied.Token = &renamed
 	return applied, err
 }
 

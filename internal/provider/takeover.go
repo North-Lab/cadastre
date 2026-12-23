@@ -10,6 +10,7 @@ import (
 
 const (
 	takeoverHint     = "Apply takeover = true on this resource first to make OpenTofu the owner."
+	importHint       = "To let OpenTofu manage it, import it first; takeover = true then applies to its next change."
 	forceDestroyHint = "If the zone itself has another owner, apply takeover = true on this resource first. If it holds record sets of others, apply force_destroy = true first to delete them too."
 )
 
@@ -28,7 +29,10 @@ func takeOver(wanted types.Bool, request func() (*http.Response, error)) error {
 		return nil
 	}
 	response, err := request()
-	_, err = readWithStatus(http.StatusOK, response, err)
+	if err != nil {
+		return err
+	}
+	_, err = readWithStatus(http.StatusOK, response)
 	return err
 }
 
@@ -39,5 +43,17 @@ func hinted(err error, hint string) error {
 	if !errors.As(err, &refused) || refused.status != http.StatusConflict || refused.problem.Errors != nil && len(*refused.problem.Errors) > 0 {
 		return err
 	}
-	return errors.New(refused.Error() + ". " + hint)
+	refused.hint = hint
+	return err
+}
+
+// hintedImport adds the import to a creation's conflict with the same object.
+// The API does not tell that from other conflicts, such as one with a CNAME, so
+// find looks for the object.
+func hintedImport(err error, find func() error) error {
+	var refused *refusal
+	if errors.As(err, &refused) && refused.status == http.StatusConflict && find() == nil {
+		refused.hint = importHint
+	}
+	return err
 }

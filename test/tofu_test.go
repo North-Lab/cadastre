@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -503,6 +504,9 @@ resource "cadastre_record_set" "copy" {
   ttl     = data.cadastre_zone.home.soa.negative_ttl
   values  = data.cadastre_record_set.www.values
 }
+output "owners" {
+  value = [data.cadastre_zone.home.owner, data.cadastre_record_set.www.owner]
+}
 `
 	node, tofu := startWithTofu(t, reads)
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no zone with the name "Home.Example."`) || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), "name ") {
@@ -517,8 +521,16 @@ resource "cadastre_record_set" "copy" {
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no A record set for "WWW.home.example."`) {
 		t.Errorf("without the record set: %+v", errs)
 	}
-	createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.10"))
+	requireAnswer(t, "creating the record set", http.StatusCreated, "")(
+		writer(t, node, "other").CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.10")))
 	tofu.Apply()
+	var got []*client.Owner
+	if err := json.Unmarshal([]byte(tofu.MustRun("output", "-json", "owners")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []*client.Owner{emergencyAdmin, tokenOwner("other")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the owners are %s, want %s", describe(got), describe(want))
+	}
 	if got := resolve(t, node, "copy.home.example."); !slices.Equal(got, []string{"copy.home.example. 300 A 192.0.2.10"}) {
 		t.Errorf("the answer is %q", got)
 	}

@@ -91,7 +91,10 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	created, err := call[client.CreatedAPIToken](r.api.CreateApiToken(ctx, plan.settings()))
 	if err != nil {
-		report(&resp.Diagnostics, "The token was not created", err)
+		report(&resp.Diagnostics, "The token was not created", hintedImport(err, func() error {
+			_, err := findTokenByIDOrName(ctx, r.api, plan.Name.ValueString())
+			return err
+		}))
 		return
 	}
 	token := client.APIToken{Id: created.Id, Name: created.Name, Role: client.APITokenRole(created.Role), ExpiresAt: created.ExpiresAt}

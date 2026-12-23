@@ -176,7 +176,12 @@ func TestNewTokenOfTheSameNameOwnsWhatTheOldOneMade(t *testing.T) {
 	}
 
 	renamed := client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}
-	requireAnswer(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, renewed.Id, renamed))
+	requireAnswer(t, "the token's takeover of itself", http.StatusOK, "")(api.TakeOverApiTokenWithResponse(ctx, renewed.Id))
+	answer, err := api.ReplaceApiTokenWithResponse(ctx, renewed.Id, renamed)
+	if err != nil || answer.JSON200 == nil {
+		t.Fatalf("renaming the token: %v", err)
+	}
+	requireOwner(t, "the token that owns itself, in the answer to its new name,", answer.JSON200.Owner, tokenOwner("tofu"))
 	check := func(when string) {
 		t.Helper()
 		requireOwner(t, "the record set "+when, listRecordSets(t, node, zone)[0].Owner, tokenOwner("tofu"))

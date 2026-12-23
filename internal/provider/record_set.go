@@ -34,6 +34,11 @@ type recordSetResourceModel struct {
 	Takeover types.Bool `tfsdk:"takeover"`
 }
 
+type recordSetDataModel struct {
+	recordSetModel
+	Owner types.Object `tfsdk:"owner"`
+}
+
 const (
 	recordSetIDText = "The record set's ID in Cadastre, which never changes."
 	recordZoneText  = "The ID of the zone that holds the record set."
@@ -108,7 +113,10 @@ func (r *recordSetResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 	if err != nil {
-		report(&resp.Diagnostics, summary, err)
+		report(&resp.Diagnostics, summary, hintedImport(err, func() error {
+			_, err := findRecordSet(ctx, r.api, plan.ZoneID.ValueString(), settings.Name, string(settings.Type))
+			return err
+		}))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, recordSetResourceModel{newRecordSetModel(ctx, set, &resp.Diagnostics), plan.Takeover})...)
