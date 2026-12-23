@@ -36,6 +36,7 @@ const (
 	FormatError      = Code(dns.RcodeFormatError)
 	ServerFailure    = Code(dns.RcodeServerFailure)
 	NameError        = Code(dns.RcodeNameError)
+	NotImplemented   = Code(dns.RcodeNotImplemented)
 	Refused          = Code(dns.RcodeRefused)
 	NameTooLong      = Code(dns.RcodeYXDomain)
 	NameInUse        = Code(dns.RcodeYXDomain)
@@ -210,6 +211,14 @@ func (s *server) forLibrary() *dns.Server {
 // accept sees each message when the library has decoded no more than its
 // question, and before anything has used that.
 func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
+	action := s.judge(m)
+	if action == dns.MsgReject || action == dns.MsgRejectNotImplemented {
+		m.UDPSize = ednsSize(m)
+	}
+	return action
+}
+
+func (s *server) judge(m *dns.Msg) dns.MsgAcceptAction {
 	if m.Response {
 		return dns.MsgIgnore
 	}
@@ -237,7 +246,7 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		}
 	}()
 	if err := m.Unpack(); err != nil {
-		m.UDPSize = 0
+		m.UDPSize = ednsSize(m)
 		m.Security = false
 		s.reply(w, m, Response{Code: FormatError}, dns.MinMsgSize)
 		return
@@ -286,6 +295,16 @@ func questionType(question dns.RR) Type {
 		return Type(unknown.RRType)
 	}
 	return Type(dns.RRToType(question))
+}
+
+// ednsSize is the UDPSize of the reply to a message that the library has not decoded.
+// Without an OPT record, the reply would say that we do not know EDNS (RFC 6891,
+// section 7).
+func ednsSize(m *dns.Msg) uint16 {
+	if usesEDNS(m.Data[dns.MsgPrefixSize:]) {
+		return udpQuerySize
+	}
+	return 0
 }
 
 // becomeResponse turns a request into the start of its response, because the

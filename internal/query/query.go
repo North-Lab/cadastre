@@ -40,9 +40,15 @@ func Handler(access Access, local zones.Reader, filter Filter, downloads filteri
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
 		}
-		response := wire.Response{Code: wire.Refused}
-		if q.Type.IsForOneAnswer() {
+		var response wire.Response
+		switch {
+		case q.Type.IsForOneAnswer():
 			response = resolve(q, local, filters, elsewhere)
+		case q.Type == wire.TypeAXFR || q.Type == wire.TypeIXFR:
+			response.Code = wire.Refused
+		default:
+			// RFC 8906, section 7. REFUSED would say that we know the type.
+			response.Code = wire.NotImplemented
 		}
 		response.RecursionAvailable = elsewhere.Enabled()
 		return response

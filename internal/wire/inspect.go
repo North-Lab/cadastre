@@ -45,6 +45,32 @@ func checkNames(message []byte) error {
 	return nil
 }
 
+// usesEDNS reports whether a raw message has an OPT record, also when the message has a
+// mistake that keeps the library from decoding it.
+func usesEDNS(message []byte) bool {
+	if len(message) < dns.MsgHeaderSize {
+		return false
+	}
+	r := rawReader{message: message, offset: dns.MsgHeaderSize}
+	for range binary.BigEndian.Uint16(message[4:]) {
+		r.skipName()
+		r.skip(4)
+		if r.err != nil {
+			return false
+		}
+	}
+	for r.err == nil {
+		r.skipName()
+		recordType := r.number(2)
+		r.skip(6)
+		r.skip(r.number(2))
+		if r.err == nil && recordType == int(dns.TypeOPT) {
+			return true
+		}
+	}
+	return false
+}
+
 // rawReader steps through a message. After an error it does nothing more.
 type rawReader struct {
 	message []byte
@@ -78,6 +104,21 @@ func (r *rawReader) number(size int) int {
 		value = value<<8 | int(b)
 	}
 	return value
+}
+
+// skipName does not look at what the labels or a pointer have.
+func (r *rawReader) skipName() {
+	for r.err == nil {
+		switch length := r.number(1); {
+		case length == 0:
+			return
+		case length > maxLabelLength:
+			r.skip(1)
+			return
+		default:
+			r.skip(length)
+		}
+	}
 }
 
 func (r *rawReader) name() { r.nameWithout('.', errDotInLabel) }
