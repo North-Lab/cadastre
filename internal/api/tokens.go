@@ -24,6 +24,7 @@ type APITokenSettings struct {
 type APIToken struct {
 	ID string `json:"id" doc:"Never changes."`
 	APITokenSettings
+	Owner *Owner `json:"owner,omitempty" doc:"Who created the token or took it over. Nobody else can change or revoke it."`
 }
 
 type CreatedAPIToken struct {
@@ -41,8 +42,9 @@ type TokenPath struct {
 
 func registerTokens(api huma.API, node *cluster.Node) {
 	const (
-		tokensURL = "/v1/api-tokens"
-		tokenURL  = tokensURL + "/{token_id}"
+		tokensURL   = "/v1/api-tokens"
+		tokenURL    = tokensURL + "/{token_id}"
+		takeoverURL = tokenURL + "/takeover"
 	)
 	operation := func(id, method, path, summary, description string, statuses ...int) huma.Operation {
 		return huma.Operation{
@@ -69,11 +71,11 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
 	registerProtected(api, create,
-		func(_ context.Context, in *body[APITokenSettings]) (*body[CreatedAPIToken], error) {
+		func(ctx context.Context, in *body[APITokenSettings]) (*body[CreatedAPIToken], error) {
 			value := tokens.NewValue()
 			wanted := in.Body.toTokens(newID())
 			wanted.Hash = access.Hash(value)
-			applied, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
+			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -94,13 +96,13 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, operation("replace-api-token", http.MethodPut, tokenURL, "Replace an API token's settings",
-		"The token keeps its value. A new expiry must be in the future; delete the token to revoke it.", http.StatusNotFound, http.StatusConflict),
-		func(_ context.Context, in *struct {
+		"The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *struct {
 			TokenPath
 			Body APITokenSettings
 		}) (*body[APIToken], error) {
 			wanted := in.Body.toTokens(in.TokenID)
-			applied, err := node.ChangeTokens(tokens.Change{Operation: tokens.ReplaceToken, Token: &wanted})
+			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.ReplaceToken, Token: &wanted})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -108,10 +110,19 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, operation("delete-api-token", http.MethodDelete, tokenURL, "Revoke an API token",
-		"The token stops working at once.", http.StatusNotFound),
-		func(_ context.Context, in *TokenPath) (*struct{}, error) {
-			_, err := node.ChangeTokens(tokens.Change{Operation: tokens.DeleteToken, Token: &tokens.Token{ID: in.TokenID}})
+		"The token stops working at once. A new token of the same name owns what this one did.", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *TokenPath) (*struct{}, error) {
+			_, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.DeleteToken, Token: &tokens.Token{ID: in.TokenID}})
 			return nil, toHTTP(err)
+		})
+
+	registerProtected(api, operation("take-over-api-token", http.MethodPost, takeoverURL, "Become an API token's owner", takeoverText, http.StatusNotFound),
+		func(ctx context.Context, in *TokenPath) (*body[APIToken], error) {
+			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.TakeOverToken, Token: &tokens.Token{ID: in.TokenID}})
+			if err != nil {
+				return nil, toHTTP(err)
+			}
+			return &body[APIToken]{fromToken(*applied.Token)}, nil
 		})
 }
 
@@ -120,5 +131,5 @@ func (s APITokenSettings) toTokens(id string) tokens.Token {
 }
 
 func fromToken(t tokens.Token) APIToken {
-	return APIToken{t.ID, APITokenSettings{t.Name, string(t.Role), t.ExpiresAt}}
+	return APIToken{t.ID, APITokenSettings{t.Name, string(t.Role), t.ExpiresAt}, fromOwner(t.Owner)}
 }

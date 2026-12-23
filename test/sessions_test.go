@@ -274,7 +274,7 @@ func TestIdentityProviderIsReadAsWrittenAndNotCreatedTwice(t *testing.T) {
 	api := node.AdminClient()
 	want := client.IdentityProvider{
 		Id: "identity-provider", Issuer: provider.URL, ClientId: harness.ClientID,
-		AdminGroups: &[]string{"dns_admins"}, ReadOnlyGroups: &[]string{"family", "guests"},
+		AdminGroups: &[]string{"dns_admins"}, ReadOnlyGroups: &[]string{"family", "guests"}, Owner: emergencyAdmin,
 	}
 	read, err := api.GetIdentityProviderWithResponse(t.Context())
 	if err != nil {

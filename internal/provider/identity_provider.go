@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -27,6 +28,7 @@ type identityProviderModel struct {
 	ClientID       types.String `tfsdk:"client_id"`
 	AdminGroups    types.Set    `tfsdk:"admin_groups"`
 	ReadOnlyGroups types.Set    `tfsdk:"read_only_groups"`
+	Takeover       types.Bool   `tfsdk:"takeover"`
 }
 
 func (r *identityProviderResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -52,6 +54,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"client_id":        schema.StringAttribute{Required: true, Description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."},
 			"admin_groups":     groups("The provider's groups whose members can do everything. This role wins for someone who has both."),
 			"read_only_groups": groups("The provider's groups whose members can change nothing."),
+			"takeover":         takeoverAttribute(),
 		},
 	}
 }
@@ -84,16 +87,21 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	}
 	created, err := call[client.IdentityProvider](r.api.CreateIdentityProvider(ctx, wanted))
 	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name", err, identityProviderID)
+		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, identityProviderID)
 	}
 	if err != nil {
 		report(&resp.Diagnostics, "The identity provider was not set", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, created, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, created, plan.Takeover, &resp.Diagnostics))...)
 }
 
-func (r *identityProviderResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *identityProviderResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state identityProviderModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	found, err := call[client.IdentityProvider](r.api.GetIdentityProvider(ctx))
 	if isMissing(err) {
 		resp.State.RemoveResource(ctx)
@@ -103,7 +111,7 @@ func (r *identityProviderResource) Read(ctx context.Context, _ resource.ReadRequ
 		report(&resp.Diagnostics, "The identity provider was not read", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, found, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, found, state.Takeover, &resp.Diagnostics))...)
 }
 
 func (r *identityProviderResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -113,18 +121,30 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	replaced, err := call[client.IdentityProvider](r.api.ReplaceIdentityProvider(ctx, wanted))
+	replaced, err := changeOwned[client.IdentityProvider](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
+		return r.api.ReplaceIdentityProvider(ctx, wanted)
+	})
 	if err != nil {
 		report(&resp.Diagnostics, "The identity provider was not changed", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, replaced, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, replaced, plan.Takeover, &resp.Diagnostics))...)
 }
 
-func (r *identityProviderResource) Delete(ctx context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
-	if _, err := read(r.api.DeleteIdentityProvider(ctx)); err != nil && !isMissing(err) {
+func (r *identityProviderResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state identityProviderModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.DeleteIdentityProvider(ctx) })
+	if err != nil {
 		report(&resp.Diagnostics, "The identity provider was not removed", err)
 	}
+}
+
+func (r *identityProviderResource) takeOver(ctx context.Context) request {
+	return func() (*http.Response, error) { return r.api.TakeOverIdentityProvider(ctx) }
 }
 
 func (r *identityProviderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -138,7 +158,7 @@ func (r *identityProviderResource) ImportState(ctx context.Context, req resource
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, found, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, found, types.BoolNull(), &resp.Diagnostics))...)
 }
 
 func (m identityProviderModel) settings(ctx context.Context, diags *diag.Diagnostics) client.IdentityProviderSettings {
@@ -155,7 +175,7 @@ func (m identityProviderModel) settings(ctx context.Context, diags *diag.Diagnos
 	}
 }
 
-func newIdentityProviderModel(ctx context.Context, found client.IdentityProvider, diags *diag.Diagnostics) identityProviderModel {
+func newIdentityProviderModel(ctx context.Context, found client.IdentityProvider, takeover types.Bool, diags *diag.Diagnostics) identityProviderModel {
 	set := func(groups *[]string) types.Set {
 		if groups == nil {
 			groups = &[]string{}
@@ -166,6 +186,6 @@ func newIdentityProviderModel(ctx context.Context, found client.IdentityProvider
 	}
 	return identityProviderModel{
 		ID: types.StringValue(string(found.Id)), Issuer: types.StringValue(found.Issuer), ClientID: types.StringValue(found.ClientId),
-		AdminGroups: set(found.AdminGroups), ReadOnlyGroups: set(found.ReadOnlyGroups),
+		AdminGroups: set(found.AdminGroups), ReadOnlyGroups: set(found.ReadOnlyGroups), Takeover: takeover,
 	}
 }

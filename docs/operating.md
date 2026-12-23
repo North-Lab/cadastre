@@ -94,7 +94,14 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
-**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once.
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
+
+```sh
+curl --user admin -X POST https://dns-1.example.com:8443/v1/api-tokens/TOKEN_ID/takeover
+curl --user admin -X DELETE https://dns-1.example.com:8443/v1/api-tokens/TOKEN_ID
+```
+
+**Replace** a token by deleting it and creating one with the same name. The new one [owns](#owners) what the old one made. A token that you rename keeps what it owns, so do not rename the old token out of the way of a new one: the new one would own nothing. If a tool cannot be without a token for a moment, give its token a later `expires_at` instead.
 
 **Lost answers.** Creating a token with a name that exists is refused with 409, even with the same settings, because its value cannot be shown again. If you lost the value, delete the token and create it again.
 
@@ -130,9 +137,9 @@ People log in with an identity provider that speaks OpenID Connect and offers th
 
 **Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, and a session whose groups have no role left can only log out. A change of someone's groups at the provider applies only at their next login.
 
-**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions, but Cadastre keeps only the 10 newest of each person. To end everyone's, delete the identity provider and create it again. Another `issuer` or `client_id` ends them too.
+**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions, but Cadastre keeps only the 10 newest of each person. To end everyone's, delete the identity provider and create it again, which only its [owner](#owners) can do. Another `issuer` or `client_id` ends them too.
 
-**Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it.
+**Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it. What you create [belongs to you](#owners) by that subject and the issuer, so it stays yours when your name or address changes. If the issuer changes, you are someone else to Cadastre, and need a takeover for what you made before.
 
 **When the provider is down,** nobody can log in with it. Sessions that exist, API tokens, the emergency admin and DNS do not need it.
 
@@ -159,7 +166,7 @@ curl --user admin --json '{"name": "www.home.example", "type": "A", "ttl": 300, 
 dig @192.0.2.1 www.home.example
 ```
 
-A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
+A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. If someone else owns the first one, that is refused with 409. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. Only [the owner](#owners) of an object can do either. A name or a type cannot be changed: delete the object and create another.
 
 **Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not. Only a mailbox can have one, written `\.`: in `soa.mailbox` and in `RP`, `MG`, `MR` and `MINFO` values, such as `joe\.north.home.example.`.
 
@@ -210,6 +217,30 @@ A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TY
 **DS.** A `DS` record set belongs beside the `NS` record set that delegates a name, not at the zone's own name.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
+
+## Owners
+
+Whoever creates a zone, a record set, an upstream, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+
+| `kind` | `name` | Who it is |
+|---|---|---|
+| `api-token` | The token's name | Whoever uses a token of that name, now or later |
+| `emergency-admin` | `admin` | The emergency admin |
+| `person` | The identity provider's issuer, a `#`, and its stable subject for the person, such as `https://id.example.com#SUBJECT` | Someone who [logged in](#log-in-as-yourself), in any of their sessions |
+
+A change or deletion by anyone else is refused with 409, and the message names the owner. To go ahead, take the object over first. That is a separate request, which changes only the owner:
+
+```sh
+curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
+```
+
+`/takeover` after the address of a zone, an upstream, a token or the identity provider does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
+
+A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
+
+**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it.
+
+**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
 
 ## Forward other names
 
@@ -363,11 +394,22 @@ resource "cadastre_identity_provider" "pocket_id" {
 
 There is only one, so use one block for it. Deleting it, or changing `issuer` or `client_id`, ends every session.
 
-Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
+Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
+
+**Take over** an object that has another [owner](#owners) with `takeover = true` on its resource. OpenTofu then takes it over before it changes or deletes it. Without it, such a change is refused:
+
+```hcl
+resource "cadastre_record_set" "www" {
+  takeover = true
+  # and the settings as before
+}
+```
+
+You need it once after importing what someone else made, after OpenTofu starts to log in with a token of another name or with a token in place of the password, and after an upgrade from a version without owners. Remove it once it is applied, or keep it to let OpenTofu win every time. For a deletion or a replacement, apply it first, because OpenTofu deletes with the settings it applied last. If the change is then refused for another reason, OpenTofu stays the owner. A plan does not show that someone took an object over if they changed nothing else.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 
-**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`.
+**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one.
 
 **Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
 

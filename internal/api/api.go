@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -111,6 +112,20 @@ type NodeStatus struct {
 	ID string `json:"id"`
 }
 
+// Owner is a pointer in the objects that have one, because those from before
+// Cadastre recorded owners have none.
+type Owner struct {
+	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token or person. Later versions have more kinds."`
+	Name string `json:"name" example:"opentofu" doc:"Which one of its kind, such as the name of the API token. For a person it is the identity provider's issuer, a #, and its stable subject for them."`
+}
+
+func fromOwner(o owners.Owner) *Owner {
+	if o == (owners.Owner{}) {
+		return nil
+	}
+	return &Owner{string(o.Kind), o.Name}
+}
+
 func newStatus(s cluster.Status) Status {
 	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Nodes: []NodeStatus{}}
 	for _, id := range s.NodeIDs {
@@ -142,7 +157,16 @@ func registerWithCredentials[I, O any](api huma.API, operation huma.Operation, h
 	huma.Register(api, operation, handler)
 }
 
+const takeoverText = "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `" + string(problem.NotOwner) + "`. Repeating the request changes nothing."
+
 func newID() string { return strings.ToLower(rand.Text()) }
+
+func withType(answer huma.StatusError, t problem.Type) error {
+	if model, ok := answer.(*huma.ErrorModel); ok {
+		model.Type = string(t)
+	}
+	return answer
+}
 
 func toHTTP(err error) error {
 	var refusal *problem.Problem
@@ -162,7 +186,7 @@ func toHTTP(err error) error {
 	case problem.NotFound:
 		return huma.Error404NotFound(refusal.Reason, details...)
 	case problem.Conflict:
-		return huma.Error409Conflict(refusal.Reason, details...)
+		return withType(huma.Error409Conflict(refusal.Reason, details...), refusal.Type)
 	default:
 		return huma.Error422UnprocessableEntity(refusal.Reason, details...)
 	}

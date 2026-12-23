@@ -7,13 +7,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 )
 
+var tool = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+
 func apply(t *testing.T, store *settings.Store, change settings.Change) settings.Change {
 	t.Helper()
-	applied, err := store.Apply(change)
+	applied, err := store.Apply(tool, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +121,10 @@ func TestInvalidSettingsAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		apply(t, store, upstream(settings.CreateUpstream, "1", "taken", "192.0.2.1"))
 		apply(t, store, upstream(settings.CreateUpstream, "other", "other", "192.0.2.3"))
 		before := store.Snapshot()
-		_, err := store.Apply(test.change)
+		err := test.change.Check()
+		if err == nil {
+			_, err = store.Apply(tool, test.change)
+		}
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != test.kind || refused.Field != test.field || !strings.Contains(refused.Reason, test.reason) {
 			t.Errorf("%s: got %#v", name, err)
@@ -157,10 +163,10 @@ func TestClientAccessIsCreatedOnlyWhileTheDefaultsApply(t *testing.T) {
 	for _, set := range []settings.Change{create("192.0.2.0/24"), allow(defaults...)} {
 		apply(t, store, set)
 		var refused *problem.Problem
-		if _, err := store.Apply(create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+		if _, err := store.Apply(tool, create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 			t.Errorf("after %+v: got %v, want a conflict", set.ClientAccess, err)
 		}
-		if got := store.ClientAccess(); !reflect.DeepEqual(got, *set.ClientAccess) {
+		if got := store.ClientAccess(); !reflect.DeepEqual(got.AllowedRanges, set.ClientAccess.AllowedRanges) {
 			t.Errorf("the refused creation left %+v", got)
 		}
 		apply(t, store, settings.Change{Operation: settings.ResetClientAccess})

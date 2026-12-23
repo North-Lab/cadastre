@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -15,12 +16,14 @@ const dnsPort = 53
 type Operation string
 
 const (
-	CreateUpstream      Operation = "create-upstream"
-	ReplaceUpstream     Operation = "replace-upstream"
-	DeleteUpstream      Operation = "delete-upstream"
-	CreateClientAccess  Operation = "create-client-access"
-	ReplaceClientAccess Operation = "replace-client-access"
-	ResetClientAccess   Operation = "reset-client-access"
+	CreateUpstream       Operation = "create-upstream"
+	ReplaceUpstream      Operation = "replace-upstream"
+	DeleteUpstream       Operation = "delete-upstream"
+	TakeOverUpstream     Operation = "take-over-upstream"
+	CreateClientAccess   Operation = "create-client-access"
+	ReplaceClientAccess  Operation = "replace-client-access"
+	ResetClientAccess    Operation = "reset-client-access"
+	TakeOverClientAccess Operation = "take-over-client-access"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
@@ -50,11 +53,11 @@ func (c Change) Check() error {
 func (c Change) checkForm() error {
 	hasObject := true
 	switch c.Operation {
-	case CreateUpstream, ReplaceUpstream, DeleteUpstream:
+	case CreateUpstream, ReplaceUpstream, DeleteUpstream, TakeOverUpstream:
 		hasObject = c.Upstream != nil
 	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
-	case ResetClientAccess:
+	case ResetClientAccess, TakeOverClientAccess:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -66,33 +69,46 @@ func (c Change) checkForm() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a change, or refuses it and changes nothing. It returns the
+// Apply makes a writer's change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the
 // change.
-func (s *Store) Apply(c Change) (Change, error) {
-	if err := c.checkForm(); err != nil {
-		return Change{}, err
+//
+// Whoever wrote the change checked it, so one that fails its Check has something
+// that only another version knows, such as a new form of address.
+func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+	if err := c.Check(); err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return Change{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ofUpstream := func(u Upstream, err error) (Change, error) {
+		return Change{Operation: c.Operation, Upstream: &u}, err
+	}
+	ofAccess := func(a ClientAccess, err error) (Change, error) {
+		return Change{Operation: c.Operation, ClientAccess: &a}, err
+	}
 	switch c.Operation {
 	case CreateUpstream:
-		u, err := s.createUpstream(*c.Upstream)
-		return Change{Operation: c.Operation, Upstream: &u}, err
+		return ofUpstream(s.createUpstream(c.Upstream.ownedBy(writer)))
 	case ReplaceUpstream:
-		u, err := s.replaceUpstream(*c.Upstream)
-		return Change{Operation: c.Operation, Upstream: &u}, err
+		return ofUpstream(s.replaceUpstream(writer, *c.Upstream))
+	case TakeOverUpstream:
+		return ofUpstream(s.takeOverUpstream(writer, c.Upstream.ID))
 	case DeleteUpstream:
-		return Change{Operation: c.Operation}, s.deleteUpstream(c.Upstream.ID)
+		return Change{Operation: c.Operation}, s.deleteUpstream(writer, c.Upstream.ID)
 	case CreateClientAccess:
-		access, err := s.createClientAccess(*c.ClientAccess)
-		return Change{Operation: c.Operation, ClientAccess: &access}, err
+		return ofAccess(s.createClientAccess(c.ClientAccess.ownedBy(writer)))
 	case ReplaceClientAccess:
-		access, err := s.replaceClientAccess(*c.ClientAccess)
-		return Change{Operation: c.Operation, ClientAccess: &access}, err
+		return ofAccess(s.replaceClientAccess(writer, *c.ClientAccess))
+	case TakeOverClientAccess:
+		return ofAccess(s.takeOverClientAccess(writer))
 	case ResetClientAccess:
+		if err := s.checkClientAccessWriter(writer); err != nil {
+			return Change{}, err
+		}
 		s.resetClientAccess()
 		return Change{Operation: c.Operation}, nil
 	default:
@@ -100,12 +116,22 @@ func (s *Store) Apply(c Change) (Change, error) {
 	}
 }
 
+func (u Upstream) ownedBy(owner owners.Owner) Upstream {
+	u.Owner = owner
+	return u
+}
+
+func (a ClientAccess) ownedBy(owner owners.Owner) ClientAccess {
+	a.Owner = owner
+	return a
+}
+
 func (s *Store) createUpstream(wanted Upstream) (Upstream, error) {
 	if err := wanted.Check(); err != nil {
 		return Upstream{}, err
 	}
 	if i := s.named(wanted.Name); i >= 0 {
-		if s.upstreams[i].Address == wanted.Address {
+		if s.upstreams[i].Address == wanted.Address && s.upstreams[i].Owner == wanted.Owner {
 			return s.upstreams[i], nil
 		}
 		return Upstream{}, s.nameTaken(i)
@@ -117,26 +143,44 @@ func (s *Store) createUpstream(wanted Upstream) (Upstream, error) {
 	return wanted, nil
 }
 
-func (s *Store) replaceUpstream(wanted Upstream) (Upstream, error) {
+func (s *Store) replaceUpstream(writer owners.Owner, wanted Upstream) (Upstream, error) {
 	i, err := s.find(wanted.ID)
 	if err != nil {
 		return Upstream{}, err
 	}
-	if err := wanted.Check(); err != nil {
+	if err := s.upstreams[i].checkWriter(writer); err != nil {
 		return Upstream{}, err
 	}
 	if other := s.named(wanted.Name); other >= 0 && other != i {
 		return Upstream{}, s.nameTaken(other)
 	}
 	upstreams := slices.Clone(s.upstreams)
+	wanted.Owner = upstreams[i].Owner
 	upstreams[i] = wanted
 	s.setUpstreams(upstreams)
 	return wanted, nil
 }
 
-func (s *Store) deleteUpstream(id string) error {
+func (u Upstream) checkWriter(writer owners.Owner) error {
+	return u.Owner.Check("the upstream", writer)
+}
+
+func (s *Store) takeOverUpstream(writer owners.Owner, id string) (Upstream, error) {
 	i, err := s.find(id)
 	if err != nil {
+		return Upstream{}, err
+	}
+	s.upstreams = slices.Clone(s.upstreams)
+	s.upstreams[i].Owner = writer
+	return s.upstreams[i], nil
+}
+
+func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
+	i, err := s.find(id)
+	if err != nil {
+		return err
+	}
+	if err := s.upstreams[i].checkWriter(writer); err != nil {
 		return err
 	}
 	s.setUpstreams(slices.Delete(slices.Clone(s.upstreams), i, i+1))
@@ -148,22 +192,58 @@ func (s *Store) named(name string) int {
 }
 
 func (s *Store) nameTaken(by int) error {
-	return problem.New(problem.Conflict, "name", fmt.Sprintf("another upstream has this name, with the ID %q", s.upstreams[by].ID))
+	return problem.New(problem.Conflict, "name", fmt.Sprintf("another upstream has this name, with the ID %q, and belongs to %s", s.upstreams[by].ID, s.upstreams[by].Owner))
 }
 
 // createClientAccess refuses even the ranges that are already set, because
 // client access has no ID that tells the writer whether it set them.
 func (s *Store) createClientAccess(wanted ClientAccess) (ClientAccess, error) {
-	if err := wanted.Check(); err != nil {
-		return ClientAccess{}, err
-	}
 	if s.access != nil {
-		return ClientAccess{}, problem.New(problem.Conflict, "", "client access is already set, so the defaults no longer apply")
+		return ClientAccess{}, problem.New(problem.Conflict, "", fmt.Sprintf("client access is already set and belongs to %s, so the defaults no longer apply", s.access.Owner))
 	}
-	return s.replaceClientAccess(wanted)
+	return s.setClientAccess(wanted)
 }
 
-func (s *Store) replaceClientAccess(wanted ClientAccess) (ClientAccess, error) {
+func (s *Store) replaceClientAccess(writer owners.Owner, wanted ClientAccess) (ClientAccess, error) {
+	if err := s.checkClientAccessWriter(writer); err != nil {
+		return ClientAccess{}, err
+	}
+	return s.setClientAccess(wanted.ownedBy(writer))
+}
+
+// checkClientAccessWriter lets anyone replace the defaults, which have no owner.
+func (s *Store) checkClientAccessWriter(writer owners.Owner) error {
+	if s.access == nil {
+		return nil
+	}
+	return s.access.Owner.Check("client access", writer)
+}
+
+func (s *Store) takeOverClientAccess(writer owners.Owner) (ClientAccess, error) {
+	if s.access == nil {
+		return ClientAccess{}, problem.New(problem.NotFound, "", "client access has its defaults, which belong to nobody; set it to own it")
+	}
+	taken := s.access.ownedBy(writer)
+	s.access = &taken
+	return taken, nil
+}
+
+func (s *Store) RenameOwner(from, to owners.Owner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.upstreams = slices.Clone(s.upstreams)
+	for i := range s.upstreams {
+		if s.upstreams[i].Owner == from {
+			s.upstreams[i].Owner = to
+		}
+	}
+	if s.access != nil && s.access.Owner == from {
+		renamed := s.access.ownedBy(to)
+		s.access = &renamed
+	}
+}
+
+func (s *Store) setClientAccess(wanted ClientAccess) (ClientAccess, error) {
 	allowed, err := parseRanges(wanted.AllowedRanges)
 	if err != nil {
 		return ClientAccess{}, err

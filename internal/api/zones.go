@@ -31,6 +31,7 @@ type SOA struct {
 type Zone struct {
 	ID string `json:"id" doc:"Never changes."`
 	ZoneSettings
+	Owner  *Owner `json:"owner,omitempty" doc:"Who created the zone or took it over. Nobody else can change or delete it, but others can have record sets in it."`
 	Serial uint32 `json:"serial" doc:"Increases with every change to the zone or its record sets."`
 }
 
@@ -49,6 +50,7 @@ type RecordSet struct {
 	ID     string `json:"id" doc:"Never changes."`
 	ZoneID string `json:"zone_id"`
 	RecordSetSettings
+	Owner *Owner `json:"owner,omitempty" doc:"Who created the record set or took it over. Nobody else can change or delete it."`
 }
 
 type RecordSetList struct {
@@ -66,10 +68,12 @@ type RecordSetPath struct {
 
 func registerZones(api huma.API, node *cluster.Node) {
 	const (
-		zonesURL      = "/v1/zones"
-		zoneURL       = zonesURL + "/{zone_id}"
-		recordSetsURL = zoneURL + "/record-sets"
-		recordSetURL  = recordSetsURL + "/{record_set_id}"
+		zonesURL             = "/v1/zones"
+		zoneURL              = zonesURL + "/{zone_id}"
+		recordSetsURL        = zoneURL + "/record-sets"
+		recordSetURL         = recordSetsURL + "/{record_set_id}"
+		zoneTakeoverURL      = zoneURL + "/takeover"
+		recordSetTakeoverURL = recordSetURL + "/takeover"
 	)
 	operation := func(id, method, path, summary string, statuses ...int) huma.Operation {
 		return newOperation(id, method, path, summary, zonesTag, statuses...)
@@ -89,9 +93,9 @@ func registerZones(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, creation[Zone](api, operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict)),
-		func(_ context.Context, in *body[ZoneSettings]) (*created[Zone], error) {
+		func(ctx context.Context, in *body[ZoneSettings]) (*created[Zone], error) {
 			id := newID()
-			zone, err := changeZone(node, zones.CreateZone, id, in.Body)
+			zone, err := changeZone(ctx, node, zones.CreateZone, id, in.Body)
 			if err != nil {
 				return nil, err
 			}
@@ -111,18 +115,30 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[Zone]{fromZone(z)}, nil
 		})
 
-	registerProtected(api, operation("replace-zone", http.MethodPut, zoneURL, "Replace a zone's settings", http.StatusNotFound),
-		func(_ context.Context, in *struct {
+	registerProtected(api, operation("replace-zone", http.MethodPut, zoneURL, "Replace a zone's settings", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *struct {
 			ZonePath
 			Body ZoneSettings
 		}) (*body[Zone], error) {
-			return changeZone(node, zones.ReplaceZone, in.ZoneID, in.Body)
+			return changeZone(ctx, node, zones.ReplaceZone, in.ZoneID, in.Body)
 		})
 
-	registerProtected(api, operation("delete-zone", http.MethodDelete, zoneURL, "Delete a zone and its record sets", http.StatusNotFound),
-		func(_ context.Context, in *ZonePath) (*struct{}, error) {
-			_, err := node.ChangeZones(zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: in.ZoneID}})
+	registerProtected(api, operation("delete-zone", http.MethodDelete, zoneURL, "Delete a zone and its record sets", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *struct {
+			ZonePath
+			Force bool `query:"force" doc:"Also delete the record sets that belong to others. Without it, a zone that has any is not deleted."`
+		}) (*struct{}, error) {
+			_, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: in.ZoneID}, Force: in.Force})
 			return nil, toHTTP(err)
+		})
+
+	registerProtected(api, described(operation("take-over-zone", http.MethodPost, zoneTakeoverURL, "Become a zone's owner", http.StatusNotFound), takeoverText+" The record sets in the zone keep their owners."),
+		func(ctx context.Context, in *ZonePath) (*body[Zone], error) {
+			applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: in.ZoneID}})
+			if err != nil {
+				return nil, toHTTP(err)
+			}
+			return &body[Zone]{fromZone(*applied.Zone)}, nil
 		})
 
 	registerProtected(api, operation("list-record-sets", http.MethodGet, recordSetsURL, "Every record set in a zone", http.StatusNotFound),
@@ -143,12 +159,12 @@ func registerZones(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, creation[RecordSet](api, operation("create-record-set", http.MethodPost, recordSetsURL, "Create a record set", http.StatusNotFound, http.StatusConflict)),
-		func(_ context.Context, in *struct {
+		func(ctx context.Context, in *struct {
 			ZonePath
 			Body RecordSetSettings
 		}) (*created[RecordSet], error) {
 			id := newID()
-			set, err := changeRecordSet(node, zones.CreateRecordSet, in.ZoneID, id, in.Body)
+			set, err := changeRecordSet(ctx, node, zones.CreateRecordSet, in.ZoneID, id, in.Body)
 			if err != nil {
 				return nil, err
 			}
@@ -168,18 +184,27 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[RecordSet]{fromRecordSet(set)}, nil
 		})
 
-	registerProtected(api, operation("replace-record-set", http.MethodPut, recordSetURL, "Replace a record set's TTL and values", http.StatusNotFound),
-		func(_ context.Context, in *struct {
+	registerProtected(api, operation("replace-record-set", http.MethodPut, recordSetURL, "Replace a record set's TTL and values", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *struct {
 			RecordSetPath
 			Body RecordSetSettings
 		}) (*body[RecordSet], error) {
-			return changeRecordSet(node, zones.ReplaceRecordSet, in.ZoneID, in.RecordSetID, in.Body)
+			return changeRecordSet(ctx, node, zones.ReplaceRecordSet, in.ZoneID, in.RecordSetID, in.Body)
 		})
 
-	registerProtected(api, operation("delete-record-set", http.MethodDelete, recordSetURL, "Delete a record set", http.StatusNotFound),
-		func(_ context.Context, in *RecordSetPath) (*struct{}, error) {
-			_, err := node.ChangeZones(zones.Change{Operation: zones.DeleteRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
+	registerProtected(api, operation("delete-record-set", http.MethodDelete, recordSetURL, "Delete a record set", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *RecordSetPath) (*struct{}, error) {
+			_, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.DeleteRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
 			return nil, toHTTP(err)
+		})
+
+	registerProtected(api, described(operation("take-over-record-set", http.MethodPost, recordSetTakeoverURL, "Become a record set's owner", http.StatusNotFound), takeoverText),
+		func(ctx context.Context, in *RecordSetPath) (*body[RecordSet], error) {
+			applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.TakeOverRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
+			if err != nil {
+				return nil, toHTTP(err)
+			}
+			return &body[RecordSet]{fromRecordSet(*applied.RecordSet)}, nil
 		})
 }
 
@@ -197,11 +222,11 @@ func creationStatus(chosenID, id string) int {
 	return http.StatusOK
 }
 
-func changeZone(node *cluster.Node, operation zones.Operation, id string, settings ZoneSettings) (*body[Zone], error) {
+func changeZone(ctx context.Context, node *cluster.Node, operation zones.Operation, id string, settings ZoneSettings) (*body[Zone], error) {
 	if settings.SOA.PrimaryServer == "" {
 		settings.SOA.PrimaryServer = settings.Name
 	}
-	applied, err := node.ChangeZones(zones.Change{Operation: operation, Zone: &zones.Zone{
+	applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: operation, Zone: &zones.Zone{
 		ID: id, Name: settings.Name, SOA: settings.SOA.toZones(),
 	}})
 	if err != nil {
@@ -210,8 +235,8 @@ func changeZone(node *cluster.Node, operation zones.Operation, id string, settin
 	return &body[Zone]{fromZone(*applied.Zone)}, nil
 }
 
-func changeRecordSet(node *cluster.Node, operation zones.Operation, zoneID, id string, settings RecordSetSettings) (*body[RecordSet], error) {
-	applied, err := node.ChangeZones(zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
+func changeRecordSet(ctx context.Context, node *cluster.Node, operation zones.Operation, zoneID, id string, settings RecordSetSettings) (*body[RecordSet], error) {
+	applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
 		ID: id, ZoneID: zoneID, Name: settings.Name, Type: settings.Type, TTL: settings.TTL, Values: settings.Values,
 	}})
 	if err != nil {
@@ -221,11 +246,11 @@ func changeRecordSet(node *cluster.Node, operation zones.Operation, zoneID, id s
 }
 
 func fromZone(z zones.Zone) Zone {
-	return Zone{z.ID, ZoneSettings{z.Name, fromSOA(z.SOA)}, z.Serial}
+	return Zone{z.ID, ZoneSettings{z.Name, fromSOA(z.SOA)}, fromOwner(z.Owner), z.Serial}
 }
 
 func fromRecordSet(set zones.RecordSet) RecordSet {
-	return RecordSet{set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values}}
+	return RecordSet{set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values}, fromOwner(set.Owner)}
 }
 
 func (s SOA) toZones() zones.SOA {

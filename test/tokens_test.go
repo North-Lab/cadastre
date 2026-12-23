@@ -65,13 +65,13 @@ func TestTokenValueIsShownOnceAndStoredOnlyAsAHash(t *testing.T) {
 	if !regexp.MustCompile(`^cadastre_[A-Z2-7]{26}$`).MatchString(created.Value) {
 		t.Errorf("the value %q does not have the documented form", created.Value)
 	}
-	want := client.APIToken{Id: created.Id, Name: "OpenTofu", Role: "admin", ExpiresAt: expiry}
+	want := client.APIToken{Id: created.Id, Name: "OpenTofu", Role: "admin", ExpiresAt: expiry, Owner: emergencyAdmin}
 
 	read, err := node.AdminClient().GetApiTokenWithResponse(t.Context(), created.Id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read.JSON200 == nil || *read.JSON200 != want {
+	if read.JSON200 == nil || !reflect.DeepEqual(*read.JSON200, want) {
 		t.Errorf("the token reads as %s: %s", read.Status(), read.Body)
 	}
 	list, listed := listTokens(t, node)
@@ -211,9 +211,9 @@ func TestReplacedTokenKeepsItsValueAndGetsTheNewSettings(t *testing.T) {
 		return response
 	}
 	settings := client.APITokenSettings{Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
-	want := client.APIToken{Id: token.Id, Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z"}
+	want := client.APIToken{Id: token.Id, Name: "dashboard", Role: "read-only", ExpiresAt: "2999-01-01T00:00:00Z", Owner: emergencyAdmin}
 	for range 2 {
-		if got := replace(token.Id, settings); got.JSON200 == nil || *got.JSON200 != want {
+		if got := replace(token.Id, settings); got.JSON200 == nil || !reflect.DeepEqual(*got.JSON200, want) {
 			t.Errorf("replacing answered %s: %s", got.Status(), got.Body)
 		}
 	}

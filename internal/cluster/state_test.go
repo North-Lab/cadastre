@@ -17,11 +17,14 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
+
+var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
 	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: slog.New(slog.DiscardHandler)}
@@ -51,7 +54,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	node := openReady(t, dataDir)
 	change := func(c zones.Change) {
 		t.Helper()
-		if _, err := node.ChangeZones(c); err != nil {
+		if _, err := node.ChangeZones(writer, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -59,7 +62,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
-	if _, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
@@ -218,6 +221,74 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 }
 
+func applyEntry(t *testing.T, state *replicatedState, entry logEntry) error {
+	t.Helper()
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Apply(&raft.Log{Index: 1, Data: encoded}).(result).err
+}
+
+func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	apply := func(c zones.Change, from owners.Owner) error {
+		t.Helper()
+		return applyEntry(t, state, logEntry{Writer: from, Zones: &c})
+	}
+	old := owners.Owner{}
+	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}, old); err != nil {
+		t.Fatal(err)
+	}
+	deletion := zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z"}}
+	if err := apply(deletion, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+		t.Errorf("deleting it without a takeover gave %v", err)
+	}
+	if err := apply(zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: "z"}}, writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(deletion, writer); err != nil {
+		t.Errorf("after a takeover, deleting it gave %v", err)
+	}
+}
+
+// The defaults have no owner either, but anyone may replace those.
+func TestClientAccessFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	set := func(operation settings.Operation, ranges string) settings.Change {
+		return settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}
+	}
+	for name, change := range map[string]settings.Change{
+		"replacement": set(settings.ReplaceClientAccess, "198.51.100.0/24"),
+		"reset":       {Operation: settings.ResetClientAccess},
+	} {
+		state := newState()
+		apply := func(c settings.Change, from owners.Owner) error {
+			t.Helper()
+			return applyEntry(t, state, logEntry{Writer: from, Settings: &c})
+		}
+		if err := apply(set(settings.CreateClientAccess, "192.0.2.0/24"), owners.Owner{}); err != nil {
+			t.Fatal(err)
+		}
+		before := state.settings.Snapshot()
+		if err := apply(change, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+			t.Errorf("a %s without a takeover gave %v", name, err)
+		}
+		if after := state.settings.Snapshot(); !reflect.DeepEqual(after, before) {
+			t.Errorf("a refused %s left %+v, want %+v", name, after, before)
+		}
+		if err := apply(settings.Change{Operation: settings.TakeOverClientAccess}, writer); err != nil {
+			t.Fatal(err)
+		}
+		if err := apply(change, writer); err != nil {
+			t.Errorf("after a takeover, a %s gave %v", name, err)
+		}
+	}
+}
+
 // Nodes wrote these before there were settings, and one before there were tokens.
 func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 	t.Parallel()
@@ -257,7 +328,7 @@ func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
 	t.Parallel()
 	store := newState().identity
 	provider := identity.Provider{Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{"a"}}
-	if _, err := store.Apply(identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
+	if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
@@ -268,7 +339,7 @@ func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
 			hours = 1
 		}
 		value := fmt.Sprint(i)
-		if _, err := store.Apply(identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
+		if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
 			ID: value, Issuer: provider.Issuer, ClientID: provider.ClientID, Subject: "u1", Groups: []string{"a"},
 			ExpiresAt: now.Add(time.Duration(hours) * time.Hour), Hash: access.Hash(value),
 		}}); err != nil {

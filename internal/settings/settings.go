@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -20,11 +21,15 @@ type Upstream struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Address string `json:"address"`
+	// Owner, here and below, is the only one who may change the object.
+	Owner owners.Owner `json:"owner,omitzero"`
 }
 
 // ClientAccess is which clients may ask, as it was written.
 type ClientAccess struct {
 	AllowedRanges []string `json:"allowed_ranges"`
+	// Owner is zero while the defaults apply, which anyone may replace.
+	Owner owners.Owner `json:"owner,omitzero"`
 }
 
 // defaultAllowedRanges are the private, loopback, link-local and Tailscale
@@ -92,7 +97,7 @@ func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.access == nil {
-		return ClientAccess{defaultAllowedRanges()}
+		return ClientAccess{AllowedRanges: defaultAllowedRanges()}
 	}
 	return *s.access
 }
@@ -133,7 +138,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.replaceClientAccess(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}

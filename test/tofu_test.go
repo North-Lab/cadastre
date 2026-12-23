@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -87,7 +88,7 @@ func TestTofuChangesObjectsInPlaceUnlessTheyBecomeOthers(t *testing.T) {
 		strings.NewReplacer("www.home.example", "WWW.home.example.", "300", "60", `, "192.0.2.11"`, "").Replace(www))
 	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "update", "cadastre_record_set.www": "update"})
 	tofu.Apply()
-	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}}
+	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}, Owner: emergencyAdmin}
 	if got := listRecordSets(t, node, zone.Id); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the record set is %+v, want %+v", got, want)
 	}
@@ -172,13 +173,13 @@ func TestTofuPlansToRestoreWhatWasChangedOutsideIt(t *testing.T) {
 	requirePlan(t, tofu, map[string]string{"cadastre_record_set.www": "create"})
 	tofu.Apply()
 
-	if _, err := api.DeleteZoneWithResponse(t.Context(), zone.Id); err != nil {
+	if _, err := api.DeleteZoneWithResponse(t.Context(), zone.Id, nil); err != nil {
 		t.Fatal(err)
 	}
 	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "create", "cadastre_record_set.www": "create"})
 	tofu.Apply()
 
-	if _, err := api.DeleteZoneWithResponse(t.Context(), listZones(t, node)[0].Id); err != nil {
+	if _, err := api.DeleteZoneWithResponse(t.Context(), listZones(t, node)[0].Id, nil); err != nil {
 		t.Fatal(err)
 	}
 	tofu.MustRun("destroy", "-auto-approve", "-refresh=false")
@@ -504,6 +505,9 @@ resource "cadastre_record_set" "copy" {
   ttl     = data.cadastre_zone.home.soa.negative_ttl
   values  = data.cadastre_record_set.www.values
 }
+output "owners" {
+  value = [data.cadastre_zone.home.owner, data.cadastre_record_set.www.owner]
+}
 `
 	node, tofu := startWithTofu(t, reads)
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no zone with the name "Home.Example."`) || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), "name ") {
@@ -518,8 +522,16 @@ resource "cadastre_record_set" "copy" {
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no A record set for "WWW.home.example."`) {
 		t.Errorf("without the record set: %+v", errs)
 	}
-	createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.10"))
+	requireStatus(t, "creating the record set", http.StatusCreated, "")(
+		writer(t, node, "other").CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.10")))
 	tofu.Apply()
+	var got []*client.Owner
+	if err := json.Unmarshal([]byte(tofu.MustRun("output", "-json", "owners")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []*client.Owner{emergencyAdmin, tokenOwner("other")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the owners are %s, want %s", describe(got), describe(want))
+	}
 	if got := resolve(t, node, "copy.home.example."); !slices.Equal(got, []string{"copy.home.example. 300 A 192.0.2.10"}) {
 		t.Errorf("the answer is %q", got)
 	}

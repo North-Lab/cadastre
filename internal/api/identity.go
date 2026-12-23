@@ -35,6 +35,7 @@ type IdentityProviderSettings struct {
 type IdentityProvider struct {
 	ID string `json:"id" enum:"identity-provider" doc:"Always the same, because there is only one."`
 	IdentityProviderSettings
+	Owner *Owner `json:"owner,omitempty" doc:"Who set the identity provider or took it over. Nobody else can change or remove it."`
 }
 
 type Login struct {
@@ -59,8 +60,9 @@ type CreatedSession struct {
 
 func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log *slog.Logger) {
 	const (
-		providerURL = "/v1/identity-provider"
-		sessionURL  = "/v1/session"
+		providerURL         = "/v1/identity-provider"
+		providerTakeoverURL = providerURL + "/takeover"
+		sessionURL          = "/v1/session"
 	)
 	operation := func(id, method, path, summary, description string, statuses ...int) huma.Operation {
 		return huma.Operation{
@@ -81,21 +83,27 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 		"It is a conflict if there is one already, even with the same settings. The node does not ask the provider anything until someone logs in.", http.StatusConflict)
 	creation.DefaultStatus = http.StatusCreated
 	registerProtected(api, creation,
-		func(_ context.Context, in *body[IdentityProviderSettings]) (*body[IdentityProvider], error) {
-			return changeProvider(node, identity.CreateProvider, in.Body)
+		func(ctx context.Context, in *body[IdentityProviderSettings]) (*body[IdentityProvider], error) {
+			return changeProvider(ctx, node, identity.CreateProvider, in.Body)
 		})
 
 	registerProtected(api, operation("replace-identity-provider", http.MethodPut, providerURL, "Replace the identity provider's settings",
-		"A change of the groups applies to every session at once. Another issuer or client ends every session.", http.StatusNotFound),
-		func(_ context.Context, in *body[IdentityProviderSettings]) (*body[IdentityProvider], error) {
-			return changeProvider(node, identity.ReplaceProvider, in.Body)
+		"A change of the groups applies to every session at once. Another issuer or client ends every session.", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, in *body[IdentityProviderSettings]) (*body[IdentityProvider], error) {
+			return changeProvider(ctx, node, identity.ReplaceProvider, in.Body)
 		})
 
 	registerProtected(api, operation("delete-identity-provider", http.MethodDelete, providerURL, "Remove the identity provider",
-		"Ends every session. API tokens and the emergency admin still work.", http.StatusNotFound),
-		func(context.Context, *struct{}) (*struct{}, error) {
-			_, err := node.ChangeIdentity(identity.Change{Operation: identity.DeleteProvider})
+		"Ends every session. API tokens and the emergency admin still work.", http.StatusNotFound, http.StatusConflict),
+		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+			_, err := node.ChangeIdentity(writerOf(ctx), identity.Change{Operation: identity.DeleteProvider})
 			return nil, toHTTP(err)
+		})
+
+	registerProtected(api, operation("take-over-identity-provider", http.MethodPost, providerTakeoverURL, "Become the identity provider's owner",
+		takeoverText, http.StatusNotFound),
+		func(ctx context.Context, _ *struct{}) (*body[IdentityProvider], error) {
+			return applyToProvider(ctx, node, identity.Change{Operation: identity.TakeOverProvider})
 		})
 
 	registerPublic(api, access, operation("get-login", http.MethodGet, "/v1/login", "What a client needs to log someone in",
@@ -132,7 +140,7 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 			if err != nil {
 				return nil, err
 			}
-			_, err = node.ChangeIdentity(identity.Change{Operation: identity.DeleteSession, Session: used.session})
+			_, err = node.ChangeIdentity(writerOf(ctx), identity.Change{Operation: identity.DeleteSession, Session: used.session})
 			return nil, toHTTP(err)
 		})
 }
@@ -145,20 +153,28 @@ func currentProvider(node *cluster.Node) (identity.Provider, error) {
 	return store.Provider()
 }
 
-// loginProvider answers people who are not logged in yet, so why the node is
-// not ready stays in its log.
 func loginProvider(node *cluster.Node) (identity.Provider, error) {
 	provider, err := currentProvider(node)
-	if errors.Is(err, cluster.ErrUnavailable) {
-		return provider, huma.Error503ServiceUnavailable("the node cannot log anyone in now")
-	}
-	return provider, toHTTP(err)
+	return provider, loginError(err)
 }
 
-func changeProvider(node *cluster.Node, operation identity.Operation, wanted IdentityProviderSettings) (*body[IdentityProvider], error) {
-	applied, err := node.ChangeIdentity(identity.Change{Operation: operation, Provider: &identity.Provider{
+// loginError answers people who are not logged in yet, so why the node is not
+// ready stays in its log.
+func loginError(err error) error {
+	if errors.Is(err, cluster.ErrUnavailable) {
+		return huma.Error503ServiceUnavailable("the node cannot log anyone in now")
+	}
+	return toHTTP(err)
+}
+
+func changeProvider(ctx context.Context, node *cluster.Node, operation identity.Operation, wanted IdentityProviderSettings) (*body[IdentityProvider], error) {
+	return applyToProvider(ctx, node, identity.Change{Operation: operation, Provider: &identity.Provider{
 		Issuer: wanted.Issuer, ClientID: wanted.ClientID, AdminGroups: wanted.AdminGroups, ReadOnlyGroups: wanted.ReadOnlyGroups,
 	}})
+}
+
+func applyToProvider(ctx context.Context, node *cluster.Node, change identity.Change) (*body[IdentityProvider], error) {
+	applied, err := node.ChangeIdentity(writerOf(ctx), change)
 	if err != nil {
 		return nil, toHTTP(err)
 	}
@@ -167,7 +183,7 @@ func changeProvider(node *cluster.Node, operation identity.Operation, wanted Ide
 
 func fromProvider(p identity.Provider) IdentityProvider {
 	list := func(groups []string) []string { return append([]string{}, groups...) }
-	return IdentityProvider{identityProviderID, IdentityProviderSettings{p.Issuer, p.ClientID, list(p.AdminGroups), list(p.ReadOnlyGroups)}}
+	return IdentityProvider{identityProviderID, IdentityProviderSettings{p.Issuer, p.ClientID, list(p.AdminGroups), list(p.ReadOnlyGroups)}, fromOwner(p.Owner)}
 }
 
 func fromSession(s identity.Session, role access.Role) Session {
@@ -219,11 +235,10 @@ func (l *logins) create(ctx context.Context, in *loginRequest) (*body[CreatedSes
 		ID: newID(), Issuer: provider.Issuer, Subject: person.Subject, ClientID: provider.ClientID,
 		Groups: person.Groups, ExpiresAt: now.Add(sessionLifetime), Hash: access.Hash(value),
 	}
-	if _, err := l.node.ChangeIdentity(identity.Change{Operation: identity.CreateSession, Session: &session, At: now}); errors.Is(err, cluster.ErrUnavailable) {
+	_, err = l.node.ChangeIdentity(session.Identity(), identity.Change{Operation: identity.CreateSession, Session: &session, At: now})
+	if err != nil {
 		l.log.Warn("a session could not be stored", "error", err)
-		return nil, huma.Error503ServiceUnavailable("the node cannot log anyone in now")
-	} else if err != nil {
-		return nil, toHTTP(err)
+		return nil, loginError(err)
 	}
 	return &body[CreatedSession]{CreatedSession{fromSession(session, role), value}}, nil
 }

@@ -23,9 +23,20 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown value":           `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
 		"unknown setting":         `{"settings":{"operation":"set-colour"}}`,
 		"missing upstream":        `{"settings":{"operation":"create-upstream"}}`,
+		"unknown upstream name":   `{"settings":{"operation":"create-upstream","upstream":{"id":"u","name":"a b","address":"192.0.2.1"}}}`,
+		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
+		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
+		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
+		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
+		"unknown expiry":          `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
 		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"unknown login operation": `{"identity":{"operation":"suspend-provider"}}`,
+		"missing provider":        `{"identity":{"operation":"create-provider"}}`,
+		"unknown issuer":          `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"no groups":               `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
+		"session without a hash":  `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +104,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Errorf("reading the zones gave %v", err)
 	}
 	before := node.raft.LastIndex()
-	if _, err := node.ChangeZones(address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
+	if _, err := node.ChangeZones(writer, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("changing the zones gave %v", err)
 	}
 	if after := node.raft.LastIndex(); after != before {

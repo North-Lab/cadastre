@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/password"
 )
 
@@ -116,6 +117,8 @@ type caller struct {
 	role access.Role
 	// credential is what they used, for a refusal to name.
 	credential string
+	// writer owns what they create.
+	writer owners.Owner
 	// session is nil unless they used one.
 	session *identity.Session
 }
@@ -133,11 +136,19 @@ func (c caller) checkRole(method string) huma.StatusError {
 
 type callerKey struct{}
 
+// writerOf returns who sent the request that a handler of a protected operation
+// is answering.
+func writerOf(ctx context.Context) owners.Owner {
+	from, _ := ctx.Value(callerKey{}).(caller)
+	return from.writer
+}
+
 func (a *authenticator) authenticate(r *http.Request) (caller, error) {
 	value, ok := bearerToken(r)
 	switch {
 	case !ok:
-		return caller{role: access.Admin, credential: "password"}, a.checkEmergencyAdmin(r)
+		admin := owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}
+		return caller{role: access.Admin, credential: "password", writer: admin}, a.checkEmergencyAdmin(r)
 	case identity.IsValue(value):
 		return a.checkSession(value)
 	default:
@@ -154,7 +165,7 @@ func (a *authenticator) checkToken(value string) (caller, huma.StatusError) {
 	if !ok {
 		return caller{}, errUnauthorized
 	}
-	return caller{role: token.Role, credential: "token"}, nil
+	return caller{role: token.Role, credential: "token", writer: token.Identity()}, nil
 }
 
 func (a *authenticator) checkSession(value string) (caller, huma.StatusError) {
@@ -166,7 +177,7 @@ func (a *authenticator) checkSession(value string) (caller, huma.StatusError) {
 	if !ok {
 		return caller{}, errUnauthorized
 	}
-	return caller{role, "session", &session}, nil
+	return caller{role: role, credential: "session", writer: session.Identity(), session: &session}, nil
 }
 
 // errCannotCheck gives no reason, because nobody is logged in yet. It stays in

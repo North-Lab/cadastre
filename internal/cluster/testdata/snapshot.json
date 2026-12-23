@@ -10,8 +10,12 @@
 {"id":"naptr","zone_id":"z1","name":"types.home.example","type":"NAPTR","ttl":60,"values":["100 10 \"s\" \"SIP+D2U\" \"\" ."]},
 {"id":"sshfp","zone_id":"z1","name":"types.home.example","type":"SSHFP","ttl":60,"values":["4 1 00112233445566778899AABBCCDDEEFF00112233"]},
 {"id":"aaaa","zone_id":"z1","name":"www.home.example.","type":"AAAA","ttl":60,"values":["2001:DB8:0::1","::ffff:192.0.2.1"]}
-]}],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}},"api_tokens":[
-{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"}
-],"identity":{"provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"]},"sessions":[
+]},{"zone":{"id":"z3","name":"owned.example","soa":{"primary_server":"owned.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":3,"owner":{"kind":"api-token","name":"tofu"}},"record_sets":[
+{"id":"later","zone_id":"z3","name":"later.owned.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"kind":"a-later-kind","name":"lan"}},
+{"id":"taken","zone_id":"z3","name":"taken.owned.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"kind":"api-token","name":"tofu"}}
+]}],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"},{"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},"api_tokens":[
+{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"},
+{"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}
+],"identity":{"provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"],"owner":{"kind":"person","name":"https://id.example.com/#u1"}},"sessions":[
 {"id":"s3","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-31T00:00:00Z","hash":"bcf4be8a4afa78499beda62376ce87a72e7bb79e9437b45ac159d4bf5dc0d604"}
 ]}}

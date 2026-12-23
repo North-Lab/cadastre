@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -20,11 +21,12 @@ const sessionsPerPerson = 10
 type Operation string
 
 const (
-	CreateProvider  Operation = "create-provider"
-	ReplaceProvider Operation = "replace-provider"
-	DeleteProvider  Operation = "delete-provider"
-	CreateSession   Operation = "create-session"
-	DeleteSession   Operation = "delete-session"
+	CreateProvider   Operation = "create-provider"
+	ReplaceProvider  Operation = "replace-provider"
+	DeleteProvider   Operation = "delete-provider"
+	TakeOverProvider Operation = "take-over-provider"
+	CreateSession    Operation = "create-session"
+	DeleteSession    Operation = "delete-session"
 )
 
 // Change is one change to the provider or the sessions. It is stored in the
@@ -59,12 +61,14 @@ func (c Change) checkForm() error {
 		if c.Session == nil || c.Session.Hash == "" {
 			return fmt.Errorf("the change %q has no session with a hash", c.Operation)
 		}
-	case DeleteProvider:
+	case DeleteProvider, TakeOverProvider:
 	default:
-		return fmt.Errorf("unknown change %q", c.Operation)
+		return unknownChange(c.Operation)
 	}
 	return nil
 }
+
+func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
 // Check finds the mistakes that do not need the provider's answer.
 func (p Provider) Check() error {
@@ -122,69 +126,107 @@ func checkText(what, text string) error {
 	return nil
 }
 
-// Apply makes a change, or refuses it and changes nothing. A refusal is a
-// *problem.Problem, and any other error means that this version cannot read the
-// change.
-func (s *Store) Apply(c Change) (Change, error) {
-	if err := c.checkForm(); err != nil {
-		return Change{}, err
+// Apply makes a writer's change, or refuses it and changes nothing. It returns the
+// change with the provider or the session as it is now stored, or with neither
+// after a deletion. A refusal is a *problem.Problem, and any other error means
+// that this version cannot read the change.
+//
+// Whoever wrote the change checked it, so one that fails its Check has something
+// that only another version knows, such as a new form of issuer.
+func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+	if err := c.Check(); err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return Change{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var err error
+	ofProvider := func(p Provider, err error) (Change, error) {
+		return Change{Operation: c.Operation, Provider: &p}, err
+	}
 	switch c.Operation {
 	case CreateProvider:
-		err = s.createProvider(*c.Provider)
+		return ofProvider(s.createProvider(c.Provider.ownedBy(writer)))
 	case ReplaceProvider:
-		err = s.replaceProvider(*c.Provider)
+		return ofProvider(s.replaceProvider(writer, *c.Provider))
+	case TakeOverProvider:
+		return ofProvider(s.takeOverProvider(writer))
 	case DeleteProvider:
-		err = s.deleteProvider()
+		return Change{Operation: c.Operation}, s.deleteProvider(writer)
 	case CreateSession:
-		err = s.createSession(*c.Session, c.At)
+		return c, s.createSession(*c.Session, c.At)
 	case DeleteSession:
-		err = s.deleteSession(c.Session.Hash)
+		return Change{Operation: c.Operation}, s.deleteSession(c.Session.Hash)
 	default:
-		err = errors.New("unknown change")
+		return Change{}, unknownChange(c.Operation)
 	}
-	return c, err
+}
+
+func (p Provider) ownedBy(owner owners.Owner) Provider {
+	p.Owner = owner
+	return p
 }
 
 // createProvider refuses even the settings that are already there, because the
 // one provider has no ID that tells a writer whether it set them.
-func (s *Store) createProvider(wanted Provider) error {
-	if err := wanted.Check(); err != nil {
-		return err
-	}
+func (s *Store) createProvider(wanted Provider) (Provider, error) {
 	if s.provider != nil {
-		return problem.New(problem.Conflict, "", "an identity provider is already set, and there can be only one")
+		return Provider{}, problem.New(problem.Conflict, "", fmt.Sprintf("an identity provider is already set and belongs to %s, and there can be only one", s.provider.Owner))
 	}
 	s.provider = &wanted
-	return nil
+	return wanted, nil
 }
 
 // replaceProvider ends every session if the issuer or the client changes. The
 // same subject at another issuer is someone else.
-func (s *Store) replaceProvider(wanted Provider) error {
-	if s.provider == nil {
-		return errNoProvider()
-	}
-	if err := wanted.Check(); err != nil {
-		return err
+func (s *Store) replaceProvider(writer owners.Owner, wanted Provider) (Provider, error) {
+	if err := s.checkProviderWriter(writer); err != nil {
+		return Provider{}, err
 	}
 	if !s.provider.sameClient(wanted.Issuer, wanted.ClientID) {
 		clear(s.sessions)
 	}
+	wanted.Owner = s.provider.Owner
 	s.provider = &wanted
-	return nil
+	return wanted, nil
 }
 
-func (s *Store) deleteProvider() error {
-	if s.provider == nil {
-		return errNoProvider()
+func (s *Store) deleteProvider(writer owners.Owner) error {
+	if err := s.checkProviderWriter(writer); err != nil {
+		return err
 	}
 	s.provider = nil
 	clear(s.sessions)
 	return nil
+}
+
+func (s *Store) takeOverProvider(writer owners.Owner) (Provider, error) {
+	if s.provider == nil {
+		return Provider{}, errNoProvider()
+	}
+	return s.setProviderOwner(writer), nil
+}
+
+func (s *Store) checkProviderWriter(writer owners.Owner) error {
+	if s.provider == nil {
+		return errNoProvider()
+	}
+	return s.provider.Owner.Check("the identity provider", writer)
+}
+
+func (s *Store) RenameOwner(from, to owners.Owner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.provider != nil && s.provider.Owner == from {
+		s.setProviderOwner(to)
+	}
+}
+
+// setProviderOwner replaces the provider instead of changing it, because a
+// snapshot may still hold the old one.
+func (s *Store) setProviderOwner(owner owners.Owner) Provider {
+	owned := s.provider.ownedBy(owner)
+	s.provider = &owned
+	return owned
 }
 
 // createSession checks the provider again, because it can change between the

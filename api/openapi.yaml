@@ -17,6 +17,9 @@ components:
             - opentofu
           minLength: 1
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the token or took it over. Nobody else can change or revoke it.
         role:
           description: An admin token can do everything. A read-only token can change nothing.
           enum:
@@ -80,6 +83,9 @@ components:
           enum:
             - client-access
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the ranges or took them over. Nobody else can change or reset them. The defaults have no owner, and anyone can replace them.
       required:
         - id
         - allowed_ranges
@@ -115,6 +121,9 @@ components:
             - opentofu
           minLength: 1
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the token or took it over. Nobody else can change or revoke it.
         role:
           description: An admin token can do everything. A read-only token can change nothing.
           enum:
@@ -241,6 +250,9 @@ components:
           examples:
             - https://id.example.com
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the identity provider or took it over. Nobody else can change or remove it.
         read_only_groups:
           description: The provider's groups whose members can change nothing.
           items:
@@ -307,6 +319,23 @@ components:
       required:
         - id
       type: object
+    Owner:
+      additionalProperties: false
+      properties:
+        kind:
+          description: "What the owner is: emergency-admin, api-token or person. Later versions have more kinds."
+          examples:
+            - api-token
+          type: string
+        name:
+          description: "Which one of its kind, such as the name of the API token. For a person it is the identity provider's issuer, a #, and its stable subject for them."
+          examples:
+            - opentofu
+          type: string
+      required:
+        - kind
+        - name
+      type: object
     RecordSet:
       additionalProperties: false
       properties:
@@ -318,6 +347,9 @@ components:
           examples:
             - www.home.example.
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the record set or took it over. Nobody else can change or delete it.
         ttl:
           description: Seconds for which clients may remember the values.
           format: int32
@@ -498,6 +530,9 @@ components:
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the upstream or took it over. Nobody else can change or delete it.
       required:
         - id
         - name
@@ -555,6 +590,9 @@ components:
           examples:
             - home.example.
           type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the zone or took it over. Nobody else can change or delete it, but others can have record sets in it.
         serial:
           description: Increases with every change to the zone or its record sets.
           format: int32
@@ -725,7 +763,7 @@ paths:
         - API tokens
   /v1/api-tokens/{token_id}:
     delete:
-      description: The token stops working at once.
+      description: The token stops working at once. A new token of the same name owns what this one did.
       operationId: delete-api-token
       parameters:
         - in: path
@@ -754,6 +792,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -850,7 +894,7 @@ paths:
       tags:
         - API tokens
     put:
-      description: The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+      description: The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
       operationId: replace-api-token
       parameters:
         - in: path
@@ -926,6 +970,72 @@ paths:
       summary: Replace an API token's settings
       tags:
         - API tokens
+  /v1/api-tokens/{token_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-api-token
+      parameters:
+        - in: path
+          name: token_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIToken"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become an API token's owner
+      tags:
+        - API tokens
   /v1/client-access:
     delete:
       description: By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.
@@ -945,6 +1055,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "429":
           content:
             application/problem+json:
@@ -1108,6 +1224,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -1137,6 +1259,60 @@ paths:
         - apiToken: []
         - session: []
       summary: Replace which clients may ask
+      tags:
+        - Client access
+  /v1/client-access/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      operationId: take-over-client-access
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientAccess"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the owner of client access
       tags:
         - Client access
   /v1/health:
@@ -1182,6 +1358,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "429":
           content:
             application/problem+json:
@@ -1358,6 +1540,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -1387,6 +1575,60 @@ paths:
         - apiToken: []
         - session: []
       summary: Replace the identity provider's settings
+      tags:
+        - Logging in
+  /v1/identity-provider/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-identity-provider
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the identity provider's owner
       tags:
         - Logging in
   /v1/login:
@@ -1677,7 +1919,7 @@ paths:
       tags:
         - Upstreams
     post:
-      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
       operationId: create-upstream
       requestBody:
         content:
@@ -1777,6 +2019,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -1948,6 +2196,72 @@ paths:
       summary: Replace an upstream's settings
       tags:
         - Upstreams
+  /v1/upstreams/{upstream_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-upstream
+      parameters:
+        - in: path
+          name: upstream_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upstream"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become an upstream's owner
+      tags:
+        - Upstreams
   /v1/version:
     get:
       operationId: get-version
@@ -2013,7 +2327,7 @@ paths:
       tags:
         - Zones
     post:
-      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
       operationId: create-zone
       requestBody:
         content:
@@ -2092,6 +2406,13 @@ paths:
           required: true
           schema:
             type: string
+        - description: Also delete the record sets that belong to others. Without it, a zone that has any is not deleted.
+          explode: false
+          in: query
+          name: force
+          schema:
+            description: Also delete the record sets that belong to others. Without it, a zone that has any is not deleted.
+            type: boolean
       responses:
         "204":
           description: No Content
@@ -2113,6 +2434,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -2247,6 +2574,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -2344,7 +2677,7 @@ paths:
       tags:
         - Zones
     post:
-      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
       operationId: create-record-set
       parameters:
         - in: path
@@ -2461,6 +2794,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -2605,6 +2944,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
@@ -2634,5 +2979,142 @@ paths:
         - apiToken: []
         - session: []
       summary: Replace a record set's TTL and values
+      tags:
+        - Zones
+  /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-record-set
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: record_set_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSet"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a record set's owner
+      tags:
+        - Zones
+  /v1/zones/{zone_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners."
+      operationId: take-over-zone
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zone"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a zone's owner
       tags:
         - Zones

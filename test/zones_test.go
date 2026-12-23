@@ -153,7 +153,7 @@ func TestEveryWriteIsVisibleInDNSAtOnceAndRaisesTheSerial(t *testing.T) {
 	}
 	raised("deleting a record set")
 
-	gone, err := api.DeleteZoneWithResponse(t.Context(), zone.Id)
+	gone, err := api.DeleteZoneWithResponse(t.Context(), zone.Id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

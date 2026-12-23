@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [oidc, access, cli]
-related: ["#20", "#18", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated"]
+related: ["#20", "#18", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
 supersedes: []
 ---
 
@@ -16,7 +16,7 @@ supersedes: []
 A session is replicated state, stored with only the hash of its value, so every node accepts it and a logout ends it everywhere. The node asks the provider only during a login. Nothing else can fail or wait because the provider is down.
 
 - **The client at the provider is a public one.** The command line runs on people's computers, where a client secret would not be secret.
-- **A person is the issuer and the subject**, never a name or an email address, which can move to someone else. The session keeps no other personal data.
+- **A person is the issuer and the subject**, never a name or an email address, which can move to someone else. The two together own what the person creates (ADR 0013). The session keeps no other personal data.
 - **A session holds the person's groups, not a role.** A new mapping of groups to roles applies to it at once. Changes to someone's groups at the provider apply at their next login.
 - **An ID token with a nonce is refused.** The device-code flow (RFC 8628) has no nonce, so such a token came from another kind of login.
 - **Everything the provider names must be HTTPS**, including the address of its keys.

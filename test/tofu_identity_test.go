@@ -89,3 +89,38 @@ func TestTofuFindsMistakesInTheIdentityProviderInThePlan(t *testing.T) {
 		}
 	}
 }
+
+func TestTofuTakesTheIdentityProviderOverOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, pocketID)
+	other := writer(t, node, "other")
+	ctx := t.Context()
+	settings := client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "old", AdminGroups: &[]string{"dns_admins"}}
+	requireStatus(t, "setting it", http.StatusCreated, "")(other.CreateIdentityProviderWithResponse(ctx, settings))
+	refused := func(command, reason string) {
+		t.Helper()
+		if errs := tofu.Refused(command, "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `the API token "other"`) || !strings.Contains(errs[0].Detail, reason) {
+			t.Errorf("%s: %+v", command, errs)
+		}
+	}
+	refused("apply", "import identity-provider")
+	tofu.MustRun("import", "cadastre_identity_provider.pocket_id", "identity-provider")
+	refused("apply", "takeover = true")
+	refused("destroy", "takeover = true")
+	requireOwner(t, "it after refused changes", readIdentityProvider(t, node).Owner, tokenOwner("other"))
+
+	tofu.Write(with("takeover = true", pocketID))
+	tofu.Apply()
+	if got := readIdentityProvider(t, node); got.ClientId != "cadastre" {
+		t.Errorf("after the takeover it is %s", describe(got))
+	} else {
+		requireOwner(t, "it after the takeover", got.Owner, emergencyAdmin)
+	}
+	tofu.RequireEmptyPlan()
+
+	requireStatus(t, "taking it back", http.StatusOK, "")(other.TakeOverIdentityProviderWithResponse(ctx))
+	tofu.MustRun("destroy", "-auto-approve")
+	if got := readIdentityProvider(t, node); got != nil {
+		t.Errorf("after a destroy there is still %s", describe(got))
+	}
+}

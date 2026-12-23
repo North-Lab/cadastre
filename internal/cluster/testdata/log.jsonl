@@ -28,12 +28,28 @@
 {"api_tokens":{"operation":"create-token","token":{"id":"t2","name":"gone","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000002"}}}
 {"api_tokens":{"operation":"replace-token","token":{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00"}}}
 {"api_tokens":{"operation":"delete-token","token":{"id":"t2","name":"","role":"","expires_at":""}}}
-{"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example.com","client_id":"old","admin_groups":["a"]}}}
-{"identity":{"operation":"create-session","session":{"id":"s1","issuer":"https://old.example.com","subject":"u1","client_id":"old","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"01"},"at":"2027-01-30T16:00:00Z"}}
-{"identity":{"operation":"delete-provider"}}
-{"identity":{"operation":"create-provider","provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["admins"]}}}
-{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"]}}}
-{"identity":{"operation":"create-session","session":{"id":"s2","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-30T00:00:00Z","hash":"02"},"at":"2027-01-29T16:00:00Z"}}
-{"identity":{"operation":"create-session","session":{"id":"s3","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-31T00:00:00Z","hash":"bcf4be8a4afa78499beda62376ce87a72e7bb79e9437b45ac159d4bf5dc0d604"},"at":"2027-01-30T16:00:00Z"}}
-{"identity":{"operation":"create-session","session":{"id":"s4","issuer":"https://id.example.com/","subject":"u2","client_id":"cadastre","groups":null,"expires_at":"2027-01-31T00:00:00Z","hash":"04"},"at":"2027-01-30T16:00:00Z"}}
-{"identity":{"operation":"delete-session","session":{"id":"s4","issuer":"","subject":"","client_id":"","groups":null,"expires_at":"0001-01-01T00:00:00Z","hash":"04"}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"api_tokens":{"operation":"create-token","token":{"id":"t3","name":"opentofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003"}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"create-zone","zone":{"id":"z3","name":"owned.example","soa":{"primary_server":"owned.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"later","zone_id":"z3","name":"later.owned.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"taken","zone_id":"z3","name":"taken.owned.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"take-over-record-set","record_set":{"id":"taken","zone_id":"z3","name":"","type":"","ttl":0,"values":null}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"settings":{"operation":"create-upstream","upstream":{"id":"u3","name":"router","address":"192.0.2.1"}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"settings":{"operation":"take-over-upstream","upstream":{"id":"u3","name":"","address":""}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"settings":{"operation":"take-over-client-access"}}
+{"writer":{"kind":"api-token","name":"opentofu"},"api_tokens":{"operation":"take-over-token","token":{"id":"t3","name":"","role":"","expires_at":""}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"api_tokens":{"operation":"replace-token","token":{"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"create-zone","zone":{"id":"z4","name":"forced.example","soa":{"primary_server":"forced.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"forced","zone_id":"z4","name":"a.forced.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"take-over-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"delete-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0},"force":true}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example.com","client_id":"old","admin_groups":["a"]}}}
+{"writer":{"kind":"person","name":"https://old.example.com#u1"},"identity":{"operation":"create-session","session":{"id":"s1","issuer":"https://old.example.com","subject":"u1","client_id":"old","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"01"},"at":"2027-01-30T16:00:00Z"}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"identity":{"operation":"delete-provider"}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"identity":{"operation":"create-provider","provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["admins"]}}}
+{"writer":{"kind":"api-token","name":"tofu"},"identity":{"operation":"take-over-provider"}}
+{"writer":{"kind":"api-token","name":"tofu"},"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"]}}}
+{"writer":{"kind":"person","name":"https://id.example.com/#u1"},"identity":{"operation":"create-session","session":{"id":"s2","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-30T00:00:00Z","hash":"02"},"at":"2027-01-29T16:00:00Z"}}
+{"writer":{"kind":"person","name":"https://id.example.com/#u1"},"identity":{"operation":"create-session","session":{"id":"s3","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-31T00:00:00Z","hash":"bcf4be8a4afa78499beda62376ce87a72e7bb79e9437b45ac159d4bf5dc0d604"},"at":"2027-01-30T16:00:00Z"}}
+{"writer":{"kind":"person","name":"https://id.example.com/#u2"},"identity":{"operation":"create-session","session":{"id":"s4","issuer":"https://id.example.com/","subject":"u2","client_id":"cadastre","groups":null,"expires_at":"2027-01-31T00:00:00Z","hash":"04"},"at":"2027-01-30T16:00:00Z"}}
+{"writer":{"kind":"person","name":"https://id.example.com/#u2"},"identity":{"operation":"delete-session","session":{"id":"s4","issuer":"","subject":"","client_id":"","groups":null,"expires_at":"0001-01-01T00:00:00Z","hash":"04"}}}
+{"writer":{"kind":"person","name":"https://id.example.com/#u1"},"identity":{"operation":"take-over-provider"}}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -32,6 +33,8 @@ type Provider struct {
 	ClientID       string   `json:"client_id"`
 	AdminGroups    []string `json:"admin_groups,omitempty"`
 	ReadOnlyGroups []string `json:"read_only_groups,omitempty"`
+	// Owner is the only one who may change or delete the settings.
+	Owner owners.Owner `json:"owner,omitzero"`
 }
 
 // RoleOf returns the role of someone in these groups, or false for none.
@@ -66,6 +69,9 @@ type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Hash      string    `json:"hash"`
 }
+
+// Identity is the owner of what the person creates.
+func (s Session) Identity() owners.Owner { return owners.OfPerson(s.Issuer, s.Subject) }
 
 // Reader is a Store without the means to change it.
 type Reader interface {
@@ -130,12 +136,12 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	if snapshot.Provider != nil {
-		if _, err := restored.Apply(Change{Operation: CreateProvider, Provider: snapshot.Provider}); err != nil {
+		if _, err := restored.Apply(snapshot.Provider.Owner, Change{Operation: CreateProvider, Provider: snapshot.Provider}); err != nil {
 			return nil, fmt.Errorf("identity provider: %w", err)
 		}
 	}
 	for _, session := range snapshot.Sessions {
-		if _, err := restored.Apply(Change{Operation: CreateSession, Session: &session}); err != nil {
+		if _, err := restored.Apply(session.Identity(), Change{Operation: CreateSession, Session: &session}); err != nil {
 			return nil, fmt.Errorf("session %s: %w", session.ID, err)
 		}
 	}
