@@ -141,9 +141,7 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
 	s := newServer(handlers, log)
-	udp, tcp := s.forLibrary(), s.forLibrary()
-	udp.PacketConn = l.udp
-	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
+	udp, tcp := s.overUDP(l.udp), s.overTCP(l.tcp)
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {
@@ -195,6 +193,18 @@ func newServer(handlers Handlers, log *slog.Logger) *server {
 	}
 }
 
+func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
+	server := s.forLibrary()
+	server.PacketConn = connection
+	return server
+}
+
+func (s *server) overTCP(listener net.Listener) *dns.Server {
+	server := s.forLibrary()
+	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
+	return server
+}
+
 func (s *server) forLibrary() *dns.Server {
 	server := dns.NewServer()
 	server.UDPSize = udpQuerySize
@@ -213,6 +223,10 @@ func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 	}
 	if checkNames(m.Data[dns.MsgPrefixSize:]) != nil {
 		return s.reject(m)
+	}
+	// The library makes room for one question only, and sends nothing if there are more.
+	if len(m.Question) > 1 {
+		m.Question = nil
 	}
 	if m.Opcode != dns.OpcodeQuery && (m.Opcode != dns.OpcodeUpdate || s.updates == nil) {
 		return dns.MsgRejectNotImplemented

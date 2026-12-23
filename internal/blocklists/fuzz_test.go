@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
 // So small that short inputs reach every limit.
@@ -33,6 +34,7 @@ func FuzzList(f *testing.F) {
 		f.Add([]byte(list))
 	}
 	f.Fuzz(func(t *testing.T, list []byte) {
+		fuzztest.EndIfHung(t)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		var file bytes.Buffer
