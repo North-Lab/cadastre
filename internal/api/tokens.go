@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/tokens"
 )
@@ -71,7 +72,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		func(_ context.Context, in *body[APITokenSettings]) (*body[CreatedAPIToken], error) {
 			value := tokens.NewValue()
 			wanted := in.Body.toTokens(newID())
-			wanted.Hash = tokens.Hash(value)
+			wanted.Hash = access.Hash(value)
 			applied, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
 			if err != nil {
 				return nil, toHTTP(err)
@@ -115,7 +116,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 }
 
 func (s APITokenSettings) toTokens(id string) tokens.Token {
-	return tokens.Token{ID: id, Name: s.Name, Role: tokens.Role(s.Role), ExpiresAt: s.ExpiresAt}
+	return tokens.Token{ID: id, Name: s.Name, Role: access.Role(s.Role), ExpiresAt: s.ExpiresAt}
 }
 
 func fromToken(t tokens.Token) APIToken {

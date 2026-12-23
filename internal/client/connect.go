@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// The environment variables that the command line and the OpenTofu provider share.
+const (
+	URLVariable         = "CADASTRE_URL"
+	CertificateVariable = "CADASTRE_CA_CERTIFICATE_FILE"
+)
+
 const requestTimeout = time.Minute
 
 // CheckAddress refuses an address that is not HTTPS, because credentials go

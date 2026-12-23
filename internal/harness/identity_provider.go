@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -35,6 +36,8 @@ type IdentityProvider struct {
 	mu       sync.Mutex
 	stalled  chan struct{}
 	stumbles int
+	keysFail bool
+	keysURL  string
 	pending  map[string]string // from user code to device code
 	outcomes map[string]map[string]string
 }
@@ -54,18 +57,19 @@ func NewIdentityProvider(t testing.TB) *IdentityProvider {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		p.mu.Lock()
+		keysURL := cmp.Or(p.keysURL, p.URL+"/keys")
+		p.mu.Unlock()
 		answer(w, http.StatusOK, map[string]any{
 			"issuer":                                p.URL,
 			"authorization_endpoint":                p.URL + "/authorize",
 			"token_endpoint":                        p.URL + "/token",
 			"device_authorization_endpoint":         p.URL + "/device",
-			"jwks_uri":                              p.URL + "/keys",
+			"jwks_uri":                              keysURL,
 			"id_token_signing_alg_values_supported": []string{"ES256"},
 		})
 	})
-	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: p.keys[0].Public(), KeyID: "key", Algorithm: "ES256", Use: "sig"}}})
-	})
+	mux.HandleFunc("GET /keys", p.showKeys)
 	mux.HandleFunc("POST /device", p.startDevice)
 	mux.HandleFunc("POST /token", p.pollDevice)
 	p.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +98,34 @@ func answer(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
+}
+
+func (p *IdentityProvider) showKeys(w http.ResponseWriter, _ *http.Request) {
+	p.mu.Lock()
+	fail := p.keysFail
+	p.mu.Unlock()
+	if fail {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+	answer(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: p.keys[0].Public(), KeyID: "key", Algorithm: "ES256", Use: "sig"}}})
+}
+
+// FailKeys makes the address of the keys answer with an error.
+func (p *IdentityProvider) FailKeys() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keysFail = true
+}
+
+// ServeKeysWithoutTLS names a plain http address that gives the right keys.
+func (p *IdentityProvider) ServeKeysWithoutTLS() {
+	p.t.Helper()
+	plain := httptest.NewServer(http.HandlerFunc(p.showKeys))
+	p.t.Cleanup(plain.Close)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keysFail, p.keysURL = false, plain.URL
 }
 
 func (p *IdentityProvider) startDevice(w http.ResponseWriter, r *http.Request) {

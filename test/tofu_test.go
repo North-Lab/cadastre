@@ -322,6 +322,7 @@ func TestTofuNamesTheProviderSettingAtFault(t *testing.T) {
 	for _, test := range []struct{ name, variable, value, reason string }{
 		{"no address", "CADASTRE_URL", "", "CADASTRE_URL"},
 		{"an address without TLS", "CADASTRE_URL", "http://" + node.Address, "https://"},
+		{"an address with a password", "CADASTRE_URL", "https://admin:secret@" + node.Address, "must not have a user name or password"},
 		{"no password", "CADASTRE_PASSWORD", "", "CADASTRE_PASSWORD"},
 		{"a wrong password", "CADASTRE_PASSWORD", "wrong", "valid credentials are required"},
 		{"a CA file without certificates", "CADASTRE_CA_CERTIFICATE_FILE", tofu.Dir + "/empty.pem", "no PEM certificate"},

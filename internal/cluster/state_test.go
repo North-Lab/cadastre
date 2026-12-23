@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -56,7 +58,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
 	if _, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
-		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
+		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	t.Helper()
 	const value = "cadastre_STOREDTOKENSTOREDTOKENST"
 	expiry := time.Date(2027, 1, 30, 23, 0, 0, 500_000_000, time.UTC)
-	if got, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || got.Role != tokens.ReadOnly {
+	if got, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || got.Role != access.ReadOnly {
 		t.Errorf("from the %s, the token gives %+v, %v", from, got, ok)
 	}
 	if _, ok := store.Authenticate(value, expiry); ok {
@@ -186,11 +188,40 @@ func TestSnapshotWithAFaultChangesNothing(t *testing.T) {
 	}
 }
 
+func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
+	t.Parallel()
+	store := newState().identity
+	provider := identity.Provider{Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{"a"}}
+	if _, err := store.Apply(identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+	const oldest = 4
+	for i := range 11 {
+		hours := i + 2
+		if i == oldest {
+			hours = 1
+		}
+		value := fmt.Sprint(i)
+		if _, err := store.Apply(identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
+			ID: value, Issuer: provider.Issuer, ClientID: provider.ClientID, Subject: "u1", Groups: []string{"a"},
+			ExpiresAt: now.Add(time.Duration(hours) * time.Hour), Hash: access.Hash(value),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 11 {
+		if _, _, ok := store.Authenticate(fmt.Sprint(i), now); ok != (i != oldest) {
+			t.Errorf("session %d works: %v", i, ok)
+		}
+	}
+}
+
 func checkStoredSession(t *testing.T, from string, store identity.Reader) {
 	t.Helper()
 	const value = "cadastre_session_STOREDSESSIONSTOREDSESSI"
 	expiry := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
-	if got, role, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || role != tokens.ReadOnly || got.Subject != "u1" {
+	if got, role, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || role != access.ReadOnly || got.Subject != "u1" {
 		t.Errorf("from the %s, the session gives %+v, %s, %v", from, got, role, ok)
 	}
 	if _, _, ok := store.Authenticate(value, expiry); ok {

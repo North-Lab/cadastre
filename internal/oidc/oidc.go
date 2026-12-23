@@ -1,5 +1,5 @@
 // Package oidc talks to the identity provider: a node checks ID tokens with it,
-// and the command line logs people in with its device-code flow (ADR 0013).
+// and the command line logs people in with its device-code flow (ADR 0014).
 package oidc
 
 import (
@@ -130,33 +130,17 @@ func LogIn(ctx context.Context, issuer, clientID string, show func(address, code
 	if err != nil {
 		return "", err
 	}
-	var offered struct {
-		Scopes []string `json:"scopes_supported"`
-	}
-	if err := provider.Claims(&offered); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	flow := oauth2.Config{ClientID: clientID, Endpoint: provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID}}
-	flow.Endpoint.AuthStyle = oauth2.AuthStyleInParams
-	if flow.Endpoint.DeviceAuthURL == "" {
-		return "", errors.New("the identity provider does not offer the device-code flow")
-	}
-	// A provider without this scope can refuse a request for it.
-	if len(offered.Scopes) == 0 || slices.Contains(offered.Scopes, "groups") {
-		flow.Scopes = append(flow.Scopes, "groups")
+	flow, err := deviceFlow(provider, clientID)
+	if err != nil {
+		return "", err
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: requests, Timeout: requestTimeout})
 	device, err := flow.DeviceAuth(ctx)
 	if err != nil {
 		return "", fmt.Errorf("the identity provider refused to start a login: %w", err)
 	}
-	for name, address := range map[string]string{"verification": device.VerificationURI, "token": flow.Endpoint.TokenURL} {
-		if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-			return "", fmt.Errorf("the identity provider's %s address is %q, which is not an https address", name, address)
-		}
-	}
-	if strings.ContainsFunc(device.UserCode, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		return "", fmt.Errorf("the identity provider gave the code %q, which cannot be shown", device.UserCode)
+	if err := checkSafeToShow(flow, device); err != nil {
+		return "", err
 	}
 	show(device.VerificationURI, device.UserCode)
 	token, err := awaitApproval(ctx, flow, device)
@@ -168,6 +152,39 @@ func LogIn(ctx context.Context, issuer, clientID string, show func(address, code
 		return "", errors.New("the identity provider gave no ID token")
 	}
 	return idToken, nil
+}
+
+func deviceFlow(provider *oidc.Provider, clientID string) (oauth2.Config, error) {
+	var offered struct {
+		Scopes []string `json:"scopes_supported"`
+	}
+	if err := provider.Claims(&offered); err != nil {
+		return oauth2.Config{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	flow := oauth2.Config{ClientID: clientID, Endpoint: provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID}}
+	flow.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	if flow.Endpoint.DeviceAuthURL == "" {
+		return oauth2.Config{}, errors.New("the identity provider does not offer the device-code flow")
+	}
+	// A provider without this scope can refuse a request for it.
+	if len(offered.Scopes) == 0 || slices.Contains(offered.Scopes, "groups") {
+		flow.Scopes = append(flow.Scopes, "groups")
+	}
+	return flow, nil
+}
+
+// checkSafeToShow also checks the token address, so that nobody approves a
+// login that cannot finish.
+func checkSafeToShow(flow oauth2.Config, device *oauth2.DeviceAuthResponse) error {
+	for name, address := range map[string]string{"verification": device.VerificationURI, "token": flow.Endpoint.TokenURL} {
+		if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			return fmt.Errorf("the identity provider's %s address is %q, which is not an https address", name, address)
+		}
+	}
+	if strings.ContainsFunc(device.UserCode, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return fmt.Errorf("the identity provider gave the code %q, which cannot be shown", device.UserCode)
+	}
+	return nil
 }
 
 func explain(err error) error {

@@ -2,8 +2,15 @@ package test
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
@@ -186,6 +194,55 @@ func TestLogoutThatDoesNotReachTheNodeKeepsTheSession(t *testing.T) {
 	}
 	if _, err := os.Stat(joe.sessionFile()); err != nil {
 		t.Error(err)
+	}
+}
+
+// The test reads the value of the session on its way through a proxy, because nothing
+// else shows whether the server still accepts it.
+func TestSessionThatCannotBeStoredIsEndedOnTheServer(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	target, err := url.Parse(node.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make(chan string, 1)
+	proxy := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(target) },
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		ModifyResponse: func(r *http.Response) error {
+			if r.StatusCode != http.StatusCreated {
+				return nil
+			}
+			body, err := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var created client.CreatedSession
+			if err := errors.Join(err, json.Unmarshal(body, &created)); err != nil {
+				return err
+			}
+			values <- created.Value
+			return nil
+		},
+	})
+	proxy.TLS = serverTLS(t, node)
+	proxy.StartTLS()
+	defer proxy.Close()
+
+	joe := newCommandLine(t, node, provider)
+	joe.env = append(joe.env, "CADASTRE_URL="+proxy.URL)
+	if err := os.WriteFile(filepath.Join(joe.home, ".config"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := joe.login(joe.approveAs(claims{"groups": []string{"family"}})); got.Code != 1 || !strings.Contains(got.Stderr, "was not stored") {
+		t.Fatalf("the login gave %+v", got)
+	}
+	select {
+	case value := <-values:
+		if code := statusCodeWith(t, node, value); code != http.StatusUnauthorized {
+			t.Errorf("the session that was not stored gets %d", code)
+		}
+	default:
+		t.Error("the server started no session")
 	}
 }
 

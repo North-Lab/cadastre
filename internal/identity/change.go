@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -96,22 +96,28 @@ func (p Provider) Check() error {
 	return nil
 }
 
+// issuerForm is a fixed pattern, because what url.Parse accepts changes between
+// Go releases. Every node must decide alike about a committed change, and must
+// always be able to load what it accepted before.
+var issuerForm = regexp.MustCompile(`^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/([A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*)?$`)
+
 func checkIssuer(issuer string) error {
-	parsed, err := url.Parse(issuer)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || strings.ContainsAny(issuer, "?#") {
+	if !issuerForm.MatchString(issuer) {
 		return fmt.Errorf("%q is not an issuer: it must be an address such as https://id.example.com", issuer)
 	}
 	return nil
 }
 
+// checkText refuses control characters and not all that unicode.IsPrint does,
+// because only the set of control characters is the same in every Go release.
 func checkText(what, text string) error {
 	switch {
 	case text == "":
 		return fmt.Errorf("the %s is empty", what)
 	case strings.TrimSpace(text) != text:
 		return fmt.Errorf("the %s %q starts or ends with a space", what, text)
-	case strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
-		return fmt.Errorf("the %s %q has a character that cannot be printed", what, text)
+	case strings.ContainsFunc(text, unicode.IsControl):
+		return fmt.Errorf("the %s %q has a control character", what, text)
 	}
 	return nil
 }

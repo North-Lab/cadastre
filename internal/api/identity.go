@@ -12,10 +12,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/oidc"
-	"github.com/North-Lab/cadastre/internal/tokens"
 )
 
 const (
@@ -108,7 +108,7 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 			return &body[Login]{Login{provider.Issuer, provider.ClientID}}, nil
 		})
 
-	logins := &logins{node: node, log: log, turn: make(chan struct{}, 1), forgeries: throttle{}}
+	logins := &logins{node: node, log: log, guard: newLoginGuard()}
 	login := operation("create-session", http.MethodPost, sessionURL, "Log in",
 		"Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.",
 		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable)
@@ -170,7 +170,7 @@ func fromProvider(p identity.Provider) IdentityProvider {
 	return IdentityProvider{identityProviderID, IdentityProviderSettings{p.Issuer, p.ClientID, list(p.AdminGroups), list(p.ReadOnlyGroups)}}
 }
 
-func fromSession(s identity.Session, role tokens.Role) Session {
+func fromSession(s identity.Session, role access.Role) Session {
 	return Session{s.Subject, string(role), s.ExpiresAt}
 }
 
@@ -185,11 +185,9 @@ func sessionOf(ctx context.Context) (caller, error) {
 type logins struct {
 	node *cluster.Node
 	log  *slog.Logger
-	// turn lets one login at a time ask the identity provider, so that
-	// strangers cannot use the node to flood it. It also guards forgeries. The
-	// emergency admin has a turn and a throttle of its own.
-	turn      chan struct{}
-	forgeries throttle
+	// guard also keeps strangers from using the node to flood the identity
+	// provider. It counts forged ID tokens, and the emergency admin has another.
+	guard *loginGuard
 }
 
 type loginRequest struct {
@@ -219,7 +217,7 @@ func (l *logins) create(ctx context.Context, in *loginRequest) (*body[CreatedSes
 	now := time.Now().UTC().Truncate(time.Second)
 	session := identity.Session{
 		ID: newID(), Issuer: provider.Issuer, Subject: person.Subject, ClientID: provider.ClientID,
-		Groups: person.Groups, ExpiresAt: now.Add(sessionLifetime), Hash: tokens.Hash(value),
+		Groups: person.Groups, ExpiresAt: now.Add(sessionLifetime), Hash: access.Hash(value),
 	}
 	if _, err := l.node.ChangeIdentity(identity.Change{Operation: identity.CreateSession, Session: &session, At: now}); errors.Is(err, cluster.ErrUnavailable) {
 		l.log.Warn("a session could not be stored", "error", err)
@@ -236,17 +234,11 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 	if err := oidc.CheckClaims(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken); err != nil {
 		return oidc.Person{}, invalid(err)
 	}
-	select {
-	case l.turn <- struct{}{}:
-		defer func() { <-l.turn }()
-	case <-ctx.Done():
-		return oidc.Person{}, ctx.Err()
+	leave, err := l.guard.enter(ctx, in.from)
+	if err != nil {
+		return oidc.Person{}, err
 	}
-	if wait := l.forgeries.wait(in.from); wait > 0 {
-		return oidc.Person{}, huma.ErrorWithHeaders(
-			huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"),
-			http.Header{"Retry-After": {retryAfter(wait)}})
-	}
+	defer leave()
 	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 	defer cancel()
 	person, err := oidc.Verify(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken)
@@ -255,10 +247,10 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 		return oidc.Person{}, huma.Error503ServiceUnavailable("the node cannot check logins with the identity provider now; its log says why")
 	}
 	if err != nil {
-		l.forgeries.failed(in.from)
+		l.guard.failures.failed(in.from)
 		return oidc.Person{}, invalid(err)
 	}
-	l.forgeries.succeeded(in.from)
+	l.guard.failures.succeeded(in.from)
 	return person, nil
 }
 

@@ -22,10 +22,8 @@ import (
 const (
 	emergencyAdminUser = "admin"
 
-	urlVariable         = "CADASTRE_URL"
-	tokenVariable       = "CADASTRE_TOKEN"
-	passwordVariable    = "CADASTRE_PASSWORD"
-	certificateVariable = "CADASTRE_CA_CERTIFICATE_FILE"
+	tokenVariable    = "CADASTRE_TOKEN"
+	passwordVariable = "CADASTRE_PASSWORD"
 )
 
 type cadastre struct{}
@@ -42,7 +40,7 @@ func (cadastre) Schema(_ context.Context, _ provider.SchemaRequest, resp *provid
 		Attributes: map[string]schema.Attribute{
 			"url": schema.StringAttribute{
 				Optional:    true,
-				Description: "The address of a node's API, such as https://192.0.2.1:8443. The default is the environment variable " + urlVariable + ".",
+				Description: "The address of a node's API, such as https://192.0.2.1:8443. The default is the environment variable " + client.URLVariable + ".",
 			},
 			"token": schema.StringAttribute{
 				Optional:    true,
@@ -56,7 +54,7 @@ func (cadastre) Schema(_ context.Context, _ provider.SchemaRequest, resp *provid
 			},
 			"ca_certificate_file": schema.StringAttribute{
 				Optional:    true,
-				Description: "A PEM file with the only certificates to trust for the API. The default is the environment variable " + certificateVariable + ", and without either, the certificates that the system trusts.",
+				Description: "A PEM file with the only certificates to trust for the API. The default is the environment variable " + client.CertificateVariable + ", and without either, the certificates that the system trusts.",
 			},
 		},
 	}
@@ -85,17 +83,17 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		}
 		return value.ValueString()
 	}
-	address := setting("url", config.URL, urlVariable)
+	address := setting("url", config.URL, client.URLVariable)
 	token := setting("token", config.Token, tokenVariable)
 	password := setting("password", config.Password, passwordVariable)
-	certificateFile := setting("ca_certificate_file", config.CACertificateFile, certificateVariable)
+	certificateFile := setting("ca_certificate_file", config.CACertificateFile, client.CertificateVariable)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	if err := client.CheckAddress(address); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("url"), "The API's address is missing or invalid",
-			fmt.Sprintf("Set url or %s to an address such as https://192.0.2.1:8443.", urlVariable))
+			fmt.Sprintf("Set url or %s to the address of a node's API: %s.", client.URLVariable, err))
 	}
 	login := chooseCredentials(config, credentials{token, password}, &resp.Diagnostics)
 	roots, err := client.TrustedRoots(certificateFile)

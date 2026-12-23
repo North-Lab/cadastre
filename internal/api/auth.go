@@ -3,16 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/password"
-	"github.com/North-Lab/cadastre/internal/tokens"
 )
 
 const (
@@ -59,17 +61,15 @@ type authenticator struct {
 	node               *cluster.Node
 	emergencyAdminHash string
 	access             *exceptions
-	// loginTurn is a lock that a request can stop waiting for. It guards logins,
-	// and because checking a password is slow on purpose, it also keeps
-	// strangers' guesses from taking every CPU away from DNS.
-	loginTurn chan struct{}
-	logins    throttle
+	// logins also keeps strangers' guesses from taking every CPU away from DNS,
+	// because checking a password is slow on purpose.
+	logins *loginGuard
 }
 
 func newAuthenticator(options Options, access *exceptions) *authenticator {
 	return &authenticator{
 		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, access: access,
-		loginTurn: make(chan struct{}, 1), logins: throttle{},
+		logins: newLoginGuard(),
 	}
 }
 
@@ -93,10 +93,13 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 	})
 }
 
-func refuse(w http.ResponseWriter, refusal huma.StatusError) {
-	if delayed, ok := refusal.(tooManyFailures); ok {
-		w.Header().Set("Retry-After", retryAfter(delayed.wait))
-		refusal = delayed.StatusError
+func refuse(w http.ResponseWriter, err error) {
+	if with, ok := errors.AsType[huma.HeadersError](err); ok {
+		maps.Copy(w.Header(), with.GetHeaders())
+	}
+	refusal, ok := errors.AsType[huma.StatusError](err)
+	if !ok {
+		refusal = huma.Error500InternalServerError("the credentials could not be checked")
 	}
 	if refusal.GetStatus() == http.StatusUnauthorized {
 		w.Header().Add("WWW-Authenticate", `Basic realm="cadastre"`)
@@ -110,7 +113,7 @@ func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 // caller is whoever sent a request.
 type caller struct {
 	// role is empty for a session whose groups no longer have one.
-	role tokens.Role
+	role access.Role
 	// credential is what they used, for a refusal to name.
 	credential string
 	// session is nil unless they used one.
@@ -121,7 +124,7 @@ func (c caller) checkRole(method string) huma.StatusError {
 	switch {
 	case c.role == "":
 		return huma.Error403Forbidden("none of your groups has a role in Cadastre any more")
-	case c.role != tokens.Admin && !changesNothing(method):
+	case c.role != access.Admin && !changesNothing(method):
 		return huma.Error403Forbidden("a read-only " + c.credential + " cannot change anything")
 	default:
 		return nil
@@ -130,11 +133,11 @@ func (c caller) checkRole(method string) huma.StatusError {
 
 type callerKey struct{}
 
-func (a *authenticator) authenticate(r *http.Request) (caller, huma.StatusError) {
+func (a *authenticator) authenticate(r *http.Request) (caller, error) {
 	value, ok := bearerToken(r)
 	switch {
 	case !ok:
-		return caller{role: tokens.Admin, credential: "password"}, a.checkEmergencyAdmin(r)
+		return caller{role: access.Admin, credential: "password"}, a.checkEmergencyAdmin(r)
 	case identity.IsValue(value):
 		return a.checkSession(value)
 	default:
@@ -177,32 +180,21 @@ func bearerToken(r *http.Request) (string, bool) {
 	return strings.TrimSpace(value), strings.EqualFold(scheme, "Bearer")
 }
 
-// checkEmergencyAdmin takes its turn before it looks at the client's failures,
-// so that logins sent at the same time do not avoid the delay.
-func (a *authenticator) checkEmergencyAdmin(r *http.Request) huma.StatusError {
+func (a *authenticator) checkEmergencyAdmin(r *http.Request) error {
 	user, given, ok := r.BasicAuth()
 	if !ok || user != emergencyAdminUser {
 		return errUnauthorized
 	}
-	select {
-	case a.loginTurn <- struct{}{}:
-		defer func() { <-a.loginTurn }()
-	case <-r.Context().Done():
-		return errUnauthorized
-	}
 	client := clientOf(r.RemoteAddr)
-	if wait := a.logins.wait(client); wait > 0 {
-		return tooManyFailures{huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"), wait}
+	leave, err := a.logins.enter(r.Context(), client)
+	if err != nil {
+		return err
 	}
+	defer leave()
 	if !password.Matches(a.emergencyAdminHash, []byte(given)) {
-		a.logins.failed(client)
+		a.logins.failures.failed(client)
 		return errUnauthorized
 	}
-	a.logins.succeeded(client)
+	a.logins.failures.succeeded(client)
 	return nil
-}
-
-type tooManyFailures struct {
-	huma.StatusError
-	wait time.Duration
 }

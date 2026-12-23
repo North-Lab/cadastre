@@ -242,14 +242,18 @@ func TestChangingTheIdentityProviderChangesItsSessionsAtOnce(t *testing.T) {
 		t.Errorf("after the logout and with a role again the session gets %d", code)
 	}
 
-	replaceIdentityProvider(t, node, mapping(provider))
-	session = login()
-	settings = mapping(provider)
-	settings.ClientId = "another"
-	replaceIdentityProvider(t, node, settings)
-	replaceIdentityProvider(t, node, mapping(provider))
-	if code := statusCodeWith(t, node, session); code != http.StatusUnauthorized {
-		t.Errorf("after another client was set the session gets %d", code)
+	for what, change := range map[string]func(*client.IdentityProviderSettings){
+		"client": func(s *client.IdentityProviderSettings) { s.ClientId = "another" },
+		"issuer": func(s *client.IdentityProviderSettings) { s.Issuer = "https://id.example.com" },
+	} {
+		session = login()
+		settings = mapping(provider)
+		change(&settings)
+		replaceIdentityProvider(t, node, settings)
+		replaceIdentityProvider(t, node, mapping(provider))
+		if code := statusCodeWith(t, node, session); code != http.StatusUnauthorized {
+			t.Errorf("after another %s was set the session gets %d", what, code)
+		}
 	}
 
 	session = login()
@@ -303,6 +307,10 @@ func TestInvalidIdentityProviderIsRefused(t *testing.T) {
 		"no host":              {func(s *client.IdentityProviderSettings) { s.Issuer = "https:///x" }, "issuer"},
 		"a query":              {func(s *client.IdentityProviderSettings) { s.Issuer += "?a=b" }, "issuer"},
 		"a password":           {func(s *client.IdentityProviderSettings) { s.Issuer = "https://a:b@id.example.com" }, "issuer"},
+		"extra colons":         {func(s *client.IdentityProviderSettings) { s.Issuer = "https://id.example.com:1:2" }, "issuer"},
+		"a broken escape":      {func(s *client.IdentityProviderSettings) { s.Issuer += "/%zz" }, "issuer"},
+		"a line break":         {func(s *client.IdentityProviderSettings) { s.Issuer += "\n" }, "issuer"},
+		"a control character":  {func(s *client.IdentityProviderSettings) { s.AdminGroups = &[]string{"a\x7fb"} }, "admin_groups[0]"},
 		"no client":            {func(s *client.IdentityProviderSettings) { s.ClientId = "" }, "client_id"},
 		"no groups":            {func(s *client.IdentityProviderSettings) { s.AdminGroups, s.ReadOnlyGroups = nil, nil }, "admin_groups"},
 		"an empty group":       {func(s *client.IdentityProviderSettings) { s.AdminGroups = &[]string{"a", ""} }, "admin_groups[1]"},
@@ -339,6 +347,62 @@ func TestInvalidIdentityProviderIsRefused(t *testing.T) {
 	} {
 		if got, err := code(); err != nil || got != http.StatusNotFound {
 			t.Errorf("without an identity provider the answer is %d, %v", got, err)
+		}
+	}
+}
+
+func TestIssuerCanHaveAPortAndAPath(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	for _, issuer := range []string{
+		"https://id", "https://id.example.com/", "https://id.example.com:8443/realms/home%20lab/", "https://192.0.2.1", "https://[2001:db8::1]:8443",
+	} {
+		settings := mapping(provider)
+		settings.Issuer = issuer
+		replaceIdentityProvider(t, node, settings)
+	}
+}
+
+func TestLoginIsRefusedIfTheIdentityProviderChangesMeanwhile(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	idToken := provider.Token(claims{"groups": []string{"family"}})
+	resume := provider.Stall()
+	answers := make(chan *client.CreateSessionResponse, 1)
+	go func() {
+		response, err := node.Client().CreateSessionWithResponse(t.Context(), client.NewSession{IdToken: idToken})
+		if err != nil {
+			t.Error(err)
+		}
+		answers <- response
+	}()
+	provider.AwaitRequest()
+	settings := mapping(provider)
+	settings.ClientId = "another"
+	replaceIdentityProvider(t, node, settings)
+	resume()
+	if got := <-answers; got != nil && (got.ApplicationproblemJSON409 == nil || got.JSON201 != nil) {
+		t.Errorf("the login answered %s: %s", got.Status(), got.Body)
+	}
+}
+
+func TestTroubleWithTheKeysIsNoForgery(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	idToken := provider.Token(claims{"groups": []string{"family"}})
+	for _, trouble := range []struct {
+		name  string
+		start func()
+	}{
+		{"keys that cannot be read", provider.FailKeys},
+		{"keys without TLS", provider.ServeKeysWithoutTLS},
+	} {
+		trouble.start()
+		// More than the failures after which a forger has to wait.
+		for range 7 {
+			if response := startSession(t, node, idToken); response.StatusCode() != http.StatusServiceUnavailable {
+				t.Fatalf("%s: a login answered %s: %s", trouble.name, response.Status(), response.Body)
+			}
 		}
 	}
 }

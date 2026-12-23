@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"math"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 const (
@@ -13,6 +17,37 @@ const (
 	longestDelay = time.Minute
 	forgetAfter  = 15 * time.Minute
 )
+
+// loginGuard lets one login at a time be checked, and delays the clients that
+// keep failing.
+type loginGuard struct {
+	// turn is a lock that a request can stop waiting for. It guards failures.
+	turn     chan struct{}
+	failures throttle
+}
+
+func newLoginGuard() *loginGuard {
+	return &loginGuard{turn: make(chan struct{}, 1), failures: throttle{}}
+}
+
+// enter takes the turn before it looks at the client's failures, so that logins
+// sent at the same time do not avoid the delay. Without an error, the caller
+// has the turn until it calls leave.
+func (g *loginGuard) enter(ctx context.Context, client netip.Addr) (leave func(), err error) {
+	select {
+	case g.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, huma.Error503ServiceUnavailable("the login was given up before its turn came")
+	}
+	leave = func() { <-g.turn }
+	if wait := g.failures.wait(client); wait > 0 {
+		leave()
+		return nil, huma.ErrorWithHeaders(
+			huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"),
+			http.Header{"Retry-After": {retryAfter(wait)}})
+	}
+	return leave, nil
+}
 
 // throttle delays the logins of a client that keeps failing. It counts each
 // client by itself, so a stranger's guesses do not keep the emergency admin

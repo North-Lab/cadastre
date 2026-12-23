@@ -15,16 +15,11 @@ import (
 	"github.com/North-Lab/cadastre/internal/oidc"
 )
 
-const (
-	urlVariable         = "CADASTRE_URL"
-	certificateVariable = "CADASTRE_CA_CERTIFICATE_FILE"
-)
-
 func loginCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("cadastre login", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	address := flags.String("url", os.Getenv(urlVariable), "the `address` of a node's API; the default is "+urlVariable)
-	certificateFile := flags.String("ca-certificate-file", os.Getenv(certificateVariable), "a PEM `file` with the only certificates to trust for the API; the default is "+certificateVariable)
+	address := flags.String("url", os.Getenv(client.URLVariable), "the `address` of a node's API; the default is "+client.URLVariable)
+	certificateFile := flags.String("ca-certificate-file", os.Getenv(client.CertificateVariable), "a PEM `file` with the only certificates to trust for the API; the default is "+client.CertificateVariable)
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -37,7 +32,7 @@ func loginCommand(args []string, stdout, stderr io.Writer) int {
 
 func login(ctx context.Context, address, certificateFile string, stdout io.Writer) error {
 	if address == "" {
-		return fmt.Errorf("set -url or %s to the address of a node's API, such as https://192.0.2.1:8443", urlVariable)
+		return fmt.Errorf("set -url or %s to the address of a node's API, such as https://192.0.2.1:8443", client.URLVariable)
 	}
 	if certificateFile != "" {
 		absolute, err := filepath.Abs(certificateFile)

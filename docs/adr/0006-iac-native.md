@@ -15,7 +15,8 @@ Cadastre is configured as code from the first release:
 
 - The bootstrap file holds only what a node needs before its API can serve, and the addresses it listens on, which differ from node to node (ADR 0003). Everything else is replicated state, changed only through the API.
 - Every setting is an API resource with a stable ID. Nothing exists only in a UI or CLI.
-- Writes can be repeated safely, existing objects can be imported, and a read returns exactly what was written, so a second plan is always empty. Secrets are the exception: they are never returned. An API token is the one secret that Cadastre makes, so its creation shows the value once, and repeating the creation is a conflict instead of an answer without it.
+- Writes can be repeated safely, existing objects can be imported, and a read returns exactly what was written, so a second plan is always empty. Secrets are the exception: they are never returned. Cadastre makes two kinds of secret, the values of API tokens and of sessions, and shows each once, when it is created. So repeating the creation of an API token is a conflict instead of an answer without the value, and each login starts another session.
+- Repeating the creation of the identity provider is a conflict too, even with the same settings. There is only one, so it has no ID that tells a writer whether it set it.
 - A feature is not done until the OpenTofu provider supports it.
 - A new cluster can go from nothing to fully configured without anyone opening a UI.
 
@@ -31,7 +32,7 @@ RFC 2136 updates stay a supported way to write records beside it, so external-dn
 ## Consequences
 
 - The provider's rules are those of the version it was built from. One older than the node refuses types and values that only the node knows, so build both from the same version, and upgrade the provider with the nodes.
-- A creation that commits but whose answer is lost, in a timeout for example, leaves an object that OpenTofu does not know. The API can repeat the request safely, except for an API token, but the next apply refuses until someone imports the object. An API token's value is lost with the answer, so delete the token instead.
+- A creation that commits but whose answer is lost, in a timeout for example, leaves an object that OpenTofu does not know. Repeating the request is safe, although it is a conflict for an API token or the identity provider, but the next apply refuses until someone imports the object. An API token's value is lost with the answer, so delete the token instead.
 
 ## Considered options
 

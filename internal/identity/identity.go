@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/problem"
-	"github.com/North-Lab/cadastre/internal/tokens"
 )
 
 // valuePrefix lets secret scanners find a leaked session, so it cannot change.
@@ -35,15 +35,15 @@ type Provider struct {
 }
 
 // RoleOf returns the role of someone in these groups, or false for none.
-func (p Provider) RoleOf(groups []string) (tokens.Role, bool) {
+func (p Provider) RoleOf(groups []string) (access.Role, bool) {
 	inAny := func(mapped []string) bool {
 		return slices.ContainsFunc(groups, func(group string) bool { return slices.Contains(mapped, group) })
 	}
 	switch {
 	case inAny(p.AdminGroups):
-		return tokens.Admin, true
+		return access.Admin, true
 	case inAny(p.ReadOnlyGroups):
-		return tokens.ReadOnly, true
+		return access.ReadOnly, true
 	default:
 		return "", false
 	}
@@ -70,7 +70,7 @@ type Session struct {
 // Reader is a Store without the means to change it.
 type Reader interface {
 	Provider() (Provider, error)
-	Authenticate(value string, now time.Time) (Session, tokens.Role, bool)
+	Authenticate(value string, now time.Time) (Session, access.Role, bool)
 }
 
 // Store is safe for concurrent use.
@@ -97,8 +97,8 @@ func errNoProvider() error {
 
 // Authenticate finds the session with this value, unless it has expired. The role
 // is empty if the person's groups no longer have one.
-func (s *Store) Authenticate(value string, now time.Time) (Session, tokens.Role, bool) {
-	hash := tokens.Hash(value)
+func (s *Store) Authenticate(value string, now time.Time) (Session, access.Role, bool) {
+	hash := access.Hash(value)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	found, ok := s.sessions[hash]
