@@ -71,6 +71,18 @@ func (r reverseRecords) unwant(set *recordSet) {
 	}
 }
 
+// addOfNamesBelow adds the reverse names that record sets at or below top want.
+func (r reverseRecords) addOfNamesBelow(top wire.Name, names nameSet) {
+	for name, sets := range r.wanted {
+		for set := range sets {
+			if _, ok := set.parsed.key.LabelsBelow(top); ok {
+				names[name] = true
+			}
+		}
+	}
+}
+
+// addBelow adds the reverse names at or below top.
 func (r reverseRecords) addBelow(top wire.Name, names nameSet) {
 	for name := range r.wanted {
 		if _, ok := name.LabelsBelow(top); ok {
@@ -97,14 +109,13 @@ func (s *Store) reverseNamesOf(c Change) nameSet {
 	if c.Operation == CreateZone {
 		if parsed, err := parseZone(*c.Zone); err == nil {
 			s.reverse.addBelow(parsed.key, names)
+			s.reverse.addOfNamesBelow(parsed.key, names)
 		}
 	}
 	if c.Operation == DeleteZone {
 		if z := s.byID[c.Zone.ID]; z != nil {
 			s.reverse.addBelow(z.parsed.key, names)
-			for _, set := range z.sets {
-				addSet(set.parsed)
-			}
+			s.reverse.addOfNamesBelow(z.parsed.key, names)
 		}
 	}
 	if c.Operation == CreateRecordSet || c.Operation == ReplaceRecordSet {
@@ -189,17 +200,17 @@ func (s *Store) settle(names nameSet, lifted map[wire.Name]*recordSet) {
 
 // generate returns the record set that a reverse name should have, or nil.
 func (s *Store) generate(name wire.Name) *recordSet {
-	if len(s.reverse.wanted[name]) == 0 {
+	sources := s.sources(name)
+	if len(sources) == 0 {
 		return nil
 	}
 	z, err := s.reverseZone(name)
 	if z == nil || err != nil {
 		return nil
 	}
-	sources := s.sources(name)
 	set := RecordSet{ID: generatedID(z.ID, name), ZoneID: z.ID, Name: string(name), Type: wire.TypePTR.String(), TTL: sources[0].TTL, Generated: true}
 	for _, source := range sources {
-		set.Values = append(set.Values, wire.FormatName(string(source.parsed.name)))
+		set.Values = append(set.Values, source.parsed.name.ZoneFileText())
 		set.TTL = min(set.TTL, source.TTL)
 	}
 	parsed, err := parseSet(set)
@@ -234,18 +245,26 @@ func (s *Store) reverseZone(name wire.Name) (*zone, error) {
 	return z, z.checkPlace(name, labels, wire.TypePTR)
 }
 
-// sources returns the record sets whose names an address gets, one for each
-// name, in an order that does not depend on when they were made.
+// sources returns the record sets whose names an address gets, in an order that
+// does not depend on when they were made.
 func (s *Store) sources(name wire.Name) []*recordSet {
 	var sources []*recordSet
 	for set := range s.reverse.wanted[name] {
-		sources = append(sources, set)
+		if s.hiddenBy(set) == nil {
+			sources = append(sources, set)
+		}
 	}
-	slices.SortFunc(sources, func(a, b *recordSet) int {
-		return cmp.Or(cmp.Compare(a.parsed.key, b.parsed.key), cmp.Compare(a.TTL, b.TTL), cmp.Compare(a.parsed.name, b.parsed.name))
-	})
-	sources = slices.CompactFunc(sources, func(a, b *recordSet) bool { return a.parsed.key == b.parsed.key })
+	slices.SortFunc(sources, func(a, b *recordSet) int { return cmp.Compare(a.parsed.key, b.parsed.key) })
 	return sources[:min(len(sources), maxReverseNames)]
+}
+
+// hiddenBy returns the more specific zone that answers for the name of a record
+// set instead of its own zone, or nil.
+func (s *Store) hiddenBy(set *recordSet) *zone {
+	if z := s.closest(set.parsed.key); z.ID != set.ZoneID {
+		return z
+	}
+	return nil
 }
 
 // shown returns a record set as readers see it.
@@ -264,6 +283,9 @@ func (s *Store) checkReverse(name wire.Name, set *recordSet) error {
 	if z == nil {
 		return nil
 	}
+	if other := s.hiddenBy(set); other != nil {
+		return fmt.Errorf("the zone %q answers for this name instead", other.Name)
+	}
 	var refusal *problem.Problem
 	if errors.As(err, &refusal) {
 		return errors.New(refusal.Reason)
@@ -271,7 +293,7 @@ func (s *Store) checkReverse(name wire.Name, set *recordSet) error {
 	if err != nil {
 		return err
 	}
-	target := wire.FormatName(string(set.parsed.name))
+	target := set.parsed.name.ZoneFileText()
 	isTarget := func(value string) bool { return strings.EqualFold(value, target) }
 	if generated := s.reverse.generated[name]; generated == nil || !slices.ContainsFunc(generated.Values, isTarget) {
 		return fmt.Errorf("%q already has %d names, which is the most that are generated", name, maxReverseNames)

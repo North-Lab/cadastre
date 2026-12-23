@@ -15,7 +15,9 @@ An A or AAAA record set can ask for reverse records. The Raft log and snapshots 
 
 **The most specific zone gets the record**, if it is `in-addr.arpa`, `ip6.arpa` or below one of them. Without such a zone the wish waits, which is not a conflict.
 
-**What someone wrote always wins.** A generated record set is never in the way of a creation: it goes, and it comes back when the other one is deleted. A PTR or CNAME at the reverse name, a DNAME above it, or an NS that delegates it is a conflict, which every read of the address record set shows.
+**What someone wrote always wins.** A generated record set is never in the way of a creation: it goes, and it comes back when the other one is deleted. A PTR or CNAME at the reverse name, a DNAME above it, or an NS that delegates it is a conflict, which every read of the address record set shows. A wildcard is no conflict, because a specific name beats it (RFC 4592). As with any specific name, it then also stops covering the names beside the labels above that one.
+
+**Only a name that its zone answers for counts.** When a more specific zone holds the name, the record set is hidden, which is a conflict too.
 
 **All names of an address get a PTR**, in one record set in alphabetical order, with the lowest of their TTLs. RFC 2181, section 10.2, allows several. Past 100 names, the rest are conflicts, so that the record set always fits in a DNS message.
 

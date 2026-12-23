@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -60,7 +61,7 @@ func TestGeneratedRecordsDoNotDependOnTheOrderOfTheChanges(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"1.2.0.192.in-addr.arpa.[API.home.example. www.home.example. X.lab.home.example.]"}; !slices.Equal(generated, want) {
+	if want := []string{"1.2.0.192.in-addr.arpa.[API.home.example. www.home.example. x.lab.home.example.]"}; !slices.Equal(generated, want) {
 		t.Fatalf("generated %q, want %q", generated, want)
 	}
 	if got := want["home"]; len(got[1].ReverseConflicts) != 1 {
@@ -129,6 +130,66 @@ func TestAnAddressWithVeryManyNamesGetsTheFirstOnes(t *testing.T) {
 	for _, set := range recordSets(t, store, "z1") {
 		if want := set.ID == "100"; (len(set.ReverseConflicts) == 1) != want {
 			t.Errorf("%s has the conflicts %+v", set.Name, set.ReverseConflicts)
+		}
+	}
+}
+
+func TestNamesWithEscapesGetTheirOwnReverseRecord(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	apply(t, store, zone("z1", "home.example"), zone("z2", "2.0.192.in-addr.arpa"),
+		withReverse(set("z1", "s1", `caf\195\169.home.example`, "A", "192.0.2.1")),
+		withReverse(set("z1", "s2", `a\092b.home.example`, "A", "192.0.2.1")),
+		withReverse(set("z1", "s3", "HP Printer.home.example", "A", "192.0.2.1")),
+	)
+	want := []string{`HP\032Printer.home.example.`, `a\092b.home.example.`, `caf\195\169.home.example.`}
+	generated := recordSets(t, store, "z2")
+	if len(generated) != 1 {
+		t.Fatalf("generated %+v", generated)
+	}
+	got := slices.Sorted(slices.Values(generated[0].Values))
+	if !slices.Equal(got, want) {
+		t.Errorf("generated %q, want %q", got, want)
+	}
+	for _, set := range recordSets(t, store, "z1") {
+		if len(set.ReverseConflicts) != 0 {
+			t.Errorf("%s has the conflicts %+v", set.Name, set.ReverseConflicts)
+		}
+	}
+}
+
+func TestNameThatAMoreSpecificZoneHidesHasNoReverseRecord(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	hidden := withReverse(set("z1", "s1", "x.lab.home.example", "A", "192.0.2.1"))
+	apply(t, store, zone("z1", "home.example"), zone("z2", "2.0.192.in-addr.arpa"), hidden)
+	require := func(when string, generated, conflicts int) {
+		t.Helper()
+		if got := recordSets(t, store, "z2"); len(got) != generated {
+			t.Errorf("%s: generated %+v, want %d", when, got, generated)
+		}
+		if got := recordSets(t, store, "z1")[0].ReverseConflicts; len(got) != conflicts {
+			t.Errorf("%s: conflicts %+v, want %d", when, got, conflicts)
+		}
+	}
+	require("alone", 1, 0)
+	apply(t, store, zone("z3", "lab.home.example"))
+	require("below another zone", 0, 1)
+	apply(t, store, zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z3"}})
+	require("alone again", 1, 0)
+}
+
+func TestGeneratedRecordTakesNamesOutOfAWildcardAsAnyOtherDoes(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	apply(t, store, zone("z1", "home.example"), zone("z2", "10.in-addr.arpa"),
+		set("z2", "w", "*.10.in-addr.arpa", "PTR", "wild.example."),
+		withReverse(set("z1", "s1", "www.home.example", "A", "10.0.0.5")))
+	for name, want := range map[wire.Name]int{
+		"5.0.0.10.in-addr.arpa.": 1, "6.0.0.10.in-addr.arpa.": 0, "1.9.0.10.in-addr.arpa.": 0, "1.0.1.10.in-addr.arpa.": 1,
+	} {
+		if got, _ := store.Lookup(wire.Query{Name: name, Type: wire.TypePTR}); len(got.Answer) != want {
+			t.Errorf("%s answers %+v, want %d records", name, got.Answer, want)
 		}
 	}
 }

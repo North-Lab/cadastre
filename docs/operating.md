@@ -198,7 +198,9 @@ The PTR records change with their addresses, in the same change, and disappear w
 
 **Several names for one address** all get a PTR record, in alphabetical order, with the lowest of their TTLs. Programs that want one name usually take the first. Set `reverse_records` on only one of the record sets if that matters. After 100 names, the rest get none.
 
-**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one.
+**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317, and when a more specific zone answers for the name of the address record set. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one.
+
+**A wildcard PTR** is no conflict: the generated record beats it for its own address. As RFC 4592 says, any specific name also takes others out of the wildcard. With `*.10.in-addr.arpa`, a record for `10.0.0.5` leaves the rest of `10.0.0.0/16` without an answer. Put the wildcard in the last label, such as `*.0.0.10.in-addr.arpa`, to avoid that.
 
 **Generated record sets** are in the list of the reverse zone with `generated` set to true and without an owner. They cannot be changed, deleted or taken over: change the address record set instead. They do not stop you from deleting the reverse zone.
 
