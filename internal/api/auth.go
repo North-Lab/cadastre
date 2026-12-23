@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/password"
@@ -52,13 +54,17 @@ type sender struct {
 	writer owners.Owner
 }
 
-type writerKey struct{}
+type originKey struct{}
 
-// writerOf returns who sent the request that a handler of a protected operation
-// is answering.
-func writerOf(ctx context.Context) owners.Owner {
-	writer, _ := ctx.Value(writerKey{}).(owners.Owner)
-	return writer
+// originOf returns where the request comes from that a handler of a protected
+// operation is answering.
+func originOf(ctx context.Context) audit.Origin {
+	origin, _ := ctx.Value(originKey{}).(audit.Origin)
+	return origin
+}
+
+func newOrigin(r *http.Request, writer owners.Owner) audit.Origin {
+	return audit.Origin{Writer: writer, Route: audit.API, Client: clientOf(r).String()}
 }
 
 type authenticator struct {
@@ -70,12 +76,14 @@ type authenticator struct {
 	// strangers' guesses from taking every CPU away from DNS.
 	loginTurn chan struct{}
 	logins    throttle
+	recorder  *loginRecorder
 }
 
 func newAuthenticator(options Options, public publicOperations) *authenticator {
 	return &authenticator{
 		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, public: public,
 		loginTurn: make(chan struct{}, 1), logins: throttle{},
+		recorder: &loginRecorder{record: options.Node.RecordLogin, log: options.Log, recorded: map[netip.Addr]time.Time{}},
 	}
 }
 
@@ -95,7 +103,7 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 			refuse(w, refusal)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writerKey{}, from.writer)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), originKey{}, newOrigin(r, from.writer))))
 	})
 }
 
@@ -129,7 +137,9 @@ func (a *authenticator) authenticate(r *http.Request) (sender, huma.StatusError)
 	if refusal := a.checkEmergencyAdmin(r); refusal != nil {
 		return sender{}, refusal
 	}
-	return sender{tokens.Admin, owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}}, nil
+	admin := sender{tokens.Admin, owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}}
+	a.recorder.loggedIn(clientOf(r), newOrigin(r, admin.writer))
+	return admin, nil
 }
 
 func bearerToken(r *http.Request) (string, bool) {

@@ -1,7 +1,7 @@
 // Package settings holds which upstreams a cluster asks for names it does not
-// hold, and which clients may ask it anything. It is part of the replicated
-// state, so the same changes in the same order give the same settings on every
-// node.
+// hold, which clients may ask it anything, and how much audit history it keeps.
+// It is part of the replicated state, so the same changes in the same order give
+// the same settings on every node.
 package settings
 
 import (
@@ -24,6 +24,9 @@ type Upstream struct {
 	// Owner, here and below, is the only one who may change the object.
 	Owner owners.Owner `json:"owner,omitzero"`
 }
+
+// ClientAccessID is the ID of the only client access there is.
+const ClientAccessID = "client-access"
 
 // ClientAccess is which clients may ask, as it was written.
 type ClientAccess struct {
@@ -48,6 +51,7 @@ type Reader interface {
 	Upstreams() []Upstream
 	Upstream(id string) (Upstream, error)
 	ClientAccess() ClientAccess
+	AuditRetention() AuditRetention
 	Servers() []netip.AddrPort
 	Allows(client netip.Addr) bool
 }
@@ -61,6 +65,8 @@ type Store struct {
 	// access is nil while the defaults apply.
 	access  *ClientAccess
 	allowed []netip.Prefix
+	// retention is nil while the defaults apply.
+	retention *AuditRetention
 }
 
 func NewStore() *Store {
@@ -118,14 +124,15 @@ func (s *Store) Allows(client netip.Addr) bool {
 }
 
 type Snapshot struct {
-	Upstreams    []Upstream    `json:"upstreams"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Upstreams      []Upstream      `json:"upstreams"`
+	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
 }
 
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), s.access}
+	return Snapshot{append([]Upstream{}, s.upstreams...), s.access, s.retention}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -142,11 +149,17 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}
+	if snapshot.AuditRetention != nil {
+		if _, err := restored.createAuditRetention(*snapshot.AuditRetention); err != nil {
+			return nil, fmt.Errorf("audit retention: %w", err)
+		}
+	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.upstreams, s.servers = restored.upstreams, restored.servers
 		s.access, s.allowed = restored.access, restored.allowed
+		s.retention = restored.retention
 	}, nil
 }
 

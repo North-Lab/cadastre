@@ -1,0 +1,39 @@
+---
+type: adr
+id: cadastre/adr/0014-audit-entries-are-made-by-applying-a-change
+project: cadastre
+date: 2026-12-23
+status: accepted
+tags: [audit, data-model, raft, api]
+related: ["#19", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
+supersedes: []
+---
+
+# Audit entries are made by applying a change
+
+Every node makes the audit entries itself, while it applies a change from the Raft log. It compares each object that the change can touch before and after, and adds an entry for each one that differs. So a change and its entry are one step on every node, and neither can exist without the other. The entries are part of the replicated state and of every snapshot.
+
+The Raft log therefore carries what only the first node knows: the writer, the route, the client's address and the time. The time comes from the log and never from the clock of the node that applies it, or nodes would keep different entries. Old entries are removed by the same rule: each change removes those that are too old at its own time, then the oldest until the rest fit. While nothing changes, nothing is removed, so a read leaves out what is too old by now.
+
+**One entry is about one object.** Deleting a zone makes an entry for each of its record sets, and a token's new name makes one for each object that it owns. Otherwise the history of a record set would not say how it ended.
+
+**Values are stored as JSON**, in the form that the object had. A later version shows them without understanding them.
+
+**Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. A new kind of object with a secret, such as an update key, must do the same in `held`.
+
+**A refusal is recorded when a takeover or force would have solved it.** The log already holds the refused change, so this costs no extra write. An invalid change never gets into the log, and a read-only token is refused before that. Recording those would let someone who may change nothing write to the cluster.
+
+**A login of the emergency admin is a change of its own**, which only makes an entry. HTTP basic authentication has no session, so every request is a login. A node records one an hour for each address. It lets the emergency admin in even when it cannot record that, because they are there to repair a cluster that does not work. Wrong passwords are not recorded, because anyone can send them.
+
+## Considered options
+
+- **A log on each node.** Simpler, but a lost node would take its part of the history along, and a change could be committed without its entry.
+- **The first node makes the entry and sends it with the change.** What it read as the values before could be out of date once the change is applied.
+- **An entry for each request with the password.** One `tofu plan` as the emergency admin would make dozens, and reading the history would add to it.
+
+## Consequences
+
+- The history is in memory on every node, so its size has a limit of 256 MiB.
+- A node whose clock is far ahead can remove the whole history with one change.
+- Changes from before there was an audit history have no time in the log, and make no entries.
+- What `held` returns decides whether an object has changed. A new kind of object needs a case there and in `touchedBy`, or its changes make no entries.

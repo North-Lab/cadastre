@@ -10,8 +10,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/settings"
 )
 
-const clientAccessID = "client-access"
-
 type UpstreamSettings struct {
 	Name    string `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"quad9" doc:"What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names."`
 	Address string `json:"address" example:"9.9.9.9" doc:"The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353."`
@@ -96,13 +94,13 @@ func registerSettings(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, newOperation("delete-upstream", http.MethodDelete, upstreamURL, "Delete an upstream", "Upstreams", http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, in *UpstreamPath) (*struct{}, error) {
-			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
+			_, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
 			return nil, toHTTP(err)
 		})
 
 	registerProtected(api, described(newOperation("take-over-upstream", http.MethodPost, upstreamTakeoverURL, "Become an upstream's owner", "Upstreams", http.StatusNotFound), takeoverText),
 		func(ctx context.Context, in *UpstreamPath) (*body[Upstream], error) {
-			applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.TakeOverUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
+			applied, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.TakeOverUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -135,13 +133,13 @@ func registerSettings(api huma.API, node *cluster.Node) {
 	reset.Description = "By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask."
 	registerProtected(api, reset,
 		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.ResetClientAccess})
+			_, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.ResetClientAccess})
 			return nil, toHTTP(err)
 		})
 
 	registerProtected(api, described(newOperation("take-over-client-access", http.MethodPost, clientAccessTakeoverURL, "Become the owner of client access", "Client access", http.StatusNotFound), takeoverText+" It is not found while the defaults apply, because they have no owner."),
 		func(ctx context.Context, _ *struct{}) (*body[ClientAccess], error) {
-			applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.TakeOverClientAccess})
+			applied, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.TakeOverClientAccess})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -150,7 +148,7 @@ func registerSettings(api huma.API, node *cluster.Node) {
 }
 
 func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted UpstreamSettings) (*body[Upstream], error) {
-	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: operation, Upstream: &settings.Upstream{
+	applied, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: operation, Upstream: &settings.Upstream{
 		ID: id, Name: wanted.Name, Address: wanted.Address,
 	}})
 	if err != nil {
@@ -160,7 +158,7 @@ func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.
 }
 
 func changeClientAccess(ctx context.Context, node *cluster.Node, operation settings.Operation, wanted ClientAccessSettings) (*body[ClientAccess], error) {
-	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{
+	applied, err := node.ChangeSettings(originOf(ctx), settings.Change{
 		Operation:    operation,
 		ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges},
 	})
@@ -175,5 +173,5 @@ func fromUpstream(u settings.Upstream) Upstream {
 }
 
 func fromClientAccess(a settings.ClientAccess) ClientAccess {
-	return ClientAccess{clientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
+	return ClientAccess{settings.ClientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
 }

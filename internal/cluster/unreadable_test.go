@@ -27,6 +27,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
 		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
 		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
+		"missing retention":       `{"settings":{"operation":"create-audit-retention"}}`,
+		"unknown retention":       `{"settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":0,"max_size_mib":1}}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
@@ -99,7 +101,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Errorf("reading the zones gave %v", err)
 	}
 	before := node.raft.LastIndex()
-	if _, err := node.ChangeZones(writer, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
+	if _, err := node.ChangeZones(origin, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("changing the zones gave %v", err)
 	}
 	if after := node.raft.LastIndex(); after != before {

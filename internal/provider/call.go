@@ -40,7 +40,7 @@ func (r *refusal) withHint(reason string) string {
 
 // object is what the API answers with. isComplete needs a case for each.
 type object interface {
-	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess |
+	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess | client.AuditRetention |
 		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList
 }
 
@@ -56,6 +56,8 @@ func isComplete[T object](result T) bool {
 	case client.UpstreamList:
 		return result.Upstreams != nil
 	case client.ClientAccess:
+		return result.Id != ""
+	case client.AuditRetention:
 		return result.Id != ""
 	case client.APIToken:
 		return result.Id != ""

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -20,6 +21,7 @@ type Options struct {
 	Node               *cluster.Node
 	Version            string
 	EmergencyAdminHash string
+	Log                *slog.Logger
 }
 
 // New returns the API's handler. Every request needs credentials except those
@@ -80,6 +82,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	registerZones(api, options.Node)
 	registerSettings(api, options.Node)
 	registerTokens(api, options.Node)
+	registerAudit(api, options.Node)
 
 	return api, public
 }

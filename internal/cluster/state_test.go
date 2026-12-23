@@ -14,6 +14,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -21,10 +22,13 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
-var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+var (
+	writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+	origin = audit.Origin{Writer: writer, Route: audit.API}
+)
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return newReplicatedState(slog.New(slog.DiscardHandler))
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -51,7 +55,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	node := openReady(t, dataDir)
 	change := func(c zones.Change) {
 		t.Helper()
-		if _, err := node.ChangeZones(writer, c); err != nil {
+		if _, err := node.ChangeZones(origin, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -59,7 +63,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
-	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+	if _, err := node.ChangeTokens(origin, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
@@ -128,7 +132,7 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `}`)))
 	}
 	held := func() snapshot {
-		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot()}
+		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot(), state.audit.Snapshot()}
 	}
 	before := held()
 	for name, err := range map[string]error{
@@ -194,6 +198,10 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
 		checkStoredToken(t, from, state.tokens)
+		if got := state.audit.Snapshot(); len(got.Entries) == 0 || !reflect.DeepEqual(got, want.Audit) {
+			encoded, _ := json.Marshal(got)
+			t.Errorf("from the %s: %s, want %+v", from, encoded, want.Audit)
+		}
 	}
 }
 
@@ -223,7 +231,7 @@ func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 	state := newState()
 	apply := func(c zones.Change, from owners.Owner) error {
 		t.Helper()
-		return applyEntry(t, state, logEntry{Writer: from, Zones: &c})
+		return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Zones: &c})
 	}
 	old := owners.Owner{}
 	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
@@ -256,7 +264,7 @@ func TestClientAccessFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 		state := newState()
 		apply := func(c settings.Change, from owners.Owner) error {
 			t.Helper()
-			return applyEntry(t, state, logEntry{Writer: from, Settings: &c})
+			return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Settings: &c})
 		}
 		if err := apply(set(settings.CreateClientAccess, "192.0.2.0/24"), owners.Owner{}); err != nil {
 			t.Fatal(err)

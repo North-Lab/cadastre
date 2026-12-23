@@ -24,15 +24,21 @@ const (
 	ReplaceClientAccess  Operation = "replace-client-access"
 	ResetClientAccess    Operation = "reset-client-access"
 	TakeOverClientAccess Operation = "take-over-client-access"
+
+	CreateAuditRetention   Operation = "create-audit-retention"
+	ReplaceAuditRetention  Operation = "replace-audit-retention"
+	ResetAuditRetention    Operation = "reset-audit-retention"
+	TakeOverAuditRetention Operation = "take-over-audit-retention"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
 // must be able to read what an older version wrote. The writer chooses the ID
 // of a new object, because every node must give it the same one.
 type Change struct {
-	Operation    Operation     `json:"operation"`
-	Upstream     *Upstream     `json:"upstream,omitempty"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Operation      Operation       `json:"operation"`
+	Upstream       *Upstream       `json:"upstream,omitempty"`
+	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -45,6 +51,8 @@ func (c Change) Check() error {
 		return c.Upstream.Check()
 	case CreateClientAccess, ReplaceClientAccess:
 		return c.ClientAccess.Check()
+	case CreateAuditRetention, ReplaceAuditRetention:
+		return c.AuditRetention.Check()
 	}
 	return nil
 }
@@ -57,7 +65,9 @@ func (c Change) checkForm() error {
 		hasObject = c.Upstream != nil
 	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
-	case ResetClientAccess, TakeOverClientAccess:
+	case CreateAuditRetention, ReplaceAuditRetention:
+		hasObject = c.AuditRetention != nil
+	case ResetClientAccess, TakeOverClientAccess, ResetAuditRetention, TakeOverAuditRetention:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -90,6 +100,9 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	ofAccess := func(a ClientAccess, err error) (Change, error) {
 		return Change{Operation: c.Operation, ClientAccess: &a}, err
 	}
+	ofRetention := func(r AuditRetention, err error) (Change, error) {
+		return Change{Operation: c.Operation, AuditRetention: &r}, err
+	}
 	switch c.Operation {
 	case CreateUpstream:
 		return ofUpstream(s.createUpstream(c.Upstream.ownedBy(writer)))
@@ -111,6 +124,14 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 		}
 		s.resetClientAccess()
 		return Change{Operation: c.Operation}, nil
+	case CreateAuditRetention:
+		return ofRetention(s.createAuditRetention(c.AuditRetention.ownedBy(writer)))
+	case ReplaceAuditRetention:
+		return ofRetention(s.replaceAuditRetention(c.AuditRetention.ownedBy(writer)))
+	case TakeOverAuditRetention:
+		return ofRetention(s.takeOverAuditRetention(writer))
+	case ResetAuditRetention:
+		return Change{Operation: c.Operation}, s.resetAuditRetention(writer)
 	default:
 		return Change{}, unknownChange(c.Operation)
 	}
@@ -240,6 +261,10 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	if s.access != nil && s.access.Owner == from {
 		renamed := s.access.ownedBy(to)
 		s.access = &renamed
+	}
+	if s.retention != nil && s.retention.Owner == from {
+		renamed := s.retention.ownedBy(to)
+		s.retention = &renamed
 	}
 }
 

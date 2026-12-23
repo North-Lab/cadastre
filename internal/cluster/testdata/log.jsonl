@@ -42,3 +42,10 @@
 {"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"forced","zone_id":"z4","name":"a.forced.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
 {"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"take-over-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}
 {"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"delete-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0},"force":true}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:00.000000123Z","login":{}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:01Z","settings":{"operation":"create-audit-retention","audit_retention":{"max_age_days":30,"max_size_mib":2}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:02Z","settings":{"operation":"reset-audit-retention"}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:03Z","settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":31,"max_size_mib":2}}}
+{"writer":{"kind":"api-token","name":"tofu"},"route":"a-later-route","client":"2001:db8::10","time":"2027-01-01T00:00:04Z","settings":{"operation":"take-over-audit-retention"}}
+{"writer":{"kind":"api-token","name":"tofu"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:05Z","api_tokens":{"operation":"create-token","token":{"id":"t4","name":"brief","role":"read-only","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000004"}}}
+{"writer":{"kind":"api-token","name":"tofu"},"route":"api","client":"192.0.2.10","time":"2027-01-01T00:00:06Z","api_tokens":{"operation":"delete-token","token":{"id":"t4","name":"","role":"","expires_at":""}}}

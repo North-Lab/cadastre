@@ -18,6 +18,7 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -35,6 +36,8 @@ var (
 	ErrOtherNode = errors.New("the data directory belongs to another node")
 	// ErrUnavailable means that the cluster cannot take the request now.
 	ErrUnavailable = errors.New("the cluster is unavailable")
+
+	errLoading = fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
 )
 
 type Node struct {
@@ -70,7 +73,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: log}
+	state := newReplicatedState(log)
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -189,44 +192,58 @@ func (n *Node) Tokens() (tokens.Reader, error) {
 	return n.state.tokens, nil
 }
 
+// AuditHistory returns the latest entries that match, latest first, and whether
+// there are older ones. It leaves out the entries that are too old to keep, which
+// the next change removes.
+func (n *Node) AuditHistory(q audit.Query) (entries []audit.Entry, more bool, err error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, false, err
+	}
+	if oldest := time.Now().Add(-n.state.settings.AuditRetention().MaxAge()); q.Since.Before(oldest) {
+		q.Since = oldest
+	}
+	entries, more = n.state.audit.Find(q)
+	return entries, more, nil
+}
+
 func (n *Node) checkLoaded() error {
 	if err := n.state.unreadable(); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if !n.ready.Load() {
-		return fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+		return errLoading
 	}
 	return nil
 }
 
 // ChangeZones returns once the change is committed and this node has applied
 // it. A refusal is a *problem.Problem.
-func (n *Node) ChangeZones(writer owners.Owner, change zones.Change) (zones.Change, error) {
+func (n *Node) ChangeZones(origin audit.Origin, change zones.Change) (zones.Change, error) {
 	if err := change.Check(); err != nil {
 		return zones.Change{}, err
 	}
-	return apply[zones.Change](n, logEntry{Writer: writer, Zones: &change})
+	return apply[zones.Change](n, logEntry{Origin: origin, Zones: &change})
 }
 
 // ChangeSettings does for the settings what ChangeZones does for the zones.
-func (n *Node) ChangeSettings(writer owners.Owner, change settings.Change) (settings.Change, error) {
+func (n *Node) ChangeSettings(origin audit.Origin, change settings.Change) (settings.Change, error) {
 	if err := change.Check(); err != nil {
 		return settings.Change{}, err
 	}
-	return apply[settings.Change](n, logEntry{Writer: writer, Settings: &change})
+	return apply[settings.Change](n, logEntry{Origin: origin, Settings: &change})
 }
 
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It
 // also refuses a new or changed expiry that has passed, which a node that
 // applies the change later cannot check.
-func (n *Node) ChangeTokens(writer owners.Owner, change tokens.Change) (tokens.Change, error) {
+func (n *Node) ChangeTokens(origin audit.Origin, change tokens.Change) (tokens.Change, error) {
 	if err := change.Check(); err != nil {
 		return tokens.Change{}, err
 	}
 	if err := n.checkNewExpiry(change); err != nil {
 		return tokens.Change{}, err
 	}
-	return apply[tokens.Change](n, logEntry{Writer: writer, Tokens: &change})
+	return apply[tokens.Change](n, logEntry{Origin: origin, Tokens: &change})
 }
 
 func (n *Node) checkNewExpiry(change tokens.Change) error {
@@ -249,29 +266,45 @@ func (n *Node) checkNewExpiry(change tokens.Change) error {
 	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
 }
 
+// RecordLogin adds a login to the audit history. It does not wait for a node
+// that is still loading its state.
+func (n *Node) RecordLogin(origin audit.Origin) error {
+	if !n.ready.Load() {
+		return errLoading
+	}
+	_, err := n.commit(logEntry{Origin: origin, Login: &login{}})
+	return err
+}
+
 // apply returns the change as this node applied it. C is the type of the field
 // that the entry sets.
 func apply[C any](n *Node, entry logEntry) (C, error) {
-	var none C
+	change, err := n.commit(entry)
+	if err != nil {
+		var none C
+		return none, err
+	}
+	return change.(C), nil
+}
+
+func (n *Node) commit(entry logEntry) (any, error) {
 	if entry.Writer == (owners.Owner{}) {
-		return none, errors.New("the change has no writer")
+		return nil, errors.New("the change has no writer")
 	}
 	if err := n.state.unreadable(); err != nil {
-		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
+	entry.Time = time.Now().UTC()
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
 	if err := future.Error(); err != nil {
-		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	applied := future.Response().(result)
-	if applied.err != nil {
-		return none, applied.err
-	}
-	return applied.change.(C), nil
+	return applied.change, applied.err
 }
 
 func (n *Node) Status() Status {
