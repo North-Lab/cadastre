@@ -20,6 +20,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/updatekeys"
+	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -29,22 +31,23 @@ var errUnknownChange = errors.New("unknown kind of change")
 // as one from a newer version. Going on without it would give this node other
 // zones than the rest of the cluster.
 type replicatedState struct {
-	zones     *zones.Store
-	settings  *settings.Store
-	networks  *networks.Store
-	filtering *filtering.Store
-	tokens    *tokens.Store
-	identity  *identity.Store
-	audit     *audit.Store
-	log       *slog.Logger
-	fault     atomic.Pointer[error]
+	zones      *zones.Store
+	settings   *settings.Store
+	networks   *networks.Store
+	filtering  *filtering.Store
+	tokens     *tokens.Store
+	updateKeys *updatekeys.Store
+	identity   *identity.Store
+	audit      *audit.Store
+	log        *slog.Logger
+	fault      atomic.Pointer[error]
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
 	}
 }
 
@@ -57,21 +60,24 @@ func (s *replicatedState) unreadable() error {
 }
 
 // logEntry is one change to the replicated state, and who makes it. Exactly one
-// of the last seven fields is set. An entry from before there were owners has no
-// writer, and so changes only objects without an owner. One from before there
-// was an audit history has no time.
+// of the fields after the time is set. An entry from before there were owners has
+// no writer, and so changes only objects without an owner. A DNS update has none
+// either: its writer is the key that it names, by the name that key has when the
+// entry is applied. An entry from before there was an audit history has no time.
 type logEntry struct {
 	audit.Origin
 	// Time is from the clock of the node that wrote the entry, because every node
 	// must give the audit entry the same one.
-	Time      time.Time         `json:"time,omitzero"`
-	Zones     *zones.Change     `json:"zones,omitempty"`
-	Settings  *settings.Change  `json:"settings,omitempty"`
-	Networks  *networks.Change  `json:"networks,omitempty"`
-	Filtering *filtering.Change `json:"filtering,omitempty"`
-	Tokens    *tokens.Change    `json:"api_tokens,omitempty"`
-	Identity  *identity.Change  `json:"identity,omitempty"`
-	Login     *login            `json:"login,omitempty"`
+	Time       time.Time          `json:"time,omitzero"`
+	Zones      *zones.Change      `json:"zones,omitempty"`
+	Settings   *settings.Change   `json:"settings,omitempty"`
+	Networks   *networks.Change   `json:"networks,omitempty"`
+	Filtering  *filtering.Change  `json:"filtering,omitempty"`
+	Tokens     *tokens.Change     `json:"api_tokens,omitempty"`
+	UpdateKeys *updatekeys.Change `json:"update_keys,omitempty"`
+	Update     *signedUpdate      `json:"update,omitempty"`
+	Identity   *identity.Change   `json:"identity,omitempty"`
+	Login      *login             `json:"login,omitempty"`
 }
 
 // result holds what the store of a change returned, whose type depends on its kind.
@@ -81,13 +87,14 @@ type result struct {
 }
 
 type snapshot struct {
-	Zones     zones.Snapshot     `json:"zones"`
-	Settings  settings.Snapshot  `json:"settings"`
-	Networks  networks.Snapshot  `json:"networks,omitzero"`
-	Filtering filtering.Snapshot `json:"filtering,omitzero"`
-	Tokens    tokens.Snapshot    `json:"api_tokens"`
-	Identity  identity.Snapshot  `json:"identity,omitzero"`
-	Audit     audit.Snapshot     `json:"audit_history,omitzero"`
+	Zones      zones.Snapshot      `json:"zones"`
+	Settings   settings.Snapshot   `json:"settings"`
+	Networks   networks.Snapshot   `json:"networks,omitzero"`
+	Filtering  filtering.Snapshot  `json:"filtering,omitzero"`
+	Tokens     tokens.Snapshot     `json:"api_tokens"`
+	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
+	Identity   identity.Snapshot   `json:"identity,omitzero"`
+	Audit      audit.Snapshot      `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -141,6 +148,11 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 		return s.filtering.Apply(entry.Writer, *entry.Filtering)
 	case entry.Tokens != nil:
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
+	case entry.UpdateKeys != nil:
+		return s.applyToUpdateKeys(entry.Writer, *entry.UpdateKeys)
+	case entry.Update != nil:
+		applied, err := s.applyUpdate(*entry.Update)
+		return applied.outcome, err
 	case entry.Identity != nil:
 		return s.identity.Apply(entry.Writer, *entry.Identity)
 	case entry.Login != nil:
@@ -161,16 +173,61 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 	if err != nil || change.Operation != tokens.ReplaceToken || applied.Token.Name == before.Name {
 		return applied, err
 	}
-	from, to := before.Identity(), applied.Token.Identity()
+	s.renameOwner(before.Identity(), applied.Token.Identity())
+	renamed, err := s.tokens.Token(applied.Token.ID)
+	applied.Token = &renamed
+	return applied, err
+}
+
+func (s *replicatedState) renameOwner(from, to owners.Owner) {
 	s.zones.RenameOwner(from, to)
 	s.settings.RenameOwner(from, to)
 	s.networks.RenameOwner(from, to)
 	s.filtering.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
+	s.updateKeys.RenameOwner(from, to)
 	s.identity.RenameOwner(from, to)
-	renamed, err := s.tokens.Token(applied.Token.ID)
-	applied.Token = &renamed
+}
+
+// applyToUpdateKeys lets a key that gets another name keep what it owns.
+func (s *replicatedState) applyToUpdateKeys(writer owners.Owner, change updatekeys.Change) (any, error) {
+	var before updatekeys.Key
+	if change.Key != nil {
+		before, _ = s.updateKeys.Key(change.Key.ID)
+	}
+	applied, err := s.updateKeys.Apply(writer, change)
+	if err == nil && change.Operation == updatekeys.ReplaceKey && applied.Key.Identity() != before.Identity() {
+		s.renameOwner(before.Identity(), applied.Key.Identity())
+	}
 	return applied, err
+}
+
+type appliedUpdate struct {
+	outcome zones.Outcome
+	// writer is the key. It has no value if there is no such key.
+	writer  owners.Owner
+	changed []zones.ChangedSet
+}
+
+// applyUpdate returns a refusal as an outcome and not as an error. It remembers
+// the signature of a refused update too, because the same message could succeed
+// later.
+func (s *replicatedState) applyUpdate(u signedUpdate) (appliedUpdate, error) {
+	if err := u.check(); err != nil {
+		return appliedUpdate{}, err
+	}
+	if !s.updateKeys.Use(u.Signature, u.Received, u.ValidUntil) {
+		return appliedUpdate{outcome: replayed}, nil
+	}
+	key, limits, err := s.updateKeys.Limits(u.KeyID)
+	if err != nil {
+		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadKey, Reason: err.Error()}}, nil
+	}
+	if u.SecretVersion != key.SecretVersion {
+		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}}, nil
+	}
+	outcome, changed, err := s.zones.ApplyUpdate(key.Identity(), limits, u.Update)
+	return appliedUpdate{outcome, key.Identity(), changed}, err
 }
 
 // Snapshot fails once the state has stopped, because Raft would then delete the
@@ -179,7 +236,14 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot()}, nil
+	return s.current(), nil
+}
+
+func (s *replicatedState) current() snapshot {
+	return snapshot{
+		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
+		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot(),
+	}
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -195,8 +259,9 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceNetworks, networksErr := s.networks.PrepareRestore(saved.Networks)
 	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering, saved.Networks.ClientGroups)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
+	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, identityErr); err != nil {
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
@@ -204,6 +269,7 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceNetworks()
 	replaceFiltering()
 	replaceTokens()
+	replaceUpdateKeys()
 	replaceIdentity()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)

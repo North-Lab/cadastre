@@ -76,7 +76,7 @@ func registerNetworks(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[Network](api, newOperation("create-network", http.MethodPost, networksURL, "Create a network", networksTag, http.StatusConflict)),
 		func(ctx context.Context, in *body[NetworkSettings]) (*created[Network], error) {
-			id := newID()
+			id := cluster.NewID()
 			network, err := change(ctx, networks.CreateNetwork, id, in.Body)
 			if err != nil {
 				return nil, err
@@ -133,7 +133,7 @@ func registerClientGroups(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[ClientGroup](api, newOperation("create-client-group", http.MethodPost, groupsURL, "Create a client group", clientGroupsTag, http.StatusConflict)),
 		func(ctx context.Context, in *body[ClientGroupSettings]) (*created[ClientGroup], error) {
-			id := newID()
+			id := cluster.NewID()
 			group, err := change(ctx, networks.CreateClientGroup, id, in.Body)
 			if err != nil {
 				return nil, err

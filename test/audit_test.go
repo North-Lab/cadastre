@@ -223,6 +223,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 		t.Fatalf("creating a client group: %v", err)
 	}
 	requireStatus(t, "setting the default policy", http.StatusCreated, "")(admin.CreateDefaultFilteringPolicyWithResponse(ctx, client.DefaultFilteringPolicySettings{FilteringPolicyId: policy.JSON201.Id}))
+	limited, _ := createUpdateKey(t, node, client.NewUpdateKey{Name: "Limited", Zones: []string{"home.example"}, Names: &[]string{"*.home.example"}, Types: &[]string{"A"}})
+	unlimited, _ := createUpdateKey(t, node, client.NewUpdateKey{Name: "unlimited", Zones: []string{"home.example"}})
 	provider := client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"dns_admins"}}
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, provider))
 
@@ -248,6 +250,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(set)(admin.GetRecordSetWithResponse(ctx, zone, set))
 	require(zone)(admin.GetZoneWithResponse(ctx, zone))
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))
+	require(limited.Id)(admin.GetUpdateKeyWithResponse(ctx, limited.Id))
+	require(unlimited.Id)(admin.GetUpdateKeyWithResponse(ctx, unlimited.Id))
 	require("client-access")(admin.GetClientAccessWithResponse(ctx))
 	require("audit-retention")(admin.GetAuditRetentionWithResponse(ctx))
 	require(network.JSON201.Id)(admin.GetNetworkWithResponse(ctx, network.JSON201.Id))
@@ -351,10 +355,14 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	if err != nil || second.JSON201 == nil {
 		t.Fatalf("creating a second token: %v", err)
 	}
+	key, err := tofu.CreateUpdateKeyWithResponse(ctx, client.NewUpdateKey{Name: "dhcp", Zones: []string{"home.example"}, Secret: testSecret(1)})
+	if err != nil || key.JSON201 == nil {
+		t.Fatalf("creating an update key: %v", err)
+	}
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {

@@ -26,7 +26,10 @@ const (
 // Route is the way a change came in. It is an open set, like the kinds of owner.
 type Route string
 
-const API Route = "api"
+const (
+	API       Route = "api"
+	DNSUpdate Route = "dns-update"
+)
 
 // Origin is where a change comes from. It is stored with every change.
 type Origin struct {
@@ -52,6 +55,7 @@ const (
 	Blocklist              Kind = "blocklist"
 	AuditRetention         Kind = "audit-retention"
 	APIToken               Kind = "api-token"
+	UpdateKey              Kind = "update-key"
 	IdentityProvider       Kind = "identity-provider"
 	Session                Kind = "session"
 )

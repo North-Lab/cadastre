@@ -45,6 +45,7 @@ type object interface {
 		client.Network | client.ClientGroup | client.FilteringPolicy | client.DefaultFilteringPolicy |
 		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList | client.Blocklist | client.BlocklistList |
 		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList |
+		client.UpdateKey | client.UpdateKeyList |
 		client.IdentityProvider
 }
 
@@ -91,6 +92,10 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.CreatedAPIToken:
 		return result.Id != "" && result.Value != ""
+	case client.UpdateKey:
+		return result.Id != ""
+	case client.UpdateKeyList:
+		return result.UpdateKeys != nil
 	case client.IdentityProvider:
 		return result.Id != ""
 	case client.APITokenList:

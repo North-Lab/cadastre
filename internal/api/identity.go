@@ -232,7 +232,7 @@ func (l *logins) create(ctx context.Context, in *loginRequest) (*body[CreatedSes
 	value := identity.NewValue()
 	now := time.Now().UTC().Truncate(time.Second)
 	session := identity.Session{
-		ID: newID(), Issuer: provider.Issuer, Subject: person.Subject, ClientID: provider.ClientID,
+		ID: cluster.NewID(), Issuer: provider.Issuer, Subject: person.Subject, ClientID: provider.ClientID,
 		Groups: person.Groups, ExpiresAt: now.Add(sessionLifetime), Hash: access.Hash(value),
 	}
 	_, err = l.node.ChangeIdentity(newOrigin(session.Identity(), in.from), identity.Change{Operation: identity.CreateSession, Session: &session, At: now})

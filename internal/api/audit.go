@@ -24,10 +24,10 @@ type AuditHistory struct {
 type AuditEntry struct {
 	ID     uint64      `json:"id" doc:"Higher than the ID of every earlier entry."`
 	Time   time.Time   `json:"time" doc:"When the node that took the request passed it on, by that node's clock."`
-	Writer Owner       `json:"writer" doc:"Who sent the request."`
-	Route  string      `json:"route" example:"api" doc:"The way the request came in: api. Later versions have more routes."`
+	Writer Owner       `json:"writer" doc:"Who sent the request. For a DNS update, the update key that signed it."`
+	Route  string      `json:"route" example:"api" doc:"The way the request came in: api, or dns-update for a signed DNS update. Later versions have more routes."`
 	Client string      `json:"client,omitempty" example:"192.0.2.10" doc:"The address that sent the request."`
-	Action string      `json:"action" example:"replace-record-set" doc:"What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session."`
+	Action string      `json:"action" example:"replace-record-set" doc:"What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. replace-update-key does the same. A signed DNS update is update-record-sets. A login of the emergency admin is log-in, and one of a person is create-session."`
 	Object AuditObject `json:"object" doc:"What the entry is about."`
 	// Huma would describe a json.RawMessage as bytes.
 	Before        map[string]any `json:"before,omitempty" doc:"The object before the change, with the fields that the API gives it except secrets and a zone's serial. A session is without its role, which follows from the identity provider's settings. Absent for a new object."`
@@ -38,7 +38,7 @@ type AuditEntry struct {
 }
 
 type AuditObject struct {
-	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
+	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
 	ID     string `json:"id,omitempty"`
 	Name   string `json:"name,omitempty" example:"www.home.example." doc:"The name that the object had after the change, or before its deletion."`
 	ZoneID string `json:"zone_id,omitempty" doc:"The zone of a record set."`
@@ -74,7 +74,7 @@ func registerAudit(api huma.API, node *cluster.Node) {
 	)
 
 	registerProtected(api, described(newOperation("list-audit-history", http.MethodGet, historyURL, "Who changed what", auditTag),
-		"One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter."),
+		"One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter."),
 		func(_ context.Context, in *AuditFilter) (*body[AuditHistory], error) {
 			entries, more, err := node.AuditHistory(audit.Query{
 				Object: in.Object, Writer: in.Writer, WriterKind: owners.Kind(in.WriterKind),

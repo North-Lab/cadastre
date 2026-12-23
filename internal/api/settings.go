@@ -64,7 +64,7 @@ func registerSettings(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[Upstream](api, newOperation("create-upstream", http.MethodPost, upstreamsURL, "Create an upstream", "Upstreams", http.StatusConflict)),
 		func(ctx context.Context, in *body[UpstreamSettings]) (*created[Upstream], error) {
-			id := newID()
+			id := cluster.NewID()
 			upstream, err := changeUpstream(ctx, node, settings.CreateUpstream, id, in.Body)
 			if err != nil {
 				return nil, err

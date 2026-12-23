@@ -39,6 +39,8 @@ type File struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
 
+	// EncryptionKey is what EncryptionKeyFile holds, decoded.
+	EncryptionKey []byte `toml:"-"`
 	// EmergencyAdminHash is the content of EmergencyAdmin.PasswordHashFile.
 	EmergencyAdminHash string `toml:"-"`
 }
@@ -68,7 +70,8 @@ func Load(path string) (*File, error) {
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
-	report("encryption_key_file", checkEncryptionKey(f.EncryptionKeyFile))
+	f.EncryptionKey, err = readEncryptionKey(f.EncryptionKeyFile)
+	report("encryption_key_file", err)
 	f.EmergencyAdminHash, err = readPasswordHash(f.EmergencyAdmin.PasswordHashFile)
 	report("emergency_admin.password_hash_file", err)
 
@@ -123,16 +126,16 @@ func checkCertificate(certificateFile, privateKeyFile string, report func(settin
 	report("api.certificate_file and api.private_key_file", err)
 }
 
-func checkEncryptionKey(path string) error {
+func readEncryptionKey(path string) ([]byte, error) {
 	content, err := readFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	key, err := base64.StdEncoding.DecodeString(content)
 	if err != nil || len(key) != encryptionKeySize {
-		return fmt.Errorf("%s must hold %d random bytes in base64, as `openssl rand -base64 %d` prints", path, encryptionKeySize, encryptionKeySize)
+		return nil, fmt.Errorf("%s must hold %d random bytes in base64, as `openssl rand -base64 %d` prints", path, encryptionKeySize, encryptionKeySize)
 	}
-	return nil
+	return key, nil
 }
 
 func readPasswordHash(path string) (string, error) {

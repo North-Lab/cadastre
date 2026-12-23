@@ -31,11 +31,23 @@ const (
 type Code uint16
 
 const (
-	Success       = Code(dns.RcodeSuccess)
-	ServerFailure = Code(dns.RcodeServerFailure)
-	NameError     = Code(dns.RcodeNameError)
-	Refused       = Code(dns.RcodeRefused)
-	NameTooLong   = Code(dns.RcodeYXDomain)
+	Success          = Code(dns.RcodeSuccess)
+	FormatError      = Code(dns.RcodeFormatError)
+	ServerFailure    = Code(dns.RcodeServerFailure)
+	NameError        = Code(dns.RcodeNameError)
+	Refused          = Code(dns.RcodeRefused)
+	NameTooLong      = Code(dns.RcodeYXDomain)
+	NameInUse        = Code(dns.RcodeYXDomain)
+	SetInUse         = Code(dns.RcodeYXRrset)
+	SetNotInUse      = Code(dns.RcodeNXRrset)
+	NotAuthoritative = Code(dns.RcodeNotAuth)
+	NotZone          = Code(dns.RcodeNotZone)
+
+	// These are about the signature of an update.
+	BadSignature  = Code(dns.RcodeBadSig)
+	BadKey        = Code(dns.RcodeBadKey)
+	BadTime       = Code(dns.RcodeBadTime)
+	BadTruncation = Code(dns.RcodeBadTrunc)
 )
 
 // Query is one question of class IN, and how it was asked.
@@ -63,6 +75,13 @@ type Response struct {
 }
 
 type Handler func(Query) Response
+
+// Handlers say what to do with each kind of message.
+type Handlers struct {
+	Query Handler
+	// Updates is nil for a server that takes none.
+	Updates Updater
+}
 
 // Listener holds one address for DNS over UDP and TCP.
 type Listener struct {
@@ -108,10 +127,10 @@ func (l *Listener) Addr() string { return l.tcp.Addr().String() }
 // Close releases an address that is not being served.
 func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 
-// Serve answers queries until the context ends, and then releases the address.
-func (l *Listener) Serve(ctx context.Context, handler Handler, log *slog.Logger) error {
+// Serve answers messages until the context ends, and then releases the address.
+func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
-	s := &server{handler, log}
+	s := &server{handlers.Query, handlers.Updates, log}
 	udp, tcp := s.newServer(), s.newServer()
 	udp.PacketConn = l.udp
 	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
@@ -149,6 +168,7 @@ func start(ctx context.Context, network string, server *dns.Server, stopped chan
 
 type server struct {
 	handler Handler
+	updates Updater
 	log     *slog.Logger
 }
 
@@ -157,14 +177,14 @@ func (s *server) newServer() *dns.Server {
 	server.UDPSize = udpQuerySize
 	server.ReadTimeout = tcpReadTimeout
 	server.IdleTimeout = tcpIdleTimeout
-	server.MsgAcceptFunc = accept
+	server.MsgAcceptFunc = s.accept
 	server.Handler = s
 	return server
 }
 
 // accept sees each message when the library has decoded no more than its
 // question, and before anything has used that.
-func accept(m *dns.Msg) dns.MsgAcceptAction {
+func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 	if m.Response {
 		return dns.MsgIgnore
 	}
@@ -172,7 +192,7 @@ func accept(m *dns.Msg) dns.MsgAcceptAction {
 		m.Question = nil
 		return dns.MsgReject
 	}
-	if m.Opcode != dns.OpcodeQuery {
+	if m.Opcode != dns.OpcodeQuery && (m.Opcode != dns.OpcodeUpdate || s.updates == nil) {
 		return dns.MsgRejectNotImplemented
 	}
 	if len(m.Question) != 1 {
@@ -185,13 +205,13 @@ func accept(m *dns.Msg) dns.MsgAcceptAction {
 func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	defer func() {
 		if problem := recover(); problem != nil {
-			s.log.Error("a DNS query failed", "error", problem, "stack", string(debug.Stack()))
+			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
 		}
 	}()
 	if err := m.Unpack(); err != nil {
 		m.UDPSize = 0
 		m.Security = false
-		s.reply(w, m, Response{Code: dns.RcodeFormatError}, dns.MinMsgSize)
+		s.reply(w, m, Response{Code: FormatError}, dns.MinMsgSize)
 		return
 	}
 	limit := dns.MaxMsgSize
@@ -200,6 +220,10 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	}
 	if m.UDPSize > 0 {
 		m.UDPSize = udpQuerySize
+	}
+	if m.Opcode == dns.OpcodeUpdate && m.Version == 0 {
+		s.serveUpdate(w, m)
+		return
 	}
 	s.reply(w, m, s.answer(w, m), limit)
 }
@@ -229,15 +253,20 @@ func questionType(question dns.RR) Type {
 	return Type(dns.RRToType(question))
 }
 
-// reply turns the query into its response, because the library reuses its
-// buffer. A UDPSize of 0 means that the client did not use EDNS.
-func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+// becomeResponse turns a request into the start of its response, because the
+// library reuses its buffer. A UDPSize of 0 means that the client did not use
+// EDNS.
+func becomeResponse(m *dns.Msg) {
 	m.Response = true
 	m.Truncated = false
-	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
 	m.Zero = false
 	m.CompactAnswers, m.Delegation, m.Flags, m.Version = false, false, 0, 0
 	m.Pseudo = nil
+}
+
+func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
+	becomeResponse(m)
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()

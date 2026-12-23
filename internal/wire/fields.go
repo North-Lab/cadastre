@@ -49,7 +49,8 @@ func FormatName(text string) string {
 	return name.ZoneFileText()
 }
 
-// ZoneFileText writes the name as one word in zone-file syntax.
+// ZoneFileText writes the name as one word in zone-file syntax, which ParseName
+// reads back.
 func (n Name) ZoneFileText() string {
 	var b strings.Builder
 	for _, c := range []byte(n) {
@@ -83,4 +84,39 @@ func (d Data) SRV() (priority, weight, port uint16, target Name) {
 func (d Data) CAA() (flags uint8, tag, value string) {
 	rr := d.rr.(*dns.CAA)
 	return rr.Flag, rr.Tag, rr.Value
+}
+
+// Format writes a value in zone-file syntax. It fails for a value that
+// ParseData would refuse or read as another one.
+func (d Data) Format() (string, error) {
+	rr := d.rr.Clone()
+	eachName(rr, func(text string, isMailbox bool) (string, error) {
+		if !isMailbox {
+			return Name(text).ZoneFileText(), nil
+		}
+		// The library has already escaped the dots, and a mailbox has no other backslash.
+		return strings.ReplaceAll(Name(strings.ReplaceAll(text, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`), nil
+	})
+	text := textOf(rr)
+	read, err := ParseData(d.Type(), text)
+	if err != nil {
+		return "", err
+	}
+	if !read.Equal(d) {
+		return "", fmt.Errorf("a received %s value cannot be written in zone-file syntax", d.Type())
+	}
+	return text, nil
+}
+
+// textOf writes the strings that readCAA and readURI unescape by itself, because
+// the library would write them without escapes.
+func textOf(rr dns.RR) string {
+	switch rr := rr.(type) {
+	case *dns.CAA:
+		return fmt.Sprintf("%d %s %s", rr.Flag, rr.Tag, Quote(rr.Value))
+	case *dns.URI:
+		return fmt.Sprintf("%d %d %s", rr.Priority, rr.Weight, Quote(rr.Target))
+	default:
+		return rr.Data().String()
+	}
 }

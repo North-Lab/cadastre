@@ -72,7 +72,7 @@ func registerBlocklists(api huma.API, node *cluster.Node, keeper *blocklists.Kee
 
 	registerProtected(api, creation[Blocklist](api, newOperation("create-blocklist", http.MethodPost, listsURL, "Subscribe to a blocklist", blocklistTag, http.StatusConflict)),
 		func(ctx context.Context, in *body[BlocklistSettings]) (*created[Blocklist], error) {
-			id := newID()
+			id := cluster.NewID()
 			list, err := change(ctx, filtering.CreateBlocklist, id, in.Body)
 			if err != nil {
 				return nil, err

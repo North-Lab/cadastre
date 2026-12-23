@@ -51,12 +51,18 @@ Every setting is required, and every path is absolute. An unknown or invalid set
 | Setting | Meaning |
 |---|---|
 | `data_dir` | Where the node keeps its state. Created if missing. One process can use it at a time. |
-| `encryption_key_file` | A file with 32 random bytes in base64. |
+| `encryption_key_file` | A file with 32 random bytes in base64. It encrypts the secrets of [update keys](#let-dns-software-change-records) in `data_dir`, so a node with another key [does not start](#the-encryption-key). |
 | `node.id` | The node's name in the cluster: letters, digits, dots, hyphens and underscores. It cannot change once `data_dir` holds state. |
 | `api.listen` | IP addresses and ports for the API, such as `192.0.2.1:8443` or `[::]:8443`. Names are not accepted, because a node must start without DNS. |
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
+
+## The encryption key
+
+A node that cannot decrypt the secrets in `data_dir` stops with a message that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
+
+To change the key while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without update keys has no secrets to decrypt, so it accepts any key.
 
 ## Renew the certificate
 
@@ -234,7 +240,7 @@ The PTR records change with their addresses, in the same change, and disappear w
 
 **Several names for one address** all get a PTR record, in alphabetical order, with the lowest of their TTLs. Programs that want one name usually take the first. Set `reverse_records` on only one of the record sets if that matters. After 100 names, the rest get none.
 
-**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317, and when a more specific zone answers for the name of the address record set. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one.
+**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317, and when a more specific zone answers for the name of the address record set. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one, but a [DNS update](#let-dns-software-change-records) cannot do that.
 
 **A wildcard PTR** is no conflict: the generated record beats it for its own address. As RFC 4592 says, any specific name also takes others out of the wildcard. With `*.10.in-addr.arpa`, a record for `10.0.0.5` leaves the rest of `10.0.0.0/16` without an answer. Put the wildcard in the last label, such as `*.0.0.10.in-addr.arpa`, to avoid that.
 
@@ -265,12 +271,13 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token, an update key or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
 | `api-token` | The token's name | Whoever uses a token of that name, now or later |
 | `emergency-admin` | `admin` | The emergency admin |
+| `update-key` | The key's name, in lower case and without a trailing dot | Whoever signs [DNS updates](#let-dns-software-change-records) with a key of that name, now or later |
 | `person` | The identity provider's issuer, a `#`, and its stable subject for the person, such as `https://id.example.com#SUBJECT` | Someone who [logged in](#log-in-as-yourself), in any of their sessions |
 
 A change or deletion by anyone else is refused with 409, and the message names the owner. To go ahead, take the object over first. That is a separate request, which changes only the owner:
@@ -289,9 +296,67 @@ A zone that holds record sets of others is not deleted, unless its owner adds `?
 
 **Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it. [Generated record sets](#create-reverse-records) have none either, and cannot be taken over.
 
+## Let DNS software change records
+
+ExternalDNS, DHCP servers, ACME clients and `nsupdate` can change record sets over DNS itself, with updates as RFC 2136 describes. Each update must be signed with an update key, which says what it may change. Make one key for each tool:
+
+```sh
+secret=$(openssl rand -base64 32)
+curl --user admin --json '{"name": "external-dns", "zones": ["home.example"], "names": ["*.apps.home.example"], "types": ["A", "AAAA", "TXT"], "secret": "'"$secret"'"}' $api/update-keys
+```
+
+| Setting | Meaning |
+|---|---|
+| `name` | What the tool calls the key: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. |
+| `algorithm` | `hmac-sha256`, which is the default, `hmac-sha384` or `hmac-sha512`. Give the tool the same one. Older algorithms, such as HMAC-MD5 and HMAC-SHA-1, are refused. |
+| `secret` | 16 to 512 bytes in base64. You choose it, and nothing shows it again. |
+| `zones` | The zones that the key may change. They need not exist yet. |
+| `names` | The full names that it may change. `*.apps.home.example` stands for every name below `apps.home.example`, at any depth, but not for `apps.home.example` itself. Without the list, it is every name in the zones. |
+| `types` | The record types that it may change. Without the list, it is every type. |
+
+Then try it:
+
+```sh
+nsupdate -y "hmac-sha256:external-dns:$secret" <<'END'
+server 192.0.2.1
+zone home.example
+update add web.apps.home.example 300 A 192.0.2.20
+send
+END
+```
+
+An update is made completely or not at all, and raises the zone's serial number once. If any part of it is outside the key's limits, all of it is refused.
+
+**Owners.** The key [owns](#owners) the record sets that it creates. It cannot change those of others, and nobody else can change its own without a takeover. A new key with the name of a deleted one owns what the old one made, and a key that you rename keeps what it owns.
+
+**Change the secret** with `PUT` and a new `secret`. The old one stops working at once. `PUT` replaces all the other settings too, but without a `secret` it keeps the one that the key has. `secret_version` increases with each new secret.
+
+**ExternalDNS** needs `A`, `AAAA`, `CNAME` or whichever types your sources use, and `TXT` for its registry. It learns which records exist from a zone transfer, which Cadastre does not offer yet. Without that it adds records but never deletes one, so leave `--rfc2136-tsig-axfr` out:
+
+```sh
+external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc2136-zone=home.example \
+  --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256
+```
+
+**Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every new update that has a good signature and reaches the zones. Of those that anyone could send, it logs only one a minute of each kind: updates with a wrong signature or form, and copies of a signed message, which include any update that could never be made, such as one that adds an SOA record.
+
+| Answer | Why |
+|---|---|
+| `REFUSED` | The update is not signed, is outside the key's limits, would change another owner's record set or a generated one, or has a value that a record set cannot have. Or the client is outside the list of [who may ask](#choose-who-may-ask). |
+| `NOTAUTH` with `BADKEY` | There is no key with that name, or it has another algorithm. |
+| `NOTAUTH` with `BADSIG` | The secret is another one. |
+| `NOTAUTH` with `BADTIME` | The clocks differ by more than the client allows, usually 5 minutes, or the node got the same message before. |
+| `NOTAUTH` alone | There is no such zone. |
+| `NXDOMAIN`, `YXDOMAIN`, `NXRRSET`, `YXRRSET` | A prerequisite of the update does not hold. |
+| `SERVFAIL` | The node cannot make changes now. |
+
+**Use TCP** if the tool can. Over UDP, an update can have at most 1232 bytes. If the answer over UDP is lost and the client sends the same message again, it gets `BADTIME` although the first one worked.
+
+**What an update cannot do.** It cannot change the SOA record, or delete the last `NS` record of the zone's own name. As RFC 2136 says, adding a CNAME beside other records, or other records beside a CNAME, has no effect and is no error. It cannot ask for [reverse records](#create-reverse-records), but one that changes a record set with them changes the PTR records too. An update that would change or delete a [generated record set](#create-reverse-records), or add a value to it, is refused.
+
 ## See who changed what
 
-The audit history has an entry for every change: who made it, when, from which address, and the object before and after. Any token can read it, also a read-only one. To find out why a name stopped working:
+The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
 
 ```sh
 curl --user admin "$api/audit-history?object=www.home.example"
@@ -307,12 +372,12 @@ The latest entry comes first. These filters can be combined:
 | `limit` | The most entries in one answer: 100, or up to 1000 if you ask. |
 | `before` | The next page: send the `next` of the previous answer. The last page has no `next`. |
 
-`action` is what the request asked for, which can be about another object than the entry's. Deleting a zone also makes a `delete-zone` entry for each record set in it. Renaming a token also makes a `replace-token` entry for each object it owns, because their owner has another name. A request that changes nothing makes no entry. The `serial` of a zone is in no entry.
+`action` is what the request asked for, which can be about another object than the entry's. Deleting a zone also makes a `delete-zone` entry for each record set in it. Renaming a token also makes a `replace-token` entry for each object it owns, because their owner has another name, and renaming an update key makes `replace-update-key` entries in the same way. A DNS update makes an `update-record-sets` entry for each record set that it changes. A request that changes nothing makes no entry. The `serial` of a zone is in no entry.
 
 These have entries too:
 
 - **Takeovers.** `before` and `after` show both owners.
-- **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
+- **Refused changes** to an object of another owner, also by a DNS update, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken, a read-only token or an update outside its key's limits, have none.
 - **Logins of the emergency admin**, as `log-in`. Every request with the password is a login, so each node records the first one from an address and then at most one an hour. Wrong passwords have no entry. If a node cannot record a login, for example without a leader, it lets the emergency admin in and logs a warning.
 - **Logins of people**, as `create-session`, and their logouts, as `delete-session`. A session that a change of the identity provider or an 11th login ends has an entry with that action. One that expires has none.
 
@@ -394,7 +459,7 @@ curl --user admin -X PUT --json '{"max_age": 259200}' $api/stale-answers
 
 ## Choose who may ask
 
-At first, only these addresses may ask: private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), loopback, link-local, and Tailscale's `100.64.0.0/10`. Everyone else gets REFUSED, for your own zones too. Your own list replaces that one completely:
+At first, only these addresses may ask: private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), loopback, link-local, and Tailscale's `100.64.0.0/10`. Everyone else gets REFUSED, for your own zones and for DNS updates too. Your own list replaces that one completely:
 
 ```sh
 curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.0/8", "2001:db8:1::/48"]}' $api/client-access
@@ -470,7 +535,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -673,6 +738,25 @@ resource "cadastre_api_token" "dashboard" {
 
 OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
 
+**Update keys** take the settings of [the API](#let-dns-software-change-records). `name`, `zones` and `secret` are required:
+
+```hcl
+variable "external_dns_secret" {
+  type      = string
+  sensitive = true
+}
+
+resource "cadastre_update_key" "external_dns" {
+  name   = "external-dns"
+  secret = var.external_dns_secret
+  zones  = ["home.example"]
+  names  = ["*.apps.home.example"]
+  types  = ["A", "AAAA", "TXT"]
+}
+```
+
+OpenTofu keeps `secret` in its state, so protect the state like the secret itself. The node never shows a secret, but it does show `secret_version`. If something else changes the secret, the next plan shows that, and applying it puts yours back.
+
 **The identity provider** takes `issuer` and `client_id`, and `admin_groups` or `read_only_groups` or both. [Log in as yourself](#log-in-as-yourself) explains them:
 
 ```hcl
@@ -719,13 +803,14 @@ tofu import cadastre_filtering_policy.family family
 tofu import cadastre_blocklist.ads ads
 tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
+tofu import cadastre_update_key.external_dns external-dns
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist or token, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist, token or update key, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

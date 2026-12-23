@@ -14,6 +14,7 @@ type Kind string
 const (
 	EmergencyAdmin Kind = "emergency-admin"
 	APIToken       Kind = "api-token"
+	UpdateKey      Kind = "update-key"
 	Person         Kind = "person"
 )
 
@@ -37,6 +38,8 @@ func (o Owner) String() string {
 		return "the emergency admin"
 	case APIToken:
 		return fmt.Sprintf("the API token %q", o.Name)
+	case UpdateKey:
+		return fmt.Sprintf("the update key %q", o.Name)
 	case "":
 		return "nobody yet"
 	default:

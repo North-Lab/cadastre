@@ -25,6 +25,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/updatekeys"
+	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -121,6 +123,11 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 			ID: "t", Name: "t", Role: role, ExpiresAt: "2999-01-01T00:00:00Z", Hash: "1",
 		}}}
 	}
+	updateKey := func(operation updatekeys.Operation, zone string) logEntry {
+		return logEntry{UpdateKeys: &updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
+			ID: "k", Name: "k", Algorithm: wire.HMACSHA256, Zones: []string{zone}, SealedSecret: "sealed",
+		}}}
+	}
 	provider := func(operation identity.Operation, group string) logEntry {
 		return logEntry{Identity: &identity.Change{Operation: operation, Provider: &identity.Provider{
 			Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{group},
@@ -190,6 +197,10 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, apiToken(tokens.ReplaceToken, access.ReadOnly), audit.APIToken},
 		{other, apiToken(tokens.TakeOverToken, access.ReadOnly), audit.APIToken},
 		{other, apiToken(tokens.DeleteToken, access.ReadOnly), audit.APIToken},
+		{origin, updateKey(updatekeys.CreateKey, "a.example"), audit.UpdateKey},
+		{origin, updateKey(updatekeys.ReplaceKey, "b.example"), audit.UpdateKey},
+		{other, updateKey(updatekeys.TakeOverKey, "b.example"), audit.UpdateKey},
+		{other, updateKey(updatekeys.DeleteKey, "b.example"), audit.UpdateKey},
 		{origin, provider(identity.CreateProvider, "a"), audit.IdentityProvider},
 		{origin, provider(identity.ReplaceProvider, "b"), audit.IdentityProvider},
 		{origin, session(identity.CreateSession), audit.Session},
@@ -212,7 +223,7 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
-	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../identity")) {
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../updatekeys"), operationsIn(t, "../identity")) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
@@ -276,23 +287,26 @@ func TestSessionThatAnotherChangeEndsHasAnEntry(t *testing.T) {
 func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]string{
-		"zone operation":         `"zones":{"operation":"rename-zone","zone":{"id":"z"}}`,
-		"setting operation":      `"settings":{"operation":"set-colour"}`,
-		"operation on a token":   `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
-		"operation on a session": `"identity":{"operation":"rename-session","session":{"id":"s","hash":"1"}}`,
-		"session":                `"identity":{"operation":"create-session"}`,
-		"operation on a network": `"networks":{"operation":"rename-network","network":{"id":"n"}}`,
-		"operation on a policy":  `"filtering":{"operation":"rename-policy","filtering_policy":{"id":"p"}}`,
-		"network":                `"networks":{"operation":"delete-network"}`,
-		"client group":           `"networks":{"operation":"create-client-group"}`,
-		"filtering policy":       `"filtering":{"operation":"delete-filtering-policy"}`,
-		"blocklist":              `"filtering":{"operation":"delete-blocklist"}`,
-		"kind of change":         `"route":"api"`,
-		"zone":                   `"zones":{"operation":"create-zone"}`,
-		"record set":             `"zones":{"operation":"create-record-set"}`,
-		"upstream":               `"settings":{"operation":"delete-upstream"}`,
-		"forwarding rule":        `"settings":{"operation":"delete-forwarding-rule"}`,
-		"token":                  `"api_tokens":{"operation":"delete-token"}`,
+		"zone operation":             `"zones":{"operation":"rename-zone","zone":{"id":"z"}}`,
+		"setting operation":          `"settings":{"operation":"set-colour"}`,
+		"operation on a token":       `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
+		"operation on an update key": `"update_keys":{"operation":"rename-update-key","key":{"id":"k"}}`,
+		"update key":                 `"update_keys":{"operation":"delete-update-key"}`,
+		"action of an update":        `"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"rename","name":"home.example"}]}`,
+		"operation on a session":     `"identity":{"operation":"rename-session","session":{"id":"s","hash":"1"}}`,
+		"session":                    `"identity":{"operation":"create-session"}`,
+		"operation on a network":     `"networks":{"operation":"rename-network","network":{"id":"n"}}`,
+		"operation on a policy":      `"filtering":{"operation":"rename-policy","filtering_policy":{"id":"p"}}`,
+		"network":                    `"networks":{"operation":"delete-network"}`,
+		"client group":               `"networks":{"operation":"create-client-group"}`,
+		"filtering policy":           `"filtering":{"operation":"delete-filtering-policy"}`,
+		"blocklist":                  `"filtering":{"operation":"delete-blocklist"}`,
+		"kind of change":             `"route":"api"`,
+		"zone":                       `"zones":{"operation":"create-zone"}`,
+		"record set":                 `"zones":{"operation":"create-record-set"}`,
+		"upstream":                   `"settings":{"operation":"delete-upstream"}`,
+		"forwarding rule":            `"settings":{"operation":"delete-forwarding-rule"}`,
+		"token":                      `"api_tokens":{"operation":"delete-token"}`,
 	} {
 		state := newState()
 		data := []byte(`{"time":"2027-01-01T00:00:00Z",` + change + `}`)

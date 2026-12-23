@@ -26,7 +26,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/lookup"
 	"github.com/North-Lab/cadastre/internal/query"
+	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/update"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -93,7 +95,11 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		dnsListeners = append(dnsListeners, listener)
 	}
 
-	node, err := cluster.Open(settings.DataDir, settings.Node.ID, log)
+	secrets, err := sealed.NewBox(settings.EncryptionKey)
+	if err != nil {
+		return fmt.Errorf("encryption_key_file: %w", err)
+	}
+	node, err := cluster.Open(settings.DataDir, settings.Node.ID, secrets, log)
 	if errors.Is(err, cluster.ErrOtherNode) {
 		return fmt.Errorf("node.id: %w", err)
 	}
@@ -154,6 +160,8 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, loaded *atomic.Pointer[loadedState], elsewhere *forward.Answerer, lists *blocklists.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
+	} else if errors.Is(err, cluster.ErrWrongKey) {
+		return fmt.Errorf("encryption_key_file: %w; start with the key that data_dir was written with", err)
 	} else if err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
@@ -178,11 +186,14 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	if err := lists.Start(ctx, filter); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
-	answer := query.Handler(settings, zones, filter, lists, elsewhere)
+	handlers := wire.Handlers{
+		Query:   query.Handler(settings, zones, filter, lists, elsewhere),
+		Updates: update.New(settings, node, log),
+	}
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())
-		go func() { stopped <- listener.Serve(ctx, answer, log) }()
+		go func() { stopped <- listener.Serve(ctx, handlers, log) }()
 	}
 	log.Info("node ready", "node", nodeID)
 	for range listeners {
