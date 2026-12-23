@@ -38,7 +38,7 @@ type AuditEntry struct {
 }
 
 type AuditObject struct {
-	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds."`
+	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds."`
 	ID     string `json:"id,omitempty"`
 	Name   string `json:"name,omitempty" example:"www.home.example." doc:"The name that the object had after the change, or before its deletion."`
 	ZoneID string `json:"zone_id,omitempty" doc:"The zone of a record set."`
@@ -67,13 +67,7 @@ type AuditRetention struct {
 }
 
 func registerAudit(api huma.API, node *cluster.Node) {
-	const (
-		historyURL           = "/v1/audit-history"
-		retentionURL         = "/v1/audit-retention"
-		retentionTakeoverURL = retentionURL + "/takeover"
-	)
-
-	registerProtected(api, described(newOperation("list-audit-history", http.MethodGet, historyURL, "Who changed what", auditTag),
+	registerProtected(api, described(newOperation("list-audit-history", http.MethodGet, "/v1/audit-history", "Who changed what", auditTag),
 		"One entry for each object that a request or a signed DNS update changed, for each login of the emergency admin, and for each request or update that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter."),
 		func(_ context.Context, in *AuditFilter) (*body[AuditHistory], error) {
 			entries, more, err := node.AuditHistory(audit.Query{
@@ -97,55 +91,25 @@ func registerAudit(api huma.API, node *cluster.Node) {
 			return &body[AuditHistory]{history}, nil
 		})
 
-	registerProtected(api, newOperation("get-audit-retention", http.MethodGet, retentionURL, "How much audit history is kept", auditTag),
-		func(context.Context, *struct{}) (*body[AuditRetention], error) {
-			store, err := node.Settings()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[AuditRetention]{fromAuditRetention(store.AuditRetention())}, nil
-		})
-
-	create := described(newOperation("create-audit-retention", http.MethodPost, retentionURL, "Set how much audit history is kept, unless it is already set", auditTag, http.StatusConflict),
-		"Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.")
-	create.DefaultStatus = http.StatusCreated
-	registerProtected(api, create,
-		func(ctx context.Context, in *body[AuditRetentionSettings]) (*body[AuditRetention], error) {
-			return changeAuditRetention(ctx, node, settings.CreateAuditRetention, in.Body)
-		})
-
-	registerProtected(api, described(newOperation("replace-audit-retention", http.MethodPut, retentionURL, "Replace how much audit history is kept", auditTag, http.StatusConflict),
-		"A lower limit removes entries at once."),
-		func(ctx context.Context, in *body[AuditRetentionSettings]) (*body[AuditRetention], error) {
-			return changeAuditRetention(ctx, node, settings.ReplaceAuditRetention, in.Body)
-		})
-
-	registerProtected(api, described(newOperation("reset-audit-retention", http.MethodDelete, retentionURL, "Keep the default amount of audit history again", auditTag, http.StatusConflict),
-		"By default, entries are kept for 90 days and take at most 32 MiB."),
-		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			_, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.ResetAuditRetention})
-			return nil, toHTTP(err)
-		})
-
-	registerProtected(api, described(newOperation("take-over-audit-retention", http.MethodPost, retentionTakeoverURL, "Become the owner of audit retention", auditTag, http.StatusNotFound), takeoverText+" It is not found while the defaults apply, because they have no owner."),
-		func(ctx context.Context, _ *struct{}) (*body[AuditRetention], error) {
-			applied, err := node.ChangeSettings(originOf(ctx), settings.Change{Operation: settings.TakeOverAuditRetention})
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[AuditRetention]{fromAuditRetention(*applied.AuditRetention)}, nil
-		})
-}
-
-func changeAuditRetention(ctx context.Context, node *cluster.Node, operation settings.Operation, wanted AuditRetentionSettings) (*body[AuditRetention], error) {
-	applied, err := node.ChangeSettings(originOf(ctx), settings.Change{
-		Operation:      operation,
-		AuditRetention: &settings.AuditRetention{MaxAgeDays: int(wanted.MaxAgeDays), MaxSizeMiB: int(wanted.MaxSizeMiB)},
+	registerSetting(api, node, setting[AuditRetentionSettings, AuditRetention]{
+		name: "audit-retention", tag: auditTag,
+		get:       "How much audit history is kept",
+		create:    "Set how much audit history is kept, unless it is already set",
+		replace:   "Replace how much audit history is kept",
+		reset:     "Keep the default amount of audit history again",
+		takeOver:  "Become the owner of audit retention",
+		sameAgain: "limits",
+		byDefault: "By default, entries are kept for 90 days and take at most 32 MiB.",
+		onReplace: "A lower limit removes entries at once.",
+		operations: settingOperations{
+			create: settings.CreateAuditRetention, replace: settings.ReplaceAuditRetention, reset: settings.ResetAuditRetention, takeOver: settings.TakeOverAuditRetention,
+		},
+		read: func(store settings.Reader) AuditRetention { return fromAuditRetention(store.AuditRetention()) },
+		changeTo: func(wanted AuditRetentionSettings) settings.Change {
+			return settings.Change{AuditRetention: &settings.AuditRetention{MaxAgeDays: int(wanted.MaxAgeDays), MaxSizeMiB: int(wanted.MaxSizeMiB)}}
+		},
+		changed: func(c settings.Change) AuditRetention { return fromAuditRetention(*c.AuditRetention) },
 	})
-	if err != nil {
-		return nil, toHTTP(err)
-	}
-	return &body[AuditRetention]{fromAuditRetention(*applied.AuditRetention)}, nil
 }
 
 func fromAuditRetention(r settings.AuditRetention) AuditRetention {

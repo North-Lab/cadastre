@@ -53,7 +53,10 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 	})
 	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}}).Id)
 
+	// A node counts and logs a query after it has sent the answer. So the test waits
+	// before each change of the setting, and expects no order.
 	askNode(t, node, clientQuery{name: "before.example."})
+	requireCounted(t, node, queries("NOERROR", "upstream"))
 	setQueryLog(t, node, true)
 	askFrom(t, node, "127.0.0.2", "udp", clientQuery{name: "Www.example."})
 	// A query is logged after its answer is sent, so the next one could come first.
@@ -68,6 +71,8 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 	malformed := clientQuery{name: "www.example."}.pack(t)
 	malformed[11] = 1 // An additional record that is not there.
 	exchange(t, "udp", node.DNSAddresses[0], malformed)
+	node.RequireLogged(`"name":"after-a-restart.example."`)
+	node.RequireLogged(`"reason":"malformed"`)
 	setQueryLog(t, node, false)
 	askNode(t, node, clientQuery{name: "after.example."})
 
@@ -86,6 +91,8 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 		"127.0.0.1 after-a-restart.example. A NOERROR upstream",
 		"   FORMERR malformed",
 	}
+	slices.Sort(got)
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("logged %q, want %q", got, want)
 	}

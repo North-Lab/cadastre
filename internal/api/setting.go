@@ -20,7 +20,9 @@ type setting[Settings, Object any] struct {
 	// sameAgain ends the sentence that creating it twice is a conflict "even with the same".
 	sameAgain string
 	// byDefault says what a reset brings back.
-	byDefault  string
+	byDefault string
+	// onReplace says what else replacing it does. It can be empty.
+	onReplace  string
 	operations settingOperations
 	read       func(settings.Reader) Object
 	// changeTo returns a change to these settings, still without its operation.
@@ -43,14 +45,14 @@ func registerSetting[Settings, Object any](api huma.API, node *cluster.Node, s s
 		})
 
 	create := described(newOperation("create-"+s.name, http.MethodPost, url, s.create, s.tag, http.StatusConflict),
-		"Replaces the default. It is a conflict if anything has replaced it already, even with the same "+s.sameAgain+".")
+		"Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same "+s.sameAgain+".")
 	create.DefaultStatus = http.StatusCreated
 	registerProtected(api, create,
 		func(ctx context.Context, in *body[Settings]) (*body[Object], error) {
 			return apply(ctx, s.operations.create, s.changeTo(in.Body))
 		})
 
-	registerProtected(api, newOperation("replace-"+s.name, http.MethodPut, url, s.replace, s.tag, http.StatusConflict),
+	registerProtected(api, described(newOperation("replace-"+s.name, http.MethodPut, url, s.replace, s.tag, http.StatusConflict), s.onReplace),
 		func(ctx context.Context, in *body[Settings]) (*body[Object], error) {
 			return apply(ctx, s.operations.replace, s.changeTo(in.Body))
 		})
@@ -60,7 +62,7 @@ func registerSetting[Settings, Object any](api huma.API, node *cluster.Node, s s
 			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: s.operations.reset})
 		})
 
-	registerProtected(api, described(newOperation("take-over-"+s.name, http.MethodPost, url+"/takeover", s.takeOver, s.tag, http.StatusNotFound), takeoverText+" It is not found while the default applies, because that has no owner."),
+	registerProtected(api, described(newOperation("take-over-"+s.name, http.MethodPost, url+"/takeover", s.takeOver, s.tag, http.StatusNotFound), takeoverText+" It is not found while nobody has set it, because what applies by default has no owner."),
 		func(ctx context.Context, _ *struct{}) (*body[Object], error) {
 			return apply(ctx, s.operations.takeOver, settings.Change{})
 		})

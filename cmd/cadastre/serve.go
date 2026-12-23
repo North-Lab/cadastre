@@ -33,6 +33,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/querylog"
 	"github.com/North-Lab/cadastre/internal/sealed"
+	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/update"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -43,6 +44,8 @@ const (
 	writeTimeout         = 30 * time.Second
 	// flushTimeout is how long a stopping node waits for whatever reads its log.
 	flushTimeout = time.Second
+	// snapshotTimeout is how long a stopping node waits for a snapshot to be written.
+	snapshotTimeout = 5 * time.Second
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -133,9 +136,13 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	transport := lookup.Transport(own.answer)
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
+	saved := snapshots.New(snapshots.Options{
+		Directory: settings.Snapshots.Directory, NodeID: settings.Node.ID, Version: version(), Source: node, Log: log,
+	})
+
 	server := &http.Server{
 		Handler: api.New(api.Options{
-			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Transport: transport,
+			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Snapshots: saved, Transport: transport,
 		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
@@ -151,20 +158,31 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	}
 
 	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
-		Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version(),
+		Node: node, Blocklists: lists, Snapshots: saved, Events: stream, Log: lines, Version: version(),
 	}, log)
 	defer metricsServer.Close()
 
-	dnsContext, stopDNS := context.WithCancel(ctx)
+	working, stopWorking := context.WithCancel(ctx)
+	ready := make(chan struct{})
+	scheduleEnded := followSnapshotSchedule(working, ready, node, saved)
+	defer waitForSnapshot(scheduleEnded, saved.Directory, log)
 	var dns sync.WaitGroup
 	defer dns.Wait()
-	defer stopDNS()
+	defer stopWorking()
 	dns.Go(func() {
+		// Each call of WaitUntilReady does the loading, so only this one waits with it.
+		if err := node.WaitUntilReady(working); working.Err() != nil {
+			return
+		} else if err != nil {
+			stopped <- startError(err)
+			return
+		}
+		close(ready)
 		service := dnsService{
 			node: node, nodeID: settings.Node.ID, listeners: dnsListeners, own: &own, lists: lists,
 			events: stream, forwarding: forwarding, queryLog: stderr, log: log,
 		}
-		if err := service.serve(dnsContext); err != nil {
+		if err := service.serve(working); err != nil {
 			stopped <- err
 		}
 	})
@@ -173,7 +191,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	case err := <-stopped:
 		return err
 	case <-node.Removed():
-		stopDNS()
+		stopWorking()
 		stopServing(server, log)
 		return errRemoved
 	case <-ctx.Done():
@@ -232,6 +250,34 @@ func serveMetrics(listeners []net.Listener, stopped chan<- error, sources metric
 	return server, collected.Forwarding
 }
 
+// followSnapshotSchedule takes the scheduled snapshots from when the node is ready until
+// the context ends. The channel closes when no snapshot is being written.
+func followSnapshotSchedule(ctx context.Context, ready <-chan struct{}, node *cluster.Node, saved *snapshots.Keeper) (ended <-chan struct{}) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
+		if settings, err := node.Settings(); err == nil {
+			saved.Run(ctx, settings.SnapshotSchedule)
+		}
+	}()
+	return done
+}
+
+// waitForSnapshot gives up after a while, because the directory can be on a server that
+// is gone. A snapshot that is not finished has no name yet, so nothing uses it.
+func waitForSnapshot(ended <-chan struct{}, directory string, log *slog.Logger) {
+	select {
+	case <-ended:
+	case <-time.After(snapshotTimeout):
+		log.Warn("a snapshot was abandoned, because the node stops and its directory does not respond", "directory", directory)
+	}
+}
+
 func listen(addresses []string, log *slog.Logger) (listeners []net.Listener, err error) {
 	for _, address := range addresses {
 		listener, err := net.Listen("tcp", address)
@@ -256,16 +302,10 @@ type dnsService struct {
 	log        *slog.Logger
 }
 
-// serve answers queries until the context ends. It starts when the node has
-// loaded its state. Until then queries wait, because an answer from half of
-// the zones could be wrong.
+// serve answers queries until the context ends. The node has to be ready. Until then
+// queries wait, because an answer from half of the zones could be wrong.
 func (s dnsService) serve(ctx context.Context) error {
 	node := s.node
-	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
-		return nil
-	} else if err != nil {
-		return startError(err)
-	}
 	zones, err := node.Zones()
 	if err != nil {
 		return err

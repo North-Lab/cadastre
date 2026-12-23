@@ -2,9 +2,8 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -15,10 +14,17 @@ import (
 
 const clientAccessID = string(client.ClientAccessIdClientAccess)
 
-// clientAccessResource is the one setting for which clients may ask. It always
-// exists, so creating it means changing the defaults, and deleting it means
-// going back to them.
-type clientAccessResource struct{ configured }
+type clientAccessResource struct {
+	settingResource[clientAccessModel, client.ClientAccessSettings, client.ClientAccess]
+}
+
+func newClientAccessResource() resource.Resource {
+	return &clientAccessResource{setting[clientAccessModel](settingAPI[client.ClientAccessSettings]{
+		id: clientAccessID, subject: "Client access", defaults: "its defaults",
+		create: (*client.Client).CreateClientAccess, replace: (*client.Client).ReplaceClientAccess,
+		get: (*client.Client).GetClientAccess, reset: (*client.Client).ResetClientAccess, takeOver: (*client.Client).TakeOverClientAccess,
+	})}
+}
 
 type clientAccessModel struct {
 	ID            types.String `tfsdk:"id"`
@@ -45,110 +51,34 @@ func (r *clientAccessResource) Schema(_ context.Context, _ resource.SchemaReques
 	}
 }
 
-func (r *clientAccessResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
 func (r *clientAccessResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	if !req.Config.Raw.IsFullyKnown() {
 		return
 	}
 	var config clientAccessModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	wanted := config.settings(ctx, &resp.Diagnostics)
+	var ranges []string
+	resp.Diagnostics.Append(config.AllowedRanges.ElementsAs(ctx, &ranges, false)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	reportInvalid(&resp.Diagnostics, settings.ClientAccess{AllowedRanges: wanted.AllowedRanges}.Check())
+	reportInvalid(&resp.Diagnostics, settings.ClientAccess{AllowedRanges: ranges}.Check())
 }
 
-// Create leaves it to the node to refuse when something else has set the ranges
-// (ADR 0006), because two creations at once could both find the defaults here.
-func (r *clientAccessResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	const summary = "Client access was not created"
-	var plan clientAccessModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	access, err := call[client.ClientAccess](r.api.CreateClientAccess(ctx, wanted))
-	if err != nil {
-		report(&resp.Diagnostics, summary, hintedSingletonImport(err, clientAccessID))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
-}
+func (m clientAccessModel) wantsTakeover() types.Bool { return m.Takeover }
 
-func (r *clientAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan clientAccessModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	access, err := changeOwned[client.ClientAccess](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
-		return r.api.ReplaceClientAccess(ctx, wanted)
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "Client access was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *clientAccessResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state clientAccessModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	access, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, "Client access was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, state.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *clientAccessResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state clientAccessModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetClientAccess(ctx) })
-	if err != nil {
-		report(&resp.Diagnostics, "Client access was not reset to its defaults", err)
-	}
-}
-
-func (r *clientAccessResource) takeOver(ctx context.Context) request {
-	return func() (*http.Response, error) { return r.api.TakeOverClientAccess(ctx) }
-}
-
-func (r *clientAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	const summary = "Client access was not imported"
-	if err := checkSettingID(clientAccessID, req.ID); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	access, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, types.BoolNull(), &resp.Diagnostics))...)
-}
-
-func (m clientAccessModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ClientAccessSettings {
+func (m clientAccessModel) settings() client.ClientAccessSettings {
 	var wanted client.ClientAccessSettings
-	diags.Append(m.AllowedRanges.ElementsAs(ctx, &wanted.AllowedRanges, false)...)
+	for _, element := range m.AllowedRanges.Elements() {
+		wanted.AllowedRanges = append(wanted.AllowedRanges, element.(types.String).ValueString())
+	}
 	return wanted
 }
 
-func newClientAccessModel(ctx context.Context, access client.ClientAccess, takeover types.Bool, diags *diag.Diagnostics) clientAccessModel {
-	ranges, problems := types.SetValueFrom(ctx, types.StringType, access.AllowedRanges)
-	diags.Append(problems...)
-	return clientAccessModel{types.StringValue(string(access.Id)), ranges, takeover}
+func (m clientAccessModel) showing(access client.ClientAccess) clientAccessModel {
+	var ranges []attr.Value
+	for _, r := range access.AllowedRanges {
+		ranges = append(ranges, types.StringValue(r))
+	}
+	return clientAccessModel{types.StringValue(string(access.Id)), types.SetValueMust(types.StringType, ranges), m.Takeover}
 }
