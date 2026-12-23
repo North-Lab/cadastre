@@ -31,6 +31,8 @@ A node with less than 16 MiB free on the disk of `data_dir` takes no changes, ne
 
 The 16 MiB are for what a node must write even so, such as the term of an election. If even that fails, Raft would panic and take the answers with it. So the node keeps the term in memory, and until it is on disk it keeps no entry and gives no vote. A promise in a term that the node could forget might be broken after a restart, and a change lost with it.
 
+Such a node still answers the leader, which therefore keeps its place even if nobody has room for its changes. So a leader waits 10 seconds for a change at most. After that it says that it does not know what will become of the change, reports no quorum, and refuses others until that one is through. For the removal of another node, a node without room counts as one that cannot be reached.
+
 ## Clocks
 
 No clock decides which changes there are, their order, or who leads. Raft measures only how long something takes, and a zone's serial counts changes. The clock of the node that takes a change gives its time in the audit history. What does depend on a clock is when a token or a session expires, on the node that checks it, and which audit entries are too old, on the node that takes the next change (ADR 0016).

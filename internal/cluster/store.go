@@ -42,6 +42,8 @@ type store struct {
 	mu   sync.Mutex
 	// unsavedTerm is 0 unless the disk had no room for the term.
 	unsavedTerm uint64
+	// truncated is set from the removal of the log's end until something takes its place.
+	truncated bool
 
 	saving    sync.Mutex
 	committed uint64
@@ -95,6 +97,13 @@ func (s *store) checkRoom() error {
 // checkPromise returns an error if this node may not promise anything now. A promise
 // in a term that is not on disk could be broken after a restart.
 func (s *store) checkPromise() error {
+	if err := s.saveTerm(); err != nil {
+		return err
+	}
+	return s.checkRoom()
+}
+
+func (s *store) saveTerm() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.unsavedTerm != 0 {
@@ -103,7 +112,7 @@ func (s *store) checkPromise() error {
 		}
 		s.unsavedTerm = 0
 	}
-	return s.checkRoom()
+	return nil
 }
 
 // SetUint64 keeps a term in memory if it cannot be written, because Raft would panic
@@ -139,26 +148,44 @@ func (s *store) Set(key, value []byte) error {
 func (s *store) StoreLog(entry *raft.Log) error { return s.StoreLogs([]*raft.Log{entry}) }
 
 func (s *store) StoreLogs(entries []*raft.Log) error {
-	if err := s.checkPromise(); err != nil {
+	if err := s.saveTerm(); err != nil {
 		return err
 	}
-	return s.BoltStore.StoreLogs(entries)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.truncated {
+		if err := s.checkRoom(); err != nil {
+			return err
+		}
+	}
+	if err := s.BoltStore.StoreLogs(entries); err != nil {
+		return err
+	}
+	s.truncated = false
+	return nil
 }
 
-// DeleteRange refuses to remove the end of the log while nothing could take its
-// place, because Raft would go on as if it were still there. Removing the start, after
-// a snapshot, makes room.
+// DeleteRange removes the end of the log only if there is room for what takes its
+// place, and StoreLogs does not ask again then. Raft would go on as if the end were
+// still there, and never catch up. Removing the start, after a snapshot, makes room.
 func (s *store) DeleteRange(first, last uint64) error {
 	end, err := s.LastIndex()
 	if err != nil {
 		return err
 	}
-	if last >= end {
-		if err := s.checkPromise(); err != nil {
-			return err
-		}
+	if last < end {
+		return s.BoltStore.DeleteRange(first, last)
 	}
-	return s.BoltStore.DeleteRange(first, last)
+	if err := s.checkPromise(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.BoltStore.DeleteRange(first, last); err != nil {
+		return err
+	}
+	s.truncated = true
+	return nil
 }
 
 // lastCommitted is 0 until this node has been ready once.

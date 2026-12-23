@@ -68,6 +68,9 @@ type Node struct {
 	// leaderlessSince is nil while there is a leader.
 	leaderlessSince atomic.Pointer[time.Time]
 	saveFailed      atomic.Bool
+	// stalled counts the entries of this leader that too few nodes took in time, and
+	// that Raft still tries to commit.
+	stalled atomic.Int32
 
 	// link is nil for a node that others cannot reach.
 	link      *link.Link
@@ -92,7 +95,8 @@ type Status struct {
 	NodeID string
 	// LeaderID is empty while the cluster has no leader.
 	LeaderID string
-	// HasQuorum is false while the node reaches no leader.
+	// HasQuorum is false while the node reaches no leader, or leads too few others that
+	// take changes.
 	HasQuorum bool
 	NodeIDs   []string
 }
@@ -172,6 +176,10 @@ func (n *Node) startRaft(dataDir string) error {
 	hasRoster := n.roster != nil
 	// A node that has just joined waits for the leader to send it everything.
 	if !exists && !hasRoster {
+		// A start that fails halfway leaves a directory that cannot be used.
+		if err := n.store.checkRoom(); err != nil {
+			return err
+		}
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
 		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
@@ -262,7 +270,7 @@ func (n *Node) announceAddress() error {
 	}
 	for _, server := range n.servers() {
 		if server.ID == n.id && string(server.Address) != n.link.Address() {
-			return n.raft.AddVoter(n.id, raft.ServerAddress(n.link.Address()), 0, applyTimeout).Error()
+			return n.await(n.raft.AddVoter(n.id, raft.ServerAddress(n.link.Address()), 0, applyTimeout))
 		}
 	}
 	return nil
@@ -487,7 +495,7 @@ func NewID() string { return strings.ToLower(rand.Text()) }
 
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()
-	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: leader != ""}
+	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: leader != "" && n.stalled.Load() == 0}
 	configuration := n.raft.GetConfiguration()
 	for _, server := range configuration.Configuration().Servers {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))

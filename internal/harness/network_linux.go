@@ -2,6 +2,7 @@ package harness
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync/atomic"
@@ -111,11 +112,17 @@ func SmallDisk(t testing.TB, config *Config, megabytes int) {
 const filler = "data/filler"
 
 // FillDisk leaves no room at all on the node's small disk.
-func (n *Node) FillDisk() {
-	n.t.Helper()
-	file, err := os.Create(n.Config.Path(filler))
+func (c *Config) FillDisk(t testing.TB) {
+	t.Helper()
+	c.FillDiskTo(t, 0)
+}
+
+// FillDiskTo leaves this many megabytes.
+func (c *Config) FillDiskTo(t testing.TB, megabytes int64) {
+	t.Helper()
+	file, err := os.Create(c.Path(filler))
 	if err != nil {
-		n.t.Fatal(err)
+		t.Fatal(err)
 	}
 	defer file.Close()
 	for size := 1 << 20; size > 0; {
@@ -123,11 +130,18 @@ func (n *Node) FillDisk() {
 			size /= 2
 		}
 	}
+	end, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(end - megabytes<<20); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func (n *Node) EmptyDisk() {
-	n.t.Helper()
-	if err := os.Remove(n.Config.Path(filler)); err != nil {
-		n.t.Fatal(err)
+func (c *Config) EmptyDisk(t testing.TB) {
+	t.Helper()
+	if err := os.Remove(c.Path(filler)); err != nil {
+		t.Fatal(err)
 	}
 }

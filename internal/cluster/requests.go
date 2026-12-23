@@ -127,7 +127,8 @@ func (n *Node) serveRequests() *http.Server {
 		index, err := n.removeAsLeader(r.Context(), asked.Origin, asked.NodeID)
 		return committed{index}, err
 	})
-	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, nil })
+	// A node without room does not count for the quorum, although it answers.
+	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, n.store.checkRoom() })
 	handle(strangers, joinPath, maxJoinRequest, n.admit)
 
 	server := &http.Server{

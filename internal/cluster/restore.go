@@ -36,7 +36,10 @@ func (n *Node) restoreState(snapshots raft.SnapshotStore) error {
 			last = index
 		}
 	}
-	n.state.restoredTo = last
+	// Raft starts after the newest snapshot, also if the state came from an older one.
+	if len(taken) == 0 || last > taken[0].Index {
+		n.state.restoredTo = last
+	}
 	return nil
 }
 

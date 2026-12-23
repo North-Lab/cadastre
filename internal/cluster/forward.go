@@ -13,7 +13,9 @@ import (
 
 var errUnseen = fmt.Errorf("%w: the change was made or refused, but this node only got a copy of the state after it; read the object again", ErrUnavailable)
 
-var errOutcomeUnknown = fmt.Errorf("%w: the leader lost its quorum during the change, which may have been made or not; read the object again", ErrUnavailable)
+var errOutcomeUnknown = fmt.Errorf("%w: too few nodes answered during the change, which may have been made or not; read the object again", ErrUnavailable)
+
+var errStalled = fmt.Errorf("%w: too few nodes take changes, because others are down or have a full disk", ErrUnavailable)
 
 // propose puts a change in the log, and returns what applying it gave on this node.
 // It waits for the end of an election, which it can because no node has begun with
@@ -22,8 +24,11 @@ func (n *Node) propose(encoded []byte) (result, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), forwardTimeout)
 	defer cancel()
 	for {
+		if n.isCutOff() {
+			return result{}, errNoLeader
+		}
 		applied, err := n.proposeOnce(ctx, encoded)
-		if !errors.Is(err, errNoLeader) || n.leaderless() >= leaderPatience {
+		if !errors.Is(err, errNoLeader) {
 			return applied, err
 		}
 		select {
@@ -79,13 +84,35 @@ func (n *Node) checkLeads() error {
 	return nil
 }
 
+// await returns what became of an entry, but does not wait longer than applyTimeout.
+// Raft only limits how long an entry waits for its turn, and keeps its leader while
+// the others answer, even if they have no room for the entry.
+func (n *Node) await(entry raft.Future) error {
+	done := make(chan error, 1)
+	go func() { done <- entry.Error() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(applyTimeout):
+	}
+	n.stalled.Add(1)
+	go func() {
+		<-done
+		n.stalled.Add(-1)
+	}()
+	return errOutcomeUnknown
+}
+
 // logAsLeader returns once the change is committed and applied here.
 func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
 	if err := n.checkLeads(); err != nil {
 		return nil, err
 	}
+	if n.stalled.Load() > 0 {
+		return nil, errStalled
+	}
 	future := n.raft.Apply(encoded, applyTimeout)
-	if err := future.Error(); isNotLeader(err) {
+	if err := n.await(future); isNotLeader(err) {
 		return nil, n.elsewhere()
 	} else if errors.Is(err, raft.ErrLeadershipLost) {
 		return nil, errOutcomeUnknown

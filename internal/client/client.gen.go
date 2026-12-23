@@ -1259,7 +1259,7 @@ type Status struct {
 	// Nodes Every node in the cluster.
 	Nodes []NodeStatus `json:"nodes"`
 
-	// Quorum Whether the node reaches a leader. Without one it answers from its last known state, and takes no changes.
+	// Quorum Whether enough nodes reach each other to make changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes.
 	Quorum bool `json:"quorum"`
 }
 

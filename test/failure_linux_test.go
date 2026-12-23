@@ -3,7 +3,9 @@ package test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/harness"
@@ -44,6 +46,17 @@ func TestSplitNetworkLosesNoAcknowledgedChange(t *testing.T) {
 	requireAddress(t, "on the larger side", others[0], "www.home.example", "192.0.2.2")
 
 	requireAddress(t, "cut off", alone, "www.home.example", "192.0.2.1")
+	alone.RequireLogged("this node has no quorum")
+	asked := time.Now()
+	api := alone.Client(harness.WithToken(token.Value))
+	requireStatus(t, "removing a node through the one that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+		api.RemoveNodeWithResponse(t.Context(), status(t, others[0]).NodeId))
+	requireStatus(t, "a DNS name on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+		api.CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("alone.home.example", "A", 60, "192.0.2.5")))
+	// Asking the others first would take 3 seconds for each of them.
+	if took := time.Since(asked); took > 3*time.Second {
+		t.Errorf("a node that is cut off takes %s to refuse", took)
+	}
 	requireStatus(t, "a change on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
 		alone.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "alone.example"}))
 	// It cannot know that the token was revoked (ADR 0021).
@@ -89,7 +102,7 @@ func TestFullDiskStopsChangesOnlyOnItsNode(t *testing.T) {
 				full, others = others[0], []*harness.Node{full, others[1]}
 			}
 
-			full.FillDisk()
+			full.Config.FillDisk(t)
 			requireStatus(t, "a change on the node with the full disk", http.StatusServiceUnavailable, diskIsFull)(
 				full.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "full.example"}))
 			for i, node := range others {
@@ -105,7 +118,7 @@ func TestFullDiskStopsChangesOnlyOnItsNode(t *testing.T) {
 			changes := startTraffic(t, zone.Id, token.Value, "during", others...)
 			changes.waitForMore(t, 10)
 
-			full.EmptyDisk()
+			full.Config.EmptyDisk(t)
 			changes.waitForMore(t, 10)
 			acknowledged := changes.end()
 			requireSameState(t, nodes, zone.Id)
@@ -115,13 +128,63 @@ func TestFullDiskStopsChangesOnlyOnItsNode(t *testing.T) {
 	}
 }
 
+// A follower with a full disk still answers the leader, which so keeps its place.
+func TestFollowerWithAFullDiskDoesNotCountForTheQuorum(t *testing.T) {
+	t.Parallel()
+	configs := []*harness.Config{harness.NewClusterConfig(t, "node-1"), harness.NewClusterConfig(t, "node-2"), harness.NewClusterConfig(t, "node-3")}
+	for _, config := range configs {
+		harness.SmallDisk(t, config, diskSize)
+	}
+	nodes := harness.StartClusterOf(t, configs...)
+	createEverywhere(t, nodes)
+	leader, others := leaderOf(t, nodes)
+	full, healthy := others[0], others[1]
+	full.Config.FillDisk(t)
+	requireStatus(t, "removing the only other node with room", http.StatusConflict, "have room on their disk")(
+		leader.AdminClient().RemoveNodeWithResponse(t.Context(), status(t, healthy).NodeId))
+
+	healthy.Kill()
+	create := func(name string) (*client.CreateZoneResponse, error) {
+		return leader.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: name})
+	}
+	requireStatus(t, "a change that nobody else can take", http.StatusServiceUnavailable, "may have been made or not")(create("first.example"))
+	requireStatus(t, "the change after it", http.StatusServiceUnavailable, "too few nodes take changes")(create("second.example"))
+	if s := status(t, leader); s.Quorum {
+		t.Errorf("the status is %+v", s)
+	}
+	requireAddress(t, "without a quorum", leader, "www.home.example", "192.0.2.1")
+
+	full.Config.EmptyDisk(t)
+	harness.Eventually(t, func() error {
+		if s := status(t, leader); !s.Quorum {
+			return fmt.Errorf("with room again, the status is %+v", s)
+		}
+		return nil
+	})
+	created, err := create("third.example")
+	requireStatus(t, "a change with room again", http.StatusCreated, "")(created, err)
+}
+
+func TestFirstStartWithAFullDiskCanBeRepeated(t *testing.T) {
+	t.Parallel()
+	config := harness.NewConfig(t)
+	harness.SmallDisk(t, config, diskSize)
+	// The database itself still fits.
+	config.FillDiskTo(t, 4)
+	if result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t)); result.Code != 1 || !strings.Contains(result.Stderr, diskIsFull) {
+		t.Fatalf("with a full disk, the node exited with %d: %s", result.Code, result.Stderr)
+	}
+	config.EmptyDisk(t)
+	createZone(t, harness.Start(t, config), client.ZoneSettings{Name: "home.example"})
+}
+
 func TestFullDiskOfASingleNodeKeepsItsAnswers(t *testing.T) {
 	t.Parallel()
 	config := harness.NewConfig(t)
 	harness.SmallDisk(t, config, diskSize)
 	node := harness.Start(t, config)
 	zone, _ := createEverywhere(t, []*harness.Node{node})
-	node.FillDisk()
+	node.Config.FillDisk(t)
 	refused := func() {
 		t.Helper()
 		requireStatus(t, "a change with a full disk", http.StatusServiceUnavailable, diskIsFull)(
@@ -132,7 +195,7 @@ func TestFullDiskOfASingleNodeKeepsItsAnswers(t *testing.T) {
 	node.Kill()
 	node.StartAgain()
 	refused()
-	node.EmptyDisk()
+	node.Config.EmptyDisk(t)
 	harness.Eventually(t, func() error {
 		if s := status(t, node); !s.Quorum {
 			return fmt.Errorf("with room again, the status is %+v", s)

@@ -58,6 +58,11 @@ func (n *Node) leaderless() time.Duration {
 	return max(time.Since(*since), 1)
 }
 
+// isCutOff reports whether waiting for a leader has no point.
+func (n *Node) isCutOff() bool {
+	return n.raft.State() != raft.Leader && n.leaderless() >= leaderPatience
+}
+
 // WaitUntilReady returns once the node may answer. That is when it has applied every
 // change that was committed before it started, or when it cannot get that far, because
 // no leader appears or its disk is full. It then has the last state that it knows was

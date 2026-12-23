@@ -155,7 +155,7 @@ Replace the certificate and key files. New connections use them at once, with no
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
-`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the node reaches a leader, and `leader_id` is left out while it does not. Every other request without valid credentials answers 401.
+`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the cluster can make changes, as far as the node knows, and `leader_id` is left out while the node reaches no leader. Every other request without valid credentials answers 401.
 
 ## Create an API token
 

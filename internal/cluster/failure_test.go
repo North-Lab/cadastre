@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -76,6 +78,67 @@ func TestStorePromisesNothingWhileTheDiskIsFull(t *testing.T) {
 		if err := do(); err != nil {
 			t.Errorf("%s gives %v with room again", name, err)
 		}
+	}
+}
+
+// Raft would go on as if the end of the log were still there.
+func TestWhatReplacesTheEndOfTheLogIsAlwaysStored(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t, t.TempDir())
+	free := uint64(minFree)
+	s.free = func(string) (uint64, error) { return free, nil }
+	if err := errors.Join(s.StoreLogs(entries(1, 1, 2, 3)), s.DeleteRange(2, 3)); err != nil {
+		t.Fatal(err)
+	}
+	free--
+	if err := s.StoreLogs(entries(2, 2)); err != nil {
+		t.Errorf("what takes the place of the end gives %v", err)
+	}
+	if err := s.StoreLogs(entries(2, 3)); !errors.Is(err, errNoRoom) {
+		t.Errorf("the entry after that gives %v", err)
+	}
+}
+
+func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	node := openReady(t, dataDir)
+	change := func(node *Node, c zones.Change) {
+		t.Helper()
+		if _, err := node.ChangeZones(origin, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(node, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}})
+	for _, id := range []string{"1", "2"} {
+		change(node, address(id, "n"+id+".home.example", "192.0.2.1"))
+		if err := node.raft.Snapshot().Error(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := node.state.current()
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := filepath.Glob(filepath.Join(dataDir, "snapshots", "*", "state.bin"))
+	if err != nil || len(taken) != 2 {
+		t.Fatalf("the snapshots are %q, %v", taken, err)
+	}
+	slices.Sort(taken)
+	if err := os.WriteFile(taken[1], []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	node = openReady(t, dataDir)
+	defer node.Close()
+	if got := node.state.current(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the state is %+v, want %+v", got, want)
+	}
+	change(node, address("3", "n3.home.example", "192.0.2.1"))
+	if err := node.raft.Snapshot().Error(); err != nil {
+		t.Errorf("a new snapshot gives %v", err)
 	}
 }
 

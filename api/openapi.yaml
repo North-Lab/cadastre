@@ -1346,7 +1346,7 @@ components:
             $ref: "#/components/schemas/NodeStatus"
           type: array
         quorum:
-          description: Whether the node reaches a leader. Without one it answers from its last known state, and takes no changes.
+          description: Whether enough nodes reach each other to make changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes.
           type: boolean
       required:
         - node_id
