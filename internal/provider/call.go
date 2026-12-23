@@ -29,7 +29,8 @@ func (r *refusal) Error() string {
 
 // object is what the API answers with. isComplete needs a case for each.
 type object interface {
-	client.Zone | client.RecordSet | client.ZoneList | client.RecordSetList
+	client.Zone | client.RecordSet | client.Token | client.CreatedToken |
+		client.ZoneList | client.RecordSetList | client.TokenList
 }
 
 // isComplete tells the API's objects from other JSON, which decodes too.
@@ -39,6 +40,12 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.RecordSet:
 		return result.Id != ""
+	case client.Token:
+		return result.Id != ""
+	case client.CreatedToken:
+		return result.Id != "" && result.Value != ""
+	case client.TokenList:
+		return result.Tokens != nil
 	case client.ZoneList:
 		return result.Zones != nil
 	case client.RecordSetList:

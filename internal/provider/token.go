@@ -1,0 +1,158 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/tokens"
+)
+
+type tokenResource struct{ configured }
+
+type tokenModel struct {
+	ID        types.String `tfsdk:"id"`
+	Name      types.String `tfsdk:"name"`
+	Role      types.String `tfsdk:"role"`
+	ExpiresAt types.String `tfsdk:"expires_at"`
+	Value     types.String `tfsdk:"value"`
+}
+
+func (r *tokenResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = "cadastre_token"
+}
+
+func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	keep := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
+	resp.Schema = schema.Schema{
+		Description: "An API token. Deleting it revokes it at once.",
+		Attributes: map[string]schema.Attribute{
+			"id":         schema.StringAttribute{Computed: true, Description: "The token's ID in Cadastre, which never changes.", PlanModifiers: keep},
+			"name":       schema.StringAttribute{Required: true, Description: "What uses the token. No other token can have the same name."},
+			"role":       schema.StringAttribute{Required: true, Description: "admin, which can do everything, or read-only, which can change nothing."},
+			"expires_at": schema.StringAttribute{Required: true, Description: "The time from which the token no longer works, in RFC 3339 form, such as 2027-01-31T00:00:00Z."},
+			"value":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The secret itself, which OpenTofu keeps in its state. It is null after an import, because Cadastre keeps only its hash.", PlanModifiers: keep},
+		},
+	}
+}
+
+func (r *tokenResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.use(req.ProviderData, &resp.Diagnostics)
+}
+
+func (r *tokenResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	if !req.Config.Raw.IsFullyKnown() {
+		return
+	}
+	var config tokenModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	reportInvalid(&resp.Diagnostics, tokens.Token{
+		Name: config.Name.ValueString(), Role: tokens.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
+	}.Check())
+}
+
+func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan tokenModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	created, err := call[client.CreatedToken](r.api.CreateToken(ctx, plan.settings()))
+	if err != nil {
+		report(&resp.Diagnostics, "The token was not created", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, tokenModel{
+		ID: types.StringValue(created.Id), Name: types.StringValue(created.Name), Role: types.StringValue(string(created.Role)),
+		ExpiresAt: types.StringValue(created.ExpiresAt), Value: types.StringValue(created.Value),
+	})...)
+}
+
+func (r *tokenResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state tokenModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	token, err := call[client.Token](r.api.GetToken(ctx, state.ID.ValueString()))
+	if isMissing(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		report(&resp.Diagnostics, "The token was not read", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newTokenModel(token, state.Value))...)
+}
+
+func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan tokenModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	token, err := call[client.Token](r.api.ReplaceToken(ctx, plan.ID.ValueString(), plan.settings()))
+	if err != nil {
+		report(&resp.Diagnostics, "The token was not changed", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newTokenModel(token, plan.Value))...)
+}
+
+func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state tokenModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if _, err := read(r.api.DeleteToken(ctx, state.ID.ValueString())); err != nil && !isMissing(err) {
+		report(&resp.Diagnostics, "The token was not revoked", err)
+	}
+}
+
+func (r *tokenResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	token, err := findTokenByIDOrName(ctx, r.api, req.ID)
+	if err != nil {
+		report(&resp.Diagnostics, "The token was not imported", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newTokenModel(token, types.StringNull()))...)
+}
+
+func findTokenByIDOrName(ctx context.Context, api *client.Client, text string) (client.Token, error) {
+	list, err := call[client.TokenList](api.ListTokens(ctx))
+	if err != nil {
+		return client.Token{}, err
+	}
+	i := slices.IndexFunc(list.Tokens, func(t client.Token) bool { return t.Id == text })
+	if i < 0 {
+		i = slices.IndexFunc(list.Tokens, func(t client.Token) bool { return t.Name == text })
+	}
+	if i < 0 {
+		return client.Token{}, fmt.Errorf("there is no token with the name or ID %q", text)
+	}
+	return list.Tokens[i], nil
+}
+
+func (m tokenModel) settings() client.TokenSettings {
+	return client.TokenSettings{Name: m.Name.ValueString(), Role: client.TokenSettingsRole(m.Role.ValueString()), ExpiresAt: m.ExpiresAt.ValueString()}
+}
+
+// newTokenModel takes the value from the state, because the API never shows it again.
+func newTokenModel(token client.Token, value types.String) tokenModel {
+	return tokenModel{
+		ID: types.StringValue(token.Id), Name: types.StringValue(token.Name), Role: types.StringValue(string(token.Role)),
+		ExpiresAt: types.StringValue(token.ExpiresAt), Value: value,
+	}
+}

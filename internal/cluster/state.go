@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -18,9 +19,10 @@ import (
 // as one from a newer version. Going on without it would give this node other
 // zones than the rest of the cluster.
 type replicatedState struct {
-	zones *zones.Store
-	log   *slog.Logger
-	fault atomic.Pointer[error]
+	zones  *zones.Store
+	tokens *tokens.Store
+	log    *slog.Logger
+	fault  atomic.Pointer[error]
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -33,7 +35,8 @@ func (s *replicatedState) unreadable() error {
 
 // logEntry is one change to the replicated state. Exactly one field is set.
 type logEntry struct {
-	Zones *zones.Change `json:"zones,omitempty"`
+	Zones  *zones.Change  `json:"zones,omitempty"`
+	Tokens *tokens.Change `json:"tokens,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -43,7 +46,8 @@ type result struct {
 }
 
 type snapshot struct {
-	Zones zones.Snapshot `json:"zones"`
+	Zones  zones.Snapshot  `json:"zones"`
+	Tokens tokens.Snapshot `json:"tokens"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -65,10 +69,14 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return nil, err
 	}
-	if entry.Zones == nil {
+	switch {
+	case entry.Zones != nil:
+		return s.zones.Apply(*entry.Zones)
+	case entry.Tokens != nil:
+		return s.tokens.Apply(*entry.Tokens)
+	default:
 		return nil, errors.New("unknown kind of change")
 	}
-	return s.zones.Apply(*entry.Zones)
 }
 
 // Snapshot fails once the state has stopped, because Raft would then delete the
@@ -77,7 +85,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.tokens.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -86,7 +94,14 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	if err := json.NewDecoder(from).Decode(&saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
+	// A fault in the tokens must not leave the zones replaced and the tokens not.
+	if err := tokens.NewStore().Restore(saved.Tokens); err != nil {
+		return err
+	}
 	if err := s.zones.Restore(saved.Zones); err != nil {
+		return err
+	}
+	if err := s.tokens.Restore(saved.Tokens); err != nil {
 		return err
 	}
 	s.fault.Store(nil)

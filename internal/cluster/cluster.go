@@ -18,6 +18,7 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -67,7 +68,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -164,13 +165,28 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 
 // Zones returns the zones as this node knows them.
 func (n *Node) Zones() (zones.Reader, error) {
-	if err := n.state.unreadable(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	if !n.ready.Load() {
-		return nil, fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
 	}
 	return n.state.zones, nil
+}
+
+// Tokens returns the API tokens as this node knows them.
+func (n *Node) Tokens() (tokens.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.tokens, nil
+}
+
+func (n *Node) checkLoaded() error {
+	if err := n.state.unreadable(); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if !n.ready.Load() {
+		return fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+	}
+	return nil
 }
 
 // ChangeZones returns once the change is committed and this node has applied
@@ -180,6 +196,14 @@ func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 		return zones.Change{}, err
 	}
 	return apply[zones.Change](n, logEntry{Zones: &change})
+}
+
+// ChangeTokens does for the API tokens what ChangeZones does for the zones.
+func (n *Node) ChangeTokens(change tokens.Change) (tokens.Change, error) {
+	if err := change.Check(); err != nil {
+		return tokens.Change{}, err
+	}
+	return apply[tokens.Change](n, logEntry{Tokens: &change})
 }
 
 // apply returns the change as this node applied it. C is the type of the field

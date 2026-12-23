@@ -22,7 +22,7 @@ type Options struct {
 func New(options Options) http.Handler {
 	mux := http.NewServeMux()
 	_, public := register(mux, options)
-	return newAuthenticator(options.EmergencyAdminHash, public).require(mux)
+	return newAuthenticator(options, public).require(mux)
 }
 
 // Document returns the OpenAPI document that describes the API, as YAML.
@@ -39,6 +39,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	config.CreateHooks = nil
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		emergencyAdminScheme: {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `" + emergencyAdminUser + "`."},
+		apiTokenScheme:       {Type: "http", Scheme: "bearer", Description: "An API token. A read-only one gets 403 for any change."},
 	}
 	api := humago.New(mux, config)
 	public := publicOperations{}
@@ -72,6 +73,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	})
 
 	registerZones(api, options.Node)
+	registerTokens(api, options.Node)
 
 	return api, public
 }
@@ -111,7 +113,10 @@ func registerPublic[I, O any](api huma.API, public publicOperations, operation h
 }
 
 func registerProtected[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}}
-	operation.Errors = append(operation.Errors, http.StatusUnauthorized)
+	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}, {apiTokenScheme: {}}}
+	operation.Errors = append(operation.Errors, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable)
+	if !changesNothing(operation.Method) {
+		operation.Errors = append(operation.Errors, http.StatusForbidden)
+	}
 	huma.Register(api, operation, handler)
 }

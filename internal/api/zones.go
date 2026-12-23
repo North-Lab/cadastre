@@ -81,7 +81,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 	operation := func(id, method, path, summary string, statuses ...int) huma.Operation {
 		return huma.Operation{
 			OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{zonesTag},
-			Errors: append(statuses, http.StatusServiceUnavailable),
+			Errors: statuses,
 		}
 	}
 	creation := func(o huma.Operation, object reflect.Type) huma.Operation {

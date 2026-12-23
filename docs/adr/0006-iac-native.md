@@ -15,7 +15,7 @@ Cadastre is configured as code from the first release:
 
 - The bootstrap file holds only what a node needs before its API can serve, and the addresses it listens on, which differ from node to node (ADR 0003). Everything else is replicated state, changed only through the API.
 - Every setting is an API resource with a stable ID. Nothing exists only in a UI or CLI.
-- Writes can be repeated safely, existing objects can be imported, and a read returns exactly what was written, so a second plan is always empty. Secrets are the exception: they are never returned.
+- Writes can be repeated safely, existing objects can be imported, and a read returns exactly what was written, so a second plan is always empty. Secrets are the exception: they are never returned. An API token is the one secret that Cadastre makes, so its creation shows the value once, and repeating the creation is a conflict instead of an answer without it.
 - A feature is not done until the OpenTofu provider supports it.
 - A new cluster can go from nothing to fully configured without anyone opening a UI.
 

@@ -15,10 +15,13 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 	t.Parallel()
 	const zone = `{"zones":{"operation":"create-zone","zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}}}}`
 	for name, unreadable := range map[string]string{
-		"not JSON":          `{`,
-		"unknown kind":      `{"leases":{}}`,
-		"unknown operation": `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
-		"missing object":    `{"zones":{"operation":"create-zone"}}`,
+		"not JSON":                `{`,
+		"unknown kind":            `{"leases":{}}`,
+		"unknown operation":       `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
+		"missing object":          `{"zones":{"operation":"create-zone"}}`,
+		"unknown token operation": `{"tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
+		"missing token":           `{"tokens":{"operation":"delete-token"}}`,
+		"token without a hash":    `{"tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
