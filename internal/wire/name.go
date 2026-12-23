@@ -18,7 +18,10 @@ const (
 // the wire, without escapes, so a label never contains a dot.
 type Name string
 
-var errDotInLabel = errors.New("a dot inside a label is not supported")
+var (
+	errDotInLabel         = errors.New("a dot inside a label is not supported")
+	errBackslashInMailbox = errors.New("it has a backslash")
+)
 
 // ParseName reads a full name in zone-file syntax. The trailing dot is
 // optional, and a space needs no escape.
@@ -159,4 +162,22 @@ func (n Name) LabelsBelow(zone Name) ([]string, bool) {
 		return nil, false
 	}
 	return strings.Split(front, "."), true
+}
+
+// Move puts a name that is below from at the same place below to. It returns
+// false when the new name is too long.
+func (n Name) Move(from, to Name) (Name, bool) {
+	front := string(n)
+	if from != "." {
+		front = front[:len(front)-len(from)]
+	}
+	moved := front + string(to)
+	if to == "." {
+		moved = front
+	}
+	const rootLabel = 1
+	if len(moved)+rootLabel > maxNameLength {
+		return "", false
+	}
+	return Name(moved), true
 }

@@ -219,14 +219,9 @@ components:
           minimum: 0
           type: integer
         type:
-          description: It cannot be changed.
-          enum:
+          description: The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+          examples:
             - A
-            - AAAA
-            - CNAME
-            - MX
-            - NS
-            - TXT
           type: string
         values:
           description: Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
@@ -271,14 +266,9 @@ components:
           minimum: 0
           type: integer
         type:
-          description: It cannot be changed.
-          enum:
+          description: The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+          examples:
             - A
-            - AAAA
-            - CNAME
-            - MX
-            - NS
-            - TXT
           type: string
         values:
           description: Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.

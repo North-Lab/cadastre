@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,7 +186,7 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
 		}
-		checkStoredAnswers(t, from, state.zones)
+		checkStoredAnswers(t, from, state.zones, slices.Concat(firstAnswers, laterAnswers))
 		if got := state.tokens.Snapshot(); !reflect.DeepEqual(got, want.Tokens) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
@@ -224,7 +225,7 @@ func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 		if got := state.zones.Snapshot(); len(got) == 0 || !reflect.DeepEqual(got, want.Zones) {
 			t.Errorf("%s: %+v, want %+v", file, got, want.Zones)
 		}
-		checkStoredAnswers(t, file, state.zones)
+		checkStoredAnswers(t, file, state.zones, firstAnswers)
 		if got := state.settings.Upstreams(); len(got) != 0 {
 			t.Errorf("%s: there are upstreams: %+v", file, got)
 		}
