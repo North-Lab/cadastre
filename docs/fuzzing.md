@@ -27,6 +27,7 @@ To run one failed input again, use the command that the output gives, such as `g
 | `FuzzRecordValue` | A type and a value, as in an API request | It is refused with a reason, or served as an equal value, also after a restart. |
 | `FuzzAnswerFromUpstream` | An upstream's answer | The client and the cache get only records that belong to the question, and the cache counts about the memory that they take. |
 | `FuzzList` | A blocklist file | It is refused, or read within its limits of size, domains and memory, and the same domains are read from every form of list. |
+| `FuzzAdvertisement` | A VRRP packet | It is refused, or read as what the same packet says when it is written again. |
 
 A new fuzzer needs no registration. Give it these, from `internal/fuzztest`:
 

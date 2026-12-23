@@ -48,7 +48,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required except `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `cluster.address` and `virtual_ip.interface`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -59,6 +59,7 @@ Every setting is required except `cluster.address`, and every path is absolute. 
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
+| `virtual_ip.interface` | The network interface, such as `eth0`, on which this node can hold a [virtual IP](#share-a-virtual-ip). Without it, the node holds none. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
 ## Run three nodes
@@ -120,6 +121,68 @@ Removing a node does not protect against someone who has stolen its disk with th
 **Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
 
 **Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
+
+## Share a virtual IP
+
+A virtual IP is one address for clients that always leads to a node that answers. One node holds it. When that node is lost, or its DNS stops answering, another takes the address, and clients get answers again within 3 seconds. This works without quorum, down to the last node. The nodes must share one network segment, such as a VLAN, and run on Linux.
+
+1. Choose a free address in the subnet of the nodes, outside every DHCP range. No machine may have it as its own.
+2. Name the network interface for it in the [bootstrap file](#the-bootstrap-file) of each node, and restart them one at a time. It can differ between nodes. A node without it never holds the address:
+
+   ```toml
+   [virtual_ip]
+   interface = "eth0"
+   ```
+
+3. Give `cadastre serve` the capabilities `CAP_NET_ADMIN`, to add the address, and `CAP_NET_RAW`, for VRRP. As root it has them. In a systemd unit that runs it as another user:
+
+   ```ini
+   AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
+   ```
+
+4. Let IP protocol 112, which is VRRP, through any firewall between the nodes, in both directions. With `nft`, that is `ip protocol 112 accept` and `ip6 nexthdr 112 accept`.
+5. Create the virtual IP, and give its address to your clients as their DNS server:
+
+   ```sh
+   curl --user admin --json '{"name": "lan", "address": "192.0.2.53", "virtual_router_id": 53}' https://dns-1.example.com:8443/v1/virtual-ips
+   ```
+
+For IPv4 and IPv6, create two. A second DNS server in the clients' settings is not needed.
+
+| Setting | Meaning |
+|---|---|
+| `name` | What you call it. |
+| `address` | One IPv4 or IPv6 address. Link-local ones are refused. |
+| `virtual_router_id` | A number from 1 to 255 that nothing else on the segment uses for VRRP. Routers and keepalived often have 1 or 51. An IPv4 and an IPv6 address can share one. |
+| `peers` | The own address of every node on that interface, this one included, all of the same kind as `address`. Set it where the network does not carry multicast, as in many clouds. It is empty at first, and the nodes then find each other by multicast. Add a new node here before it can take part. |
+| `preferred_nodes` | The IDs of up to 10 nodes that should hold the address, the most preferred first. It is empty at first, and the address then stays where it is until its holder stops. |
+| `take_back_after` | For how many seconds, from 1 to 86400, a more preferred node must have worked without a fault before it takes the address back. 300 at first. |
+
+A `PUT` with another `address`, `virtual_router_id` or `peers` starts a new election, during which nobody holds the address for about 2 seconds. The other settings change without one.
+
+**Which node holds it?** Each node knows only about itself, so ask each one:
+
+```sh
+curl --user admin https://dns-1.example.com:8443/v1/virtual-ip-status
+```
+
+| `state` | Meaning |
+|---|---|
+| `holding` | This node has the address. |
+| `ready` | It takes the address when the holder stops. |
+| `unable` | It cannot, and `problem` says why. It still answers DNS on its own addresses. |
+
+**When the address moves.** Each node asks its own DNS four times a second for a name that it never forwards. After three failures it gives the address up. An upstream that is down is no reason to move, because it is down for the other nodes too. A holder that was killed or is stuck loses the address by itself after about 2 seconds, because the kernel removes it. A node that is stopped with SIGTERM hands it over at once, so an upgrade of one node at a time costs clients well under a second.
+
+**An unstable node** does not make the address bounce. Nobody takes it back from a node that works, except a more preferred one after `take_back_after`, and every fault starts that time again.
+
+**If the network splits,** each side has a holder and answers. When it is whole again, the holder that lost the cluster's leader gives way. In a cluster of two, both lose the leader, so either can.
+
+**`dns.listen`** needs no change. If it has only certain addresses, the node also listens on the virtual IP, at the same ports, for as long as it holds it.
+
+**Security.** VRRP version 3 has no authentication, so any machine on the segment can claim the address, as it can with ARP. Packets from other segments are ignored.
+
+The virtual IP uses the MAC address of its holder's interface, and the holder announces each move with ARP or neighbor discovery. A switch or hypervisor that lets a machine use only its assigned IP addresses must allow the virtual IP on every node.
 
 ## The encryption key
 
@@ -336,7 +399,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token, an update key or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token, an update key, a virtual IP or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -625,7 +688,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens, update keys, virtual IPs and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -864,6 +927,17 @@ There is only one, so use one block for it. Deleting it, or changing `issuer` or
 
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
 
+**[Virtual IPs](#share-a-virtual-ip)** take `name`, `address` and `virtual_router_id`, all required, and optionally `peers`, `preferred_nodes` and `take_back_after`. The order of `peers` has no meaning, while `preferred_nodes` has the most preferred node first. Each node's network interface stays in its bootstrap file:
+
+```hcl
+resource "cadastre_virtual_ip" "lan" {
+  name              = "lan"
+  address           = "192.0.2.53"
+  virtual_router_id = 53
+  preferred_nodes   = ["dns-1"]
+}
+```
+
 **Take over** an object that has another [owner](#owners) with `takeover = true` on its resource. OpenTofu then takes it over before it changes or deletes it. Without it, such a change is refused:
 
 ```hcl
@@ -897,12 +971,13 @@ tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_update_key.external_dns external-dns
 tofu import cadastre_identity_provider.pocket_id identity-provider
+tofu import cadastre_virtual_ip.lan lan
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist, token or update key, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist, token, update key or virtual IP, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `this node holds the virtual IP` and `this node no longer holds the virtual IP` say when a [virtual IP](#share-a-virtual-ip) moved, and `this node cannot hold the virtual IP, and still answers DNS on its own addresses` gives the reason. `ignored a VRRP packet` names a machine that uses the same virtual router ID for something else, or sends broken packets, at most once a minute. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
