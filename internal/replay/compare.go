@@ -10,11 +10,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-const (
-	typeSVCB  = wire.Type(64)
-	typeHTTPS = wire.Type(65)
-)
-
 var (
 	sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 	blockedMailbox  = func() wire.Mailbox {
@@ -33,7 +28,7 @@ type answer struct {
 	authoritative bool
 	blocked       bool
 	values        []value
-	aliases       []string
+	aliases       []wire.Name
 }
 
 // value is a record's data, written so that two values are the same if they
@@ -55,19 +50,19 @@ func answerOf(q Question, response wire.Response, err error) answer {
 		case q.Type:
 			a.values = append(a.values, valueOf(r.Data))
 		case wire.TypeCNAME:
-			a.aliases = append(a.aliases, r.Data.Target().Key().ZoneFileText())
+			a.aliases = append(a.aliases, r.Data.Target().Key())
 		}
 	}
 	slices.SortFunc(a.values, func(x, y value) int { return strings.Compare(x.text, y.text) })
 	a.values = slices.CompactFunc(a.values, func(x, y value) bool { return x.text == y.text })
-	a.blocked = response.Blocked || isBlocked(response)
+	a.blocked = response.Blocked || isBlocked(q, response)
 	return a
 }
 
 // isBlocked recognises a blocked answer without an extended error: an address of
 // zeros, Cadastre's made-up SOA, or Technitium's report in a TXT record. In an
 // authoritative answer they are what someone wrote.
-func isBlocked(response wire.Response) bool {
+func isBlocked(q Question, response wire.Response) bool {
 	if response.Authoritative {
 		return false
 	}
@@ -78,7 +73,7 @@ func isBlocked(response wire.Response) bool {
 		return r.Data.Type() == wire.TypeTXT && strings.HasPrefix(r.Data.Text(), "source=block") && strings.Contains(r.Data.Text(), "; domain=")
 	}) || slices.ContainsFunc(response.Authority, func(r wire.Record) bool {
 		soa, ok := r.Data.SOA()
-		return ok && soa.Mailbox == blockedMailbox
+		return ok && soa.Mailbox == blockedMailbox && r.Name.Key() == q.Name && soa.PrimaryServer.Key() == q.Name
 	})
 }
 
@@ -93,7 +88,7 @@ func valueOf(data wire.Data) value {
 	if address, ok := data.Address(); ok {
 		v.addresses, v.steady = []netip.Addr{address}, ""
 	}
-	if t := data.Type(); t == typeHTTPS || t == typeSVCB {
+	if t := data.Type(); t == wire.TypeHTTPS || t == wire.TypeSVCB {
 		v.steady, v.addresses = withoutHints(v.text)
 	}
 	return v
@@ -120,10 +115,11 @@ func withoutHints(text string) (steady string, hints []netip.Addr) {
 	return strings.Join(kept, " "), hints
 }
 
-// isLocal reports whether the answer comes from a zone that the server holds, or
-// has an address that only means something inside a network.
+// isLocal reports whether the values come from a zone that the server holds, or
+// have an address that only means something inside a network. Behind a CNAME, the
+// server says only that the CNAME comes from its zone.
 func (a answer) isLocal() bool {
-	return a.authoritative || slices.ContainsFunc(a.values, func(v value) bool {
+	return a.authoritative && len(a.aliases) == 0 || slices.ContainsFunc(a.values, func(v value) bool {
 		return slices.ContainsFunc(v.addresses, func(address netip.Addr) bool {
 			return address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() || sharedAddresses.Contains(address)
 		})
@@ -178,6 +174,9 @@ func compare(old, new answer) Cause {
 	if cause := either(old.err != nil, new.err != nil, NoAnswerFromOld, NoAnswerFromNew, NoAnswerFromBoth); cause != same {
 		return cause
 	}
+	if cause := either(old.isError(), new.isError(), ErrorFromOld, ErrorFromNew, ErrorFromBoth); cause != same && !old.blocked && !new.blocked {
+		return cause
+	}
 	if old.code == new.code && slices.Equal(old.texts(), new.texts()) {
 		if slices.Equal(old.aliases, new.aliases) || len(old.values) == 0 {
 			return same
@@ -186,7 +185,6 @@ func compare(old, new answer) Cause {
 	}
 	for _, cause := range []Cause{
 		either(old.blocked, new.blocked, BlockedByOld, BlockedByNew, BlockedDifferently),
-		either(old.isError(), new.isError(), ErrorFromOld, ErrorFromNew, DifferentErrors),
 		either(old.code == wire.NameError, new.code == wire.NameError, MissingNameOnOld, MissingNameOnNew, same),
 		either(len(old.values) == 0, len(new.values) == 0, MissingRecordsOnOld, MissingRecordsOnNew, same),
 	} {
@@ -195,11 +193,17 @@ func compare(old, new answer) Cause {
 		}
 	}
 	switch {
-	case old.isLocal() || new.isLocal():
+	case old.isLocal() || new.isLocal() || old.hasOtherLocalAlias(new):
 		return DifferentLocalAnswer
 	case slices.Equal(old.steady(), new.steady()):
 		return rotatingAddresses
 	default:
 		return DifferentAnswer
 	}
+}
+
+// hasOtherLocalAlias reports whether both servers have the name as a CNAME in a
+// zone of their own, but with different targets.
+func (a answer) hasOtherLocalAlias(other answer) bool {
+	return a.authoritative && other.authoritative && len(a.aliases) > 0 && len(other.aliases) > 0 && a.aliases[0] != other.aliases[0]
 }

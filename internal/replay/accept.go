@@ -10,7 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Accepted has the known differences that a report leaves out.
+// Accepted has the accepted differences that a report leaves out.
 type Accepted []acceptance
 
 type acceptance struct {
@@ -81,7 +81,7 @@ func parseAcceptance(line string) (acceptance, error) {
 		}
 		a.ofType = recordType
 	}
-	if rest != "" && rest[0] != '#' {
+	if rest = withoutComment(rest); rest != "" {
 		if !a.cause.isAboutValues() {
 			return acceptance{}, fmt.Errorf("%s has no values to accept; put # in front of a comment", a.cause)
 		}
@@ -106,4 +106,22 @@ func (a acceptance) coversName(name wire.Name) bool {
 	}
 	labels, ok := name.LabelsBelow(a.name)
 	return ok && len(labels) > 0
+}
+
+// withoutComment cuts text at a # that starts a word outside quotes.
+func withoutComment(text string) string {
+	quoted := false
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '"':
+			quoted = !quoted
+		case '#':
+			if !quoted && (i == 0 || text[i-1] == ' ' || text[i-1] == '\t') {
+				return strings.TrimSpace(text[:i])
+			}
+		}
+	}
+	return text
 }

@@ -28,8 +28,8 @@ func replayCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	old := flags.String("old", "", "the `address` of the DNS server in use now, such as 192.0.2.2 or 192.0.2.2:5353")
 	new := flags.String("new", "", "the `address` of the DNS server that will replace it")
-	acceptFile := flags.String("accept", "", "a `file` with known differences to leave out")
-	rate := flags.Int("rate", 50, fmt.Sprintf("the most `questions` to ask each server in a second, up to %d", maxReplayRate))
+	acceptFile := flags.String("accept", "", "a `file` with accepted differences to leave out")
+	rate := flags.Int("rate", 8, fmt.Sprintf("the most `questions` to ask each server in a second, up to %d", maxReplayRate))
 	timeout := flags.Duration("timeout", 5*time.Second, "how `long` to wait for an answer, twice")
 	showExpected := flags.Bool("show-expected", false, "also list the expected differences")
 	if err := flags.Parse(args); err != nil {
@@ -85,9 +85,10 @@ func runReplay(ctx context.Context, servers replay.Servers, files []string, acce
 	if len(captured.Questions) == 0 {
 		return 0, errors.New("the files have no question to ask")
 	}
-	least := time.Duration(len(captured.Questions)) * time.Second / time.Duration(servers.Rate)
-	fmt.Fprintf(stderr, "asking %s and %s %d questions, which takes at least %s\n", servers.Old, servers.New, len(captured.Questions), least.Round(time.Second))
-	report, err := replay.Run(ctx, servers, captured.Questions)
+	questions := captured.ToAsk()
+	least := time.Duration(len(questions)) * time.Second / time.Duration(servers.Rate)
+	fmt.Fprintf(stderr, "asking %s and %s %d questions, which takes at least %s\n", servers.Old, servers.New, len(questions), least.Round(time.Second))
+	report, err := replay.Run(ctx, servers, questions)
 	if err != nil {
 		return 0, err
 	}

@@ -137,6 +137,7 @@ func TestReplayGroupsDifferencesByCause(t *testing.T) {
 		"half.int. A":          replying(address("half.int.", "192.168.1.9")),
 		"broken.example. A":    replying(addressRecord("broken.example.", 60, 1)),
 		"errors.example. A":    code(dnsmessage.RCodeRefused),
+		"refused.example. A":   code(dnsmessage.RCodeRefused),
 		"nas.int. A":           replying(address("nas.int.", "192.168.1.5")),
 		"split.example. A":     replying(address("split.example.", "100.100.1.1")),
 		"public.int. A":        authoritative(replying(addressRecord("public.int.", 60, 1))),
@@ -154,13 +155,14 @@ func TestReplayGroupsDifferencesByCause(t *testing.T) {
 		"half.int. AAAA":       replying(resource("half.int.", 60, &dnsmessage.AAAAResource{AAAA: [16]byte{0xfd, 15: 1}})),
 		"broken.example. A":    code(dnsmessage.RCodeServerFailure),
 		"errors.example. A":    code(dnsmessage.RCodeServerFailure),
+		"refused.example. A":   code(dnsmessage.RCodeRefused),
 		"nas.int. A":           replying(address("nas.int.", "192.168.1.6")),
 		"split.example. A":     replying(addressRecord("split.example.", 60, 1)),
 		"public.int. A":        replying(addressRecord("public.int.", 60, 2)),
 		"mail.example. MX":     replying(resource("mail.example.", 60, &dnsmessage.MXResource{Pref: 20, MX: dnsmessage.MustNewName("a.example.")})),
 	})
 	file := capture(t, "same.example A", "ads.example A", "ADS.example A", "tracker.example A", "nxblocked.example A", "both.example A", "txt.example TXT",
-		"gone.int A", "extra.int A", "half.int A", "half.int AAAA", "broken.example A", "errors.example A", "nas.int A", "split.example A", "public.int A", "mail.example MX", "absent.example A")
+		"gone.int A", "extra.int A", "half.int A", "half.int AAAA", "broken.example A", "errors.example A", "refused.example A", "nas.int A", "split.example A", "public.int A", "mail.example MX", "absent.example A")
 	result := replay(t, old.address, new.address, file)
 	requireReport(t, result, 3,
 		"blocked-by-old nxblocked.example. A # old: NXDOMAIN; new: 192.0.2.1",
@@ -169,7 +171,8 @@ func TestReplayGroupsDifferencesByCause(t *testing.T) {
 		"blocked-by-new ads.example. A # old: 192.0.2.1; new: 0.0.0.0",
 		"blocked-differently both.example. A # old: NXDOMAIN; new: 0.0.0.0",
 		"error-from-new broken.example. A # old: 192.0.2.1; new: SERVFAIL",
-		"different-errors errors.example. A # old: REFUSED; new: SERVFAIL",
+		"error-from-both errors.example. A # old: REFUSED; new: SERVFAIL",
+		"error-from-both refused.example. A # old: REFUSED; new: REFUSED",
 		"missing-name-on-old extra.int. A # old: NXDOMAIN; new: 192.168.1.8",
 		"missing-name-on-new gone.int. A # old: 192.168.1.9; new: NXDOMAIN",
 		"missing-records-on-old half.int. AAAA # old: no records; new: fd00::1",
@@ -179,7 +182,7 @@ func TestReplayGroupsDifferencesByCause(t *testing.T) {
 		"different-local-answer split.example. A 100.100.1.1 => 192.0.2.1",
 		"different-answer mail.example. MX 10 a.example. => 20 a.example.",
 	)
-	requireText(t, result.Stdout, "# 17 different questions, from 18 captured ones", "# Same answer: 2\n", "# Blocked by only the new server: 1\n")
+	requireText(t, result.Stdout, "# Captured queries: 19, with 18 different questions\n", "# Special names asked too: 37\n", "# Same answer: 39\n", "# Blocked by only the new server: 1\n")
 }
 
 func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
@@ -221,7 +224,7 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 		`different-local-answer local.example. HTTPS 1 . port="443" ipv4hint="192.168.1.1" => 1 . port="443" ipv4hint="192.168.1.2"`,
 		`different-answer port.example. HTTPS 1 . port="443" ipv4hint="192.0.2.1" => 1 . port="444" ipv4hint="192.0.2.2"`,
 	)
-	requireText(t, result.Stdout, "# Same answer: 1\n", "rotating public addresses: 2\n", "through other aliases: 1\n", "gone when asked again: 1\n")
+	requireText(t, result.Stdout, "# Same answer: 38\n", "rotating public addresses: 2\n", "through other aliases: 1\n", "gone when asked again: 1\n")
 	if strings.Contains(result.Stdout, "cdn.example") {
 		t.Errorf("expected differences are listed:\n%s", result.Stdout)
 	}
@@ -296,22 +299,23 @@ func TestReplayOnlySendsOrdinaryQueriesAndSkipsOtherOnes(t *testing.T) {
 			}
 		}
 		// The root's NS is asked too, but the fake does not record it, as it is also the check.
-		if len(asked) != 3 || asked["www.example. A"] != 1 || asked["www.example. AAAA"] != 1 || asked["more.example. A"] != 1 {
+		if asked["1.0.168.192.in-addr.arpa. PTR"] != 1 || asked["localhost. AAAA"] != 1 || asked["name.home.arpa. A"] != 1 ||
+			asked["int. AXFR"]+asked["int. IXFR"]+asked["int. ALL"]+asked["version.bind. TXT"]+asked["a.example. A"] != 0 || asked["www.example. A"] != 1 || asked["www.example. AAAA"] != 1 || asked["more.example. A"] != 1 {
 			t.Errorf("asked %v", asked)
 		}
 	}
-	requireText(t, result.Stdout, "# 4 different questions, from 6 captured ones", "queries.csv:3", "queries.csv:6", "queries.csv:7", "queries.csv:9", "queries.csv:10", "queries.csv:11")
+	requireText(t, result.Stdout, "# Captured queries: 6, with 4 different questions", "queries.csv:3", "queries.csv:6", "queries.csv:7", "queries.csv:9", "queries.csv:10", "queries.csv:11")
 }
 
 func TestReplayKeepsToItsRate(t *testing.T) {
 	t.Parallel()
 	old, new := startServer(t, nil), startServer(t, nil)
 	start := time.Now()
-	result := harness.Run(t, "", "replay", "-old", old.address, "-new", new.address, "-rate", "10",
+	result := harness.Run(t, "", "replay", "-old", old.address, "-new", new.address, "-rate", "50",
 		capture(t, "a.example A", "b.example A", "c.example A", "d.example A", "e.example A", "f.example A"))
 	requireReport(t, result, 0)
-	if took := time.Since(start); took < 500*time.Millisecond {
-		t.Errorf("6 questions at 10 a second took %s", took)
+	if took := time.Since(start); took < 800*time.Millisecond {
+		t.Errorf("43 questions at 50 a second took %s", took)
 	}
 }
 
@@ -349,7 +353,7 @@ func TestReplayDoesNotStartWithMistakes(t *testing.T) {
 		{2, "same server", []string{"-old", other.address, "-new", other.address, file}},
 		{2, "-rate", []string{"-old", server.address, "-new", other.address, "-rate", "0", file}},
 		{2, "-timeout", []string{"-old", server.address, "-new", other.address, "-timeout", "0s", file}},
-		{2, "file", []string{"-old", server.address, "-new", other.address}},
+		{2, "at least one file", []string{"-old", server.address, "-new", other.address}},
 		{1, "the new server " + nowhere, []string{"-old", server.address, "-new", nowhere, file}},
 		{1, "Domain", []string{"-old", server.address, "-new", other.address, writeFile(t, "queries.csv", "www.example,A\n")}},
 		{1, "no question", []string{"-old", server.address, "-new", other.address, capture(t)}},
@@ -380,4 +384,54 @@ func TestReplayRecognisesWhatCadastreBlocks(t *testing.T) {
 		result := replay(t, upstream.address, node.DNSAddresses[0], capture(t, "ads.example A", "www.example A", "www.example AAAA"))
 		requireReport(t, result, 3, "blocked-by-new ads.example. A # old: 192.0.2.1; new: "+want)
 	}
+}
+
+func TestReplayTellsRotatingAddressesBehindALocalAliasFromLocalOnes(t *testing.T) {
+	t.Parallel()
+	alias := func(name, target string, last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
+		return authoritative(replying(cname(name, 60, target), addressRecord(target, 60, last)))
+	}
+	old := startServer(t, answers{
+		"blog.int. A":    alias("blog.int.", "cdn.example.", 1),
+		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 1)),
+		"shop.int. A":    alias("shop.int.", "web.int.", 1),
+		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 1))),
+		"moved.int. A":   alias("moved.int.", "a.example.", 1),
+	})
+	new := startServer(t, answers{
+		"blog.int. A":    alias("blog.int.", "cdn.example.", 2),
+		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 2)),
+		"shop.int. A":    alias("shop.int.", "web.int.", 2),
+		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 2))),
+		"moved.int. A":   alias("moved.int.", "b.example.", 2),
+	})
+	result := replay(t, old.address, new.address, capture(t, "blog.int A", "shop.int A", "moved.int A"))
+	requireReport(t, result, 3,
+		"different-local-answer moved.int. A 192.0.2.1 => 192.0.2.2",
+		"different-local-answer shop.int. A 192.0.2.1 => 192.0.2.2",
+	)
+	requireText(t, result.Stdout, "rotating public addresses: 1\n")
+}
+
+func TestAcceptedLinesCoverNoMoreThanTheySay(t *testing.T) {
+	t.Parallel()
+	old := startServer(t, answers{
+		"*.example. A":     replying(addressRecord("*.example.", 60, 1)),
+		"other.example. A": replying(addressRecord("other.example.", 60, 1)),
+		"*. A":             replying(addressRecord("*.", 60, 1)),
+		"txt.example. TXT": replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{`a " # b`}})),
+	})
+	new := startServer(t, answers{
+		"txt.example. TXT": replying(resource("txt.example.", 60, &dnsmessage.TXTResource{TXT: []string{"c"}})),
+	})
+	wildcards := capture(t, "*.example A", "* A", "txt.example TXT")
+	first := replay(t, old.address, new.address, wildcards)
+	requireReport(t, first, 3,
+		`missing-name-on-new \042. A # old: 192.0.2.1; new: NXDOMAIN`,
+		`missing-name-on-new \042.example. A # old: 192.0.2.1; new: NXDOMAIN`,
+		`different-answer txt.example. TXT "a \" # b" => "c"`,
+	)
+	accepted := writeFile(t, "accepted", strings.ReplaceAll(first.Stdout, `=> "c"`, `=> "c"  # a comment`))
+	requireReport(t, replay(t, old.address, new.address, "-accept", accepted, wildcards, capture(t, "other.example A")), 3,
+		"missing-name-on-new other.example. A # old: 192.0.2.1; new: NXDOMAIN")
 }

@@ -13,8 +13,7 @@ import (
 type Servers struct {
 	Old, New netip.AddrPort
 	// Rate is how many questions each server gets in a second at most.
-	Rate int
-	// Timeout is how long to wait for one answer.
+	Rate    int
 	Timeout time.Duration
 }
 
@@ -94,7 +93,23 @@ func (r *replayer) compare(ctx context.Context, q Question) difference {
 
 func (r *replayer) compareOnce(ctx context.Context, q Question) difference {
 	old, new := r.ask(ctx, q)
-	return difference{q, compare(old, new), old, new}
+	d := difference{q, compare(old, new), old, new}
+	if d.cause != rotatingAddresses {
+		return d
+	}
+	// Behind a CNAME in a zone of the server, only the target's own answer says
+	// whether that is in such a zone too.
+	for _, a := range []answer{old, new} {
+		if !a.authoritative || len(a.aliases) == 0 {
+			continue
+		}
+		oldTarget, newTarget := r.ask(ctx, Question{a.aliases[len(a.aliases)-1], q.Type})
+		if compare(oldTarget, newTarget) == DifferentLocalAnswer {
+			d.cause = DifferentLocalAnswer
+		}
+		break
+	}
+	return d
 }
 
 // ask asks both servers at the same time. One that does not answer is asked

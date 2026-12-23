@@ -535,7 +535,7 @@ curl --user admin $api/blocklist-status
 
 ## Compare with the DNS server you replace
 
-`cadastre replay` asks two DNS servers the same captured questions and reports the answers that differ in a way that matters. Use it before you move clients from Technitium to Cadastre:
+`cadastre replay` asks two DNS servers the same captured queries and reports the answers that differ in a way that matters. Use it before you move clients from Technitium to Cadastre:
 
 ```sh
 cadastre replay -old 192.0.2.2 -new 192.0.2.1 -accept accepted.txt queries.csv
@@ -546,10 +546,12 @@ It needs no login, and runs on any computer that both servers answer. It sends o
 | Flag | Meaning |
 |---|---|
 | `-old`, `-new` | The two servers, each an IP address with an optional port. |
-| `-accept` | A file with [differences you know about](#accept-known-differences). |
-| `-rate` | How many questions each server gets in a second at most, 50 by default. |
+| `-accept` | A file with [differences that you accept](#accept-differences). |
+| `-rate` | How many questions each server gets in a second at most, 8 by default. One with a long answer goes out twice, over UDP and then TCP. |
 | `-timeout` | How long to wait for an answer, `5s` by default. A server that does not answer is asked once more. |
 | `-show-expected` | List the expected differences too, instead of only counting them. |
+
+**Technitium limits its clients.** As shipped, it answers one IPv4 address at most 600 queries a minute, and drops the rest, which the report would show as `no-answer-from-old`. The default rate stays below that, so 10,000 questions take about 20 minutes. To go faster, add the computer's address to the list that bypasses the limit, in Technitium's settings, and raise `-rate`.
 
 It ends with exit code 0 if there are no differences left to look at, 3 if there are, 2 if it was called in a wrong way, and 1 if it failed for another reason.
 
@@ -564,6 +566,8 @@ nas.int.example.com,AAAA
 ```
 
 `Type` is a name or a number. If there is a column `Class`, only the class `IN` is asked. Other columns are ignored. Each question is asked once, however often it is in the files. Zone transfers, `ANY` and lines that cannot be used are skipped, and the report counts them and says where the first one is.
+
+**Special names are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each of `localhost`, `home.arpa`, `internal`, `invalid`, `local`, `onion` and `test`. Servers often treat these differently, and captured queries can lack them.
 
 **From Technitium.** This is the format that Technitium 13.4 and later export, so use its file as it is:
 
@@ -598,20 +602,20 @@ Each difference is one line with its cause, name and type, and what both servers
 | `missing-records-on-old`, `missing-records-on-new` | Only that server says that the name has no records of the type. |
 | `different-local-answer` | The values differ, and one of them is a private or Tailscale address or comes from a zone that the server holds. |
 | `different-answer` | Any other values that differ. |
-| `error-from-old`, `error-from-new`, `different-errors` | A server answered an error, such as `SERVFAIL`. If both answer the same one, that is no difference. |
+| `error-from-old`, `error-from-new`, `error-from-both` | A server answered an error, such as `SERVFAIL`. When both do, nothing was compared. If both say `REFUSED` to everything, they do not let this computer ask. |
 | `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. |
 
 A difference counts only if it is still there when both are asked again. These are expected, so they are only counted:
 
-- different public addresses for a name, as content networks give, also inside `HTTPS` and `SVCB` records;
+- different public addresses for a name, as content networks give, also inside `HTTPS` and `SVCB` records, and behind a local CNAME;
 - the same records, reached through other CNAMEs;
-- a difference that was gone when asked again.
+- a difference that was gone when asked again. If there are many, a server fails now and then: see which with `-show-expected`.
 
 TTLs, the order of records, upper and lower case in names, and the serial number of a zone are not compared. Neither are flags, such as the one for a validated answer, nor records outside the answer section.
 
-A name counts as blocked if the answer is `0.0.0.0` or `::`, or if the server says so. Technitium does while *Allow TXT Blocking Report* is on, which it is by default. Without it, a name that Technitium blocks with `NXDOMAIN` or an address of your own looks like a missing name or a different answer.
+A name counts as blocked if the answer is `0.0.0.0` or `::`, or if the server says so. Technitium does while *Allow TXT Blocking Report* is on, which it is by default. Without it, a name that Technitium blocks with `NXDOMAIN` looks like a missing name, and one that it blocks with an address of your own can even count as a rotating public address, so leave it on for the replay.
 
-### Accept known differences
+### Accept differences
 
 A report is also a file of accepted differences: add its lines to your file, and later runs show only new ones. Lines that start with `#` are comments, so you can say why:
 
@@ -623,7 +627,7 @@ blocked-by-new *.ads.example.com *
 missing-name-on-new old-printer.int.example.com. A
 ```
 
-A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
+A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. A comment can follow after a space and a `#`. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
 
 ## Use OpenTofu
 

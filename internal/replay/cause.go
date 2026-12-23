@@ -1,5 +1,7 @@
 package replay
 
+import "slices"
+
 // Cause is why two answers differ. People write causes in files of accepted
 // differences, so a cause keeps its text.
 type Cause string
@@ -13,7 +15,7 @@ const (
 	BlockedDifferently   Cause = "blocked-differently"
 	ErrorFromOld         Cause = "error-from-old"
 	ErrorFromNew         Cause = "error-from-new"
-	DifferentErrors      Cause = "different-errors"
+	ErrorFromBoth        Cause = "error-from-both"
 	MissingNameOnOld     Cause = "missing-name-on-old"
 	MissingNameOnNew     Cause = "missing-name-on-new"
 	MissingRecordsOnOld  Cause = "missing-records-on-old"
@@ -44,7 +46,7 @@ var causes = []causeText{
 	{BlockedDifferently, "Blocked by both servers, with different answers"},
 	{ErrorFromOld, "Error from only the old server"},
 	{ErrorFromNew, "Error from only the new server"},
-	{DifferentErrors, "Different errors"},
+	{ErrorFromBoth, "Error from both servers, so nothing was compared"},
 	{MissingNameOnOld, "Name missing on only the old server"},
 	{MissingNameOnNew, "Name missing on only the new server"},
 	{MissingRecordsOnOld, "Name without records of the type on only the old server"},
@@ -60,7 +62,7 @@ var expectedCauses = []causeText{
 }
 
 func (c Cause) isExpected() bool {
-	return c == rotatingAddresses || c == otherAliases || c == goneWhenAsked
+	return slices.ContainsFunc(expectedCauses, func(e causeText) bool { return e.cause == c })
 }
 
 // isAboutValues reports whether the values are the difference, so that others

@@ -1,4 +1,4 @@
-// Package replay asks two DNS servers the same captured questions and groups
+// Package replay asks two DNS servers the same captured queries and groups
 // the answers that differ by cause.
 package replay
 
@@ -20,7 +20,15 @@ type Question struct {
 	Type wire.Type
 }
 
-func (q Question) String() string { return q.Name.ZoneFileText() + " " + q.Type.String() }
+// String escapes the star of a wildcard that was asked for by its own name, because
+// in accepted differences a star stands for other names.
+func (q Question) String() string {
+	name := q.Name.ZoneFileText()
+	if rest, ok := strings.CutPrefix(name, "*."); ok {
+		name = `\042.` + rest
+	}
+	return name + " " + q.Type.String()
+}
 
 // Captured is what the files with captured queries hold.
 type Captured struct {

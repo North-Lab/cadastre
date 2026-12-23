@@ -197,3 +197,7 @@ _Avoid_: comparison test, shadowing, mirroring
 **Accepted difference**:
 A difference between the two servers that someone knows about, so a **Replay** leaves it out of its report.
 _Avoid_: ignored, baseline, allowlist
+
+**Expected difference**:
+A difference that a **Replay** only counts, because it says nothing about the new server, such as another address of a content network. Nobody has to accept it.
+_Avoid_: noise, harmless difference

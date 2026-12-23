@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// Report is what a replay found.
 type Report struct {
 	same    int
 	byCause map[Cause][]difference
@@ -47,7 +46,7 @@ func (r *Report) Format(captured *Captured, accepted Accepted, showExpected bool
 		}
 	}
 
-	fmt.Fprintf(&b, "# %d different questions, from %d captured ones\n", len(captured.Questions), captured.Queries)
+	fmt.Fprintf(&b, "# Captured queries: %d, with %d different questions\n# Special names asked too: %d\n", captured.Queries, len(captured.Questions), len(captured.special()))
 	fmt.Fprintf(&b, "# Same answer: %d\n", r.same)
 	for _, c := range expectedCauses {
 		found := r.byCause[c.cause]
@@ -80,5 +79,9 @@ func (a answer) withAliases() string {
 	if len(a.aliases) == 0 {
 		return a.String()
 	}
-	return a.String() + " through " + strings.Join(a.aliases, ", ")
+	names := make([]string, len(a.aliases))
+	for i, alias := range a.aliases {
+		names[i] = alias.ZoneFileText()
+	}
+	return a.String() + " through " + strings.Join(names, ", ")
 }
