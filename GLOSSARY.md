@@ -67,7 +67,7 @@ _Avoid_: split-horizon
 ### Changing things
 
 **Owner**:
-The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** is known by its name, so a new one with the same name is the same Owner.
+The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** is known by its name, so a new one with the same name is the same Owner. A person is known by the **Identity provider**'s issuer and its stable subject for them, so the same subject at another issuer is another Owner.
 _Avoid_: source, manager, creator
 
 **Takeover**:
@@ -91,7 +91,7 @@ The one local administrator, defined in the **Bootstrap file**, who can log in w
 _Avoid_: root, break-glass, superuser
 
 **Identity provider**:
-The outside system that confirms who a person is and which groups they are in, such as Pocket ID. A person is known by its stable subject.
+The outside system that confirms who a person is and which groups they are in, such as Pocket ID. A person is known by the provider's issuer and its stable subject for them, together.
 _Avoid_: IdP, SSO, OIDC server
 
 **Session**:

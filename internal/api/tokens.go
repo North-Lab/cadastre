@@ -47,9 +47,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		takeoverURL = tokenURL + "/takeover"
 	)
 	operation := func(id, method, path, summary, description string, statuses ...int) huma.Operation {
-		return huma.Operation{
-			OperationID: id, Method: method, Path: path, Summary: summary, Description: description, Tags: []string{tokensTag}, Errors: statuses,
-		}
+		return described(newOperation(id, method, path, summary, tokensTag, statuses...), description)
 	}
 
 	registerProtected(api, operation("list-api-tokens", http.MethodGet, tokensURL, "Every API token",

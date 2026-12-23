@@ -26,6 +26,7 @@ import (
 type commandLine struct {
 	t      *testing.T
 	home   string
+	dir    string
 	env    []string
 	issuer *harness.IdentityProvider
 }
@@ -39,7 +40,7 @@ func newCommandLine(t *testing.T, node *harness.Node, provider *harness.Identity
 
 func (c *commandLine) command(args ...string) (*exec.Cmd, *strings.Builder) {
 	command := harness.Command(args...)
-	command.Env = c.env
+	command.Env, command.Dir = c.env, c.dir
 	var stderr strings.Builder
 	command.Stderr = &stderr
 	return command, &stderr
@@ -58,9 +59,9 @@ func (c *commandLine) run(args ...string) harness.Result {
 var shownCode = regexp.MustCompile(`code (\S+)`)
 
 // login runs the login, and calls decide with the code that it shows.
-func (c *commandLine) login(decide func(code string)) harness.Result {
+func (c *commandLine) login(decide func(code string), flags ...string) harness.Result {
 	c.t.Helper()
-	command, stderr := c.command("login")
+	command, stderr := c.command(append([]string{"login"}, flags...)...)
 	output, err := command.StdoutPipe()
 	if err != nil {
 		c.t.Fatal(err)
@@ -149,6 +150,7 @@ func TestLoginThatIsNotAllowedStoresNothing(t *testing.T) {
 	}{
 		"in no mapped group": {func(c *commandLine) func(string) { return c.approveAs(claims{"groups": []string{"movies"}}) }, `none of your groups has a role in it. They are "movies"`},
 		"denied":             {func(c *commandLine) func(string) { return provider.Deny }, "denied"},
+		"expired":            {func(c *commandLine) func(string) { return provider.Expire }, "nobody approved the login in time"},
 	} {
 		someone := newCommandLine(t, node, provider)
 		if got := someone.login(test.decide(someone)); got.Code != 1 || !strings.Contains(got.Stderr, test.says) {
@@ -156,6 +158,36 @@ func TestLoginThatIsNotAllowedStoresNothing(t *testing.T) {
 		}
 		if _, err := os.Stat(someone.sessionFile()); !os.IsNotExist(err) {
 			t.Errorf("%s: a session is stored: %v", name, err)
+		}
+	}
+}
+
+func TestLoginStopsWaitingWhenTheCodeRunsOut(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	provider.ExpiresIn = 2
+	someone := newCommandLine(t, node, provider)
+	if got := someone.login(func(string) {}); got.Code != 1 || !strings.Contains(got.Stderr, "nobody approved the login in time") {
+		t.Errorf("the login gave %+v", got)
+	}
+	if _, err := os.Stat(someone.sessionFile()); !os.IsNotExist(err) {
+		t.Errorf("a session is stored: %v", err)
+	}
+}
+
+func TestLoginWithARelativeCertificatePathWorksFromAnotherDirectory(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	joe := newCommandLine(t, node, provider)
+	joe.env = append(provider.Trust(), "HOME="+joe.home)
+	joe.dir = node.Config.Dir
+	if got := joe.login(joe.approveAs(claims{"groups": []string{"family"}}), "-url", node.URL(), "-ca-certificate-file", "tls.crt"); got.Code != 0 {
+		t.Fatalf("the login gave %+v", got)
+	}
+	joe.dir = joe.home
+	for _, command := range []string{"status", "logout"} {
+		if got := joe.run(command); got.Code != 0 {
+			t.Errorf("from another directory, %s gave %+v", command, got)
 		}
 	}
 }

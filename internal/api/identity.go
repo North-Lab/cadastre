@@ -58,16 +58,14 @@ type CreatedSession struct {
 	Value string `json:"value" doc:"The secret to send as a bearer token. No other request shows it, and Cadastre keeps only its hash."`
 }
 
-func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log *slog.Logger) {
+func registerIdentity(api huma.API, exempt *exceptions, node *cluster.Node, log *slog.Logger) {
 	const (
 		providerURL         = "/v1/identity-provider"
 		providerTakeoverURL = providerURL + "/takeover"
 		sessionURL          = "/v1/session"
 	)
 	operation := func(id, method, path, summary, description string, statuses ...int) huma.Operation {
-		return huma.Operation{
-			OperationID: id, Method: method, Path: path, Summary: summary, Description: description, Tags: []string{identityTag}, Errors: statuses,
-		}
+		return described(newOperation(id, method, path, summary, identityTag, statuses...), description)
 	}
 
 	registerProtected(api, operation("get-identity-provider", http.MethodGet, providerURL, "The identity provider", "", http.StatusNotFound),
@@ -106,7 +104,7 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 			return applyToProvider(ctx, node, identity.Change{Operation: identity.TakeOverProvider})
 		})
 
-	registerPublic(api, access, operation("get-login", http.MethodGet, "/v1/login", "What a client needs to log someone in",
+	registerPublic(api, exempt, operation("get-login", http.MethodGet, "/v1/login", "What a client needs to log someone in",
 		"", http.StatusNotFound, http.StatusServiceUnavailable),
 		func(context.Context, *struct{}) (*body[Login], error) {
 			provider, err := loginProvider(node)
@@ -121,7 +119,7 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 		"Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.",
 		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable)
 	login.DefaultStatus = http.StatusCreated
-	registerPublic(api, access, login, logins.create)
+	registerPublic(api, exempt, login, logins.create)
 
 	registerProtected(api, operation("get-session", http.MethodGet, sessionURL, "The session that the request uses",
 		"The emergency admin and API tokens have none.", http.StatusNotFound),
@@ -133,7 +131,7 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 			return &body[Session]{fromSession(*used.session, used.role)}, nil
 		})
 
-	registerForEveryRole(api, access, operation("delete-session", http.MethodDelete, sessionURL, "Log out",
+	registerForEveryRole(api, exempt, operation("delete-session", http.MethodDelete, sessionURL, "Log out",
 		"Ends the session that the request uses. It stops working at once.", http.StatusNotFound),
 		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 			used, err := sessionOf(ctx)

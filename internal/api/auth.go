@@ -61,15 +61,15 @@ var errUnauthorized = huma.Error401Unauthorized("valid credentials are required"
 type authenticator struct {
 	node               *cluster.Node
 	emergencyAdminHash string
-	access             *exceptions
+	exempt             *exceptions
 	// logins also keeps strangers' guesses from taking every CPU away from DNS,
 	// because checking a password is slow on purpose.
 	logins *loginGuard
 }
 
-func newAuthenticator(options Options, access *exceptions) *authenticator {
+func newAuthenticator(options Options, exempt *exceptions) *authenticator {
 	return &authenticator{
-		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, access: access,
+		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, exempt: exempt,
 		logins: newLoginGuard(),
 	}
 }
@@ -78,12 +78,12 @@ func newAuthenticator(options Options, access *exceptions) *authenticator {
 // new operation cannot be left open by mistake.
 func (a *authenticator) require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.access.public.include(r) {
+		if a.exempt.public.include(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		caller, refusal := a.authenticate(r)
-		if refusal == nil && !a.access.everyRole.include(r) {
+		if refusal == nil && !a.exempt.everyRole.include(r) {
 			refusal = caller.checkRole(r.Method)
 		}
 		if refusal != nil {

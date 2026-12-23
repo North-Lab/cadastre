@@ -30,6 +30,8 @@ type IdentityProvider struct {
 	VerificationURI string
 	UserCode        string
 	TokenEndpoint   string
+	// ExpiresIn is how many seconds a login waits for approval.
+	ExpiresIn int
 	// Scopes are those that the provider says it supports. It says nothing about
 	// them by default. If groups is not among them, it refuses that scope and
 	// gives everyone's groups without it.
@@ -163,7 +165,7 @@ func (p *IdentityProvider) startDevice(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{
 		"device_code": deviceCode, "user_code": userCode, "verification_uri": cmp.Or(p.VerificationURI, p.URL+"/activate"),
-		"expires_in": 60, "interval": 1,
+		"expires_in": cmp.Or(p.ExpiresIn, 60), "interval": 1,
 	})
 }
 
@@ -208,6 +210,12 @@ func (p *IdentityProvider) Approve(userCode string, claims map[string]any) {
 func (p *IdentityProvider) Deny(userCode string) {
 	p.t.Helper()
 	p.finish(userCode, map[string]string{"error": "access_denied"})
+}
+
+// Expire answers that the login that shows userCode waited too long.
+func (p *IdentityProvider) Expire(userCode string) {
+	p.t.Helper()
+	p.finish(userCode, map[string]string{"error": "expired_token"})
 }
 
 func (p *IdentityProvider) finish(userCode string, outcome map[string]string) {

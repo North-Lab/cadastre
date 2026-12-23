@@ -32,8 +32,8 @@ func New(options Options) http.Handler {
 		options.Log = slog.New(slog.DiscardHandler)
 	}
 	mux := http.NewServeMux()
-	_, access := register(mux, options)
-	return newAuthenticator(options, access).require(mux)
+	_, exempt := register(mux, options)
+	return newAuthenticator(options, exempt).require(mux)
 }
 
 // Document returns the OpenAPI document that describes the API, as YAML.
@@ -54,9 +54,9 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 		sessionScheme:        {Type: "http", Scheme: "bearer", Description: "The session of someone who logged in with the identity provider. A read-only one gets 403 for any change except logging out."},
 	}
 	api := humago.New(mux, config)
-	access := &exceptions{public: operations{}, everyRole: operations{}}
+	exempt := &exceptions{public: operations{}, everyRole: operations{}}
 
-	registerPublic(api, access, huma.Operation{
+	registerPublic(api, exempt, huma.Operation{
 		OperationID: "get-health",
 		Method:      http.MethodGet,
 		Path:        "/v1/health",
@@ -66,7 +66,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 		return &body[Health]{Health{Status: "ok"}}, nil
 	})
 
-	registerPublic(api, access, huma.Operation{
+	registerPublic(api, exempt, huma.Operation{
 		OperationID: "get-version",
 		Method:      http.MethodGet,
 		Path:        "/v1/version",
@@ -87,9 +87,9 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerZones(api, options.Node)
 	registerSettings(api, options.Node)
 	registerTokens(api, options.Node)
-	registerIdentity(api, access, options.Node, options.Log)
+	registerIdentity(api, exempt, options.Node, options.Log)
 
-	return api, access
+	return api, exempt
 }
 
 type body[T any] struct{ Body T }
@@ -135,8 +135,8 @@ func newStatus(s cluster.Status) Status {
 }
 
 // registerPublic adds an operation that needs no credentials.
-func registerPublic[I, O any](api huma.API, access *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	access.public.add(operation)
+func registerPublic[I, O any](api huma.API, exempt *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	exempt.public.add(operation)
 	huma.Register(api, operation, handler)
 }
 
@@ -146,8 +146,8 @@ func registerProtected[I, O any](api huma.API, operation huma.Operation, handler
 }
 
 // registerForEveryRole adds a change that needs credentials, but not the admin role.
-func registerForEveryRole[I, O any](api huma.API, access *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	access.everyRole.add(operation)
+func registerForEveryRole[I, O any](api huma.API, exempt *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	exempt.everyRole.add(operation)
 	registerWithCredentials(api, operation, handler)
 }
 
