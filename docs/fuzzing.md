@@ -29,6 +29,8 @@ After an upgrade of the DNS library or of Go, every fuzzer runs, because `go.mod
 
 **From 5 minutes for each fuzzer on, one that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. In a shorter run, such as the check `fuzz`, the output and the report only mark it as slow, because a busy machine can be the reason. The slowest healthy one is `FuzzJoinRequest`, with about 2000 on two processors. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
 
+**A run without coverage guidance fails too,** however long it is. Go only warns that the test binary "was not built with coverage instrumentation", and then tries random inputs. The command builds the binaries with it, but one built with `go test -c` and without `-fuzz` does not have it.
+
 ## What it keeps
 
 - **An input that failed** goes to `testdata/fuzz/<fuzzer>/` in the fuzzer's package. The output has it too. Commit it with the fix: `go test` then runs it every time.

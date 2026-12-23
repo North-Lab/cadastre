@@ -58,7 +58,7 @@ func (r report) markdown() string {
 		line("| `%s` | `%s` | %s | %d | %.0f | %d | %s |", result.name, r.relative(result.dir), result.elapsed, result.inputs, result.rate(), result.newCode, r.verdict(result))
 	}
 	for _, result := range r.results {
-		if r.outcome(result) == failed {
+		if result.outcome(r.each) == failed {
 			line("\n### `%s` failed\n\n%s", result.name, fenced(shortened(r.withoutHome(result.failure()), maxFailure)))
 		}
 		for _, input := range result.failing {
@@ -69,7 +69,7 @@ func (r report) markdown() string {
 		line("\nLeft out:\n")
 	}
 	for _, left := range r.chosen.leftOut {
-		line("- `%s`: %s", left.name, left.reason)
+		line("- `%s`: %s", left.name, whyLeftOut)
 	}
 	return b.String()
 }
@@ -83,16 +83,16 @@ func (r report) withoutHome(text string) string {
 	return text
 }
 
-func (r report) outcome(of result) outcome { return of.outcome(r.each, r.interrupted) }
-
 func (r report) verdict(of result) string {
-	switch r.outcome(of) {
+	switch of.outcome(r.each) {
 	case failed:
 		return "**failed**"
 	case interrupted:
 		return "interrupted"
 	case slow:
 		return fmt.Sprintf("no failure, but **slow:** fewer than %d inputs a second", minRate)
+	case unguided:
+		return "**proves nothing:** " + unguidedWarning
 	case provesNothing:
 		return fmt.Sprintf("**proves nothing:** fewer than %d inputs a second", minRate)
 	default:
@@ -104,11 +104,13 @@ func (r report) verdict(of result) string {
 func (r report) failures(out io.Writer) (all error) {
 	for _, one := range r.results {
 		tried := fmt.Sprintf("it tried only %d inputs in %s, and needs %d a second", one.inputs, one.elapsed, minRate)
-		switch r.outcome(one) {
+		switch one.outcome(r.each) {
 		case failed:
 			all = errors.Join(all, fmt.Errorf("%s failed: %w", one.fuzzer, one.err))
 		case slow:
 			fmt.Fprintf(out, "\n%s is slow: %s. A run of %s or more would fail.\n", one.fuzzer, tried, longRun)
+		case unguided:
+			all = errors.Join(all, fmt.Errorf("%s proves nothing: %s", one.fuzzer, unguidedWarning))
 		case provesNothing:
 			all = errors.Join(all, fmt.Errorf("%s proves nothing: %s", one.fuzzer, tried))
 		}

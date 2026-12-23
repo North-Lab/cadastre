@@ -146,7 +146,7 @@ func (p plan) announce(ctx context.Context, out io.Writer) error {
 		"Inputs that reach new code are kept in %s, where the next run goes on from them.\n",
 		len(p.chosen.run), p.each, how, filepath.Join(strings.TrimSpace(string(cache)), "fuzz"))
 	for _, left := range p.chosen.leftOut {
-		fmt.Fprintf(out, "%s is left out: %s.\n", left.fuzzer, left.reason)
+		fmt.Fprintf(out, "%s is left out: %s.\n", left, whyLeftOut)
 	}
 	return nil
 }
@@ -268,6 +268,7 @@ func (f fuzzer) run(ctx context.Context, dir string, each time.Duration, workers
 	test.WaitDelay = time.Minute
 	err := test.Run()
 	done := newResult(f, output.String(), err)
+	done.interrupted = err != nil && ctx.Err() != nil
 	after, _ := filepath.Glob(filepath.Join(f.inputs(), "*"))
 	for _, path := range after {
 		if slices.Contains(before, path) && !done.failedOn(filepath.Base(path)) {
@@ -277,6 +278,7 @@ func (f fuzzer) run(ctx context.Context, dir string, each time.Duration, workers
 		input, readErr := os.ReadFile(path)
 		if readErr != nil {
 			done.err = errors.Join(err, readErr)
+			done.interrupted = false
 			return done
 		}
 		fmt.Fprintf(out, "%s has:\n%s\n", path, input)

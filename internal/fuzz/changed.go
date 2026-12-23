@@ -22,15 +22,12 @@ type tree struct {
 
 type selection struct {
 	run     []fuzzer
-	leftOut []leftOut
+	leftOut []fuzzer
 	// whyAll is empty unless something changed that affects every fuzzer.
 	whyAll string
 }
 
-type leftOut struct {
-	fuzzer
-	reason string
-}
+const whyLeftOut = "nothing changed in the packages that it is built from"
 
 func git(ctx context.Context, dir string, arguments ...string) (string, error) {
 	command := exec.CommandContext(ctx, "git", arguments...)
@@ -155,7 +152,7 @@ func choose(ctx context.Context, dir string, t tree, all []fuzzer) (selection, e
 		if affected[f.importPath] {
 			chosen.run = append(chosen.run, f)
 		} else {
-			chosen.leftOut = append(chosen.leftOut, leftOut{f, "nothing changed in the packages that it is built from"})
+			chosen.leftOut = append(chosen.leftOut, f)
 		}
 	}
 	return chosen, nil

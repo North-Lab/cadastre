@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ func TestAffectedFuzzersRunTogetherAndTheReportHasWhatTheyDid(t *testing.T) {
 	dir, base := newRepository(t)
 	const slow = `package slow
 import ("testing"; "time")
-func FuzzSlow(f *testing.F) { f.Fuzz(func(*testing.T, []byte) { time.Sleep(200*time.Millisecond) }) }
+func FuzzSlow(f *testing.F) { f.Fuzz(func(*testing.T, []byte) { time.Sleep(time.Second) }) }
 `
 	write(t, dir, map[string]string{
 		"a/a.go": "package a\n", "a/a_test.go": failing, "shared/new.go": "package shared\n", "slow/slow.go": "package slow\n", "slow/slow_test.go": slow,
@@ -83,6 +84,64 @@ func TestInterruptedRunEndsAtOnceAndSaysSo(t *testing.T) {
 	checkReport(t, path, "The run was interrupted", "| interrupted |")
 }
 
+func TestInterruptHidesNoFailureOfAFuzzerThatHadEnded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// Go keeps no input for a failure on one from f.Add.
+	const seed = `package a
+import "testing"
+func FuzzSeed(f *testing.F) {
+	f.Add("bad")
+	f.Fuzz(func(t *testing.T, text string) { t.Error("it broke") })
+}
+`
+	write(t, dir, map[string]string{"go.mod": module, "a/a.go": "package a\n", "a/a_test.go": seed, "b/b.go": "package b\n", "b/b_test.go": working})
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "first")
+	path := filepath.Join(t.TempDir(), "report.md")
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	reader, writer := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- run(ctx, dir, options{each: time.Hour, report: path}, writer)
+		writer.Close()
+	}()
+	next := false
+	for lines := bufio.NewScanner(reader); lines.Scan(); {
+		next = next || strings.HasPrefix(lines.Text(), "=== FuzzWorks ")
+		if next && strings.HasPrefix(lines.Text(), "fuzz: elapsed") {
+			interrupt()
+		}
+	}
+	if err := <-ended; !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "FuzzSeed") || strings.Contains(err.Error(), "FuzzWorks") {
+		t.Errorf("the error is %v, want one about the interrupt and FuzzSeed", err)
+	}
+	checkReport(t, path, "The run was interrupted", "### `FuzzSeed` failed", "it broke", "| interrupted |")
+}
+
+func TestGoWarnsOfARunWithoutGuidanceInTheseWords(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"go.mod": module, "b/b.go": "package b\n", "b/b_test.go": working})
+	binary := filepath.Join(t.TempDir(), "b.test")
+	build := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", binary, "./b")
+	build.Dir = dir
+	if text, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	fuzz := exec.CommandContext(t.Context(), binary, "-test.run=^$", "-test.fuzz=^FuzzWorks$", "-test.fuzztime=10x", "-test.fuzzcachedir="+t.TempDir())
+	fuzz.Dir = dir
+	text, err := fuzz.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if got := newResult(fuzzer{}, string(text), nil).outcome(time.Second); got != unguided {
+		t.Errorf("the outcome is %d, want %d:\n%s", got, unguided, text)
+	}
+}
+
 func TestProcessorsAreShared(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ processors, fuzzers, most, sum int }{{10, 4, 3, 10}, {2, 5, 1, 5}, {8, 1, 8, 8}} {
@@ -125,9 +184,10 @@ func TestResultIsWhatGoSaidLast(t *testing.T) {
 func TestOutcomeIsTheSameInTheErrorAndTheReport(t *testing.T) {
 	t.Parallel()
 	const (
-		enough = "fuzz: elapsed: 1m0s, execs: 6000 (1/sec), new interesting: 5 (total: 9)\n"
-		few    = "fuzz: elapsed: 1m0s, execs: 5999 (1/sec), new interesting: 5 (total: 9)\n"
-		none   = "fuzz: elapsed: 1m0s, gathering baseline coverage: 3/9 completed\n"
+		enough  = "fuzz: elapsed: 1m0s, execs: 6000 (1/sec), new interesting: 5 (total: 9)\n"
+		few     = "fuzz: elapsed: 1m0s, execs: 5999 (1/sec), new interesting: 5 (total: 9)\n"
+		none    = "fuzz: elapsed: 1m0s, gathering baseline coverage: 3/9 completed\n"
+		warning = "warning: the test binary was not built with coverage instrumentation, so fuzzing will run without coverage guidance and may be inefficient\n"
 	)
 	broke := errors.New("exit status 1")
 	input := []failingInput{{"x", "y"}}
@@ -148,12 +208,15 @@ func TestOutcomeIsTheSameInTheErrorAndTheReport(t *testing.T) {
 		"a package that cannot be built":    {err: broke, each: longRun, verdict: "**failed**", failure: "failed"},
 		"interrupted":                       {output: few, err: broke, each: longRun, interrupted: true, verdict: "| interrupted |"},
 		"interrupted after a failing input": {output: few, err: broke, failing: input, each: longRun, interrupted: true, verdict: "**failed**", failure: "failed"},
+		"no guidance in a long run":         {output: warning + enough, each: longRun, verdict: "**proves nothing:** the test binary", failure: "coverage instrumentation"},
+		"no guidance in a short run":        {output: warning + enough, each: time.Second, verdict: "**proves nothing:** the test binary", failure: "coverage instrumentation"},
+		"interrupted without guidance":      {output: warning + few, err: broke, each: longRun, interrupted: true, verdict: "**proves nothing:** the test binary", failure: "coverage instrumentation"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			one := newResult(fuzzer{name: "FuzzX", dir: "."}, test.output, test.err)
-			one.failing = test.failing
-			r := report{plan: plan{options: options{each: test.each}}, results: []result{one}, interrupted: test.interrupted}
+			one.failing, one.interrupted = test.failing, test.interrupted
+			r := report{plan: plan{options: options{each: test.each}}, results: []result{one}}
 			var said strings.Builder
 			failure := ""
 			if err := r.failures(&said); err != nil {

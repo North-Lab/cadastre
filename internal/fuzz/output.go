@@ -80,6 +80,8 @@ type result struct {
 	err             error
 	output          string
 	failing         []failingInput
+	// interrupted is not set for a fuzzer that ended before the run was interrupted.
+	interrupted bool
 }
 
 func newResult(f fuzzer, output string, err error) result {
@@ -96,6 +98,9 @@ func newResult(f fuzzer, output string, err error) result {
 
 func (r result) rate() float64 { return float64(r.inputs) / max(r.elapsed.Seconds(), 1) }
 
+// unguidedWarning is from Go, which then only tries random inputs and succeeds.
+const unguidedWarning = "the test binary was not built with coverage instrumentation"
+
 type outcome int
 
 const (
@@ -105,14 +110,17 @@ const (
 	// slow means that the run is too short to fail for it.
 	slow
 	provesNothing
+	unguided
 )
 
 // outcome alone decides what became of the fuzzer, for the exit status and the report.
-func (r result) outcome(each time.Duration, wasInterrupted bool) outcome {
+func (r result) outcome(each time.Duration) outcome {
 	switch {
-	case len(r.failing) > 0 || r.err != nil && !wasInterrupted:
+	case len(r.failing) > 0 || r.err != nil && !r.interrupted:
 		return failed
-	case wasInterrupted:
+	case strings.Contains(r.output, unguidedWarning):
+		return unguided
+	case r.interrupted:
 		return interrupted
 	case r.rate() >= minRate:
 		return passed
