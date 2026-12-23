@@ -100,6 +100,14 @@ _Avoid_: plugin, connector, sync
 A DNS server that Cadastre asks for names it does not hold.
 _Avoid_: forwarder, resolver
 
+**Out of use**:
+Said of an **Upstream** that failed, which a **Node** asks only after all others until it answers a check. Each Node decides this for itself.
+_Avoid_: left out, down, unhealthy
+
+**Left out**:
+Said of a plain **Upstream** that the settings keep from being asked, because there is an encrypted one and it does not say that it may be mixed with those.
+_Avoid_: out of use, not in use, disabled
+
 **Forwarding rule**:
 The choice of **Upstreams** for one domain and everything below it.
 _Avoid_: conditional forwarder

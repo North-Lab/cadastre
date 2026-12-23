@@ -117,3 +117,23 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 		t.Errorf("an address that is a name answered %s, %v", response.Body, err)
 	}
 }
+
+func TestEncryptedUpstreamNeedsATLSNameAndSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	dot, unknown, name := client.UpstreamSettingsProtocol("dot"), client.UpstreamSettingsProtocol("tls"), "dns.quad9.net"
+	for field, wanted := range map[string]client.UpstreamSettings{
+		"body.tls_name": {Name: "a", Address: "9.9.9.9", Protocol: &dot},
+		"body.protocol": {Name: "a", Address: "9.9.9.9", Protocol: &unknown, TlsName: &name},
+	} {
+		response, err := node.AdminClient().CreateUpstreamWithResponse(t.Context(), wanted)
+		if err != nil || response.StatusCode() != 422 || !strings.Contains(string(response.Body), field) {
+			t.Errorf("want a fault in %s, got %s, %v", field, response.Body, err)
+		}
+	}
+	created := createUpstreamWith(t, node, client.UpstreamSettings{Name: "a", Address: "9.9.9.9", Protocol: &dot, TlsName: &name})
+	node.Restart()
+	if got, want := listUpstreams(t, node), []client.Upstream{created}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after a restart the upstreams are %s, want %s", describe(got), describe(want))
+	}
+}

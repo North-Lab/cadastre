@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -135,6 +136,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 		{Zones: &zones.Change{Operation: zones.CreateZone, Zone: &zone}},
 		{Zones: &zones.Change{Operation: zones.CreateRecordSet, RecordSet: &set}},
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: "192.0.2.1"}}},
+		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "v", Name: "v", Address: "192.0.2.1", Protocol: wire.Plain}}},
 		{Settings: &settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{"192.0.2.0/24"}}}},
 		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: tokens.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
 	} {
@@ -149,7 +151,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
