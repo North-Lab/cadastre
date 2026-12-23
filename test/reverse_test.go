@@ -200,6 +200,11 @@ func TestPTRWrittenByHandIsKeptAndReported(t *testing.T) {
 	before := serial(t, node, reverse)
 	requireStatus(t, "a refused creation", 422, "")(api.CreateRecordSetWithResponse(ctx, reverse, recordSet(ptr1, "PTR", 30, "short")))
 	requireStatus(t, "a refused creation", 409, "own name")(api.CreateRecordSetWithResponse(ctx, reverse, recordSet("2.0.192.in-addr.arpa", "CNAME", 30, "a.example.")))
+	// This one also takes the live generated records away until it is refused.
+	otherTTL := withReverse(recordSet("www.home.example", "A", 90, "192.0.2.1", "192.0.2.2"))
+	requireStatus(t, "a refused creation", 409, "already has a A record set")(api.CreateRecordSetWithResponse(ctx, home, otherTTL))
+	requirePTR(t, node, "after refused changes", ptr1, "60 PTR www.home.example.")
+	requirePTR(t, node, "after refused changes", ptr2, "60 PTR www.home.example.")
 	if after := serial(t, node, reverse); after != before {
 		t.Errorf("serial %d after refused changes, want still %d", after, before)
 	}

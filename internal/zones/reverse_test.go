@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -17,7 +18,7 @@ func withReverse(c zones.Change) zones.Change {
 	return c
 }
 
-func recordSets(t *testing.T, store *zones.Store, zoneID string) []zones.RecordSet {
+func recordSets(t *testing.T, store *zones.Store, zoneID string) []zones.ShownRecordSet {
 	t.Helper()
 	sets, err := store.RecordSets(zoneID)
 	if err != nil {
@@ -33,7 +34,7 @@ func TestGeneratedRecordsDoNotDependOnTheOrderOfTheChanges(t *testing.T) {
 		zone("net", "192.in-addr.arpa"), zone("sub", "2.0.192.in-addr.arpa"),
 	}
 	setChanges := []zones.Change{
-		withReverse(set("home", "s1", "www.home.example", "A", "192.0.2.1", "192.0.2.2", "192.0.3.1")),
+		withReverse(set("home", "s1", "www.home.example", "A", "192.0.2.1", "192.0.2.2", "192.0.3.1", "192.0.4.2")),
 		withReverse(set("home", "s2", "API.home.example", "A", "192.0.2.1")),
 		withReverse(set("home", "s3", "X.lab.home.example", "A", "192.0.2.1", "192.0.4.1")),
 		withReverse(set("lab", "s4", "x.lab.home.example", "A", "192.0.2.1")),
@@ -43,8 +44,8 @@ func TestGeneratedRecordsDoNotDependOnTheOrderOfTheChanges(t *testing.T) {
 		set("net", "s8", "4.0.192.in-addr.arpa", "NS", "ns.example."),
 		set("net", "s9", "5.0.192.in-addr.arpa", "DNAME", "moved.example."),
 	}
-	held := func(store *zones.Store) map[string][]zones.RecordSet {
-		sets := map[string][]zones.RecordSet{}
+	held := func(store *zones.Store) map[string][]zones.ShownRecordSet {
+		sets := map[string][]zones.ShownRecordSet{}
 		for _, id := range []string{"home", "lab", "net", "sub"} {
 			sets[id] = recordSets(t, store, id)
 		}
@@ -67,21 +68,96 @@ func TestGeneratedRecordsDoNotDependOnTheOrderOfTheChanges(t *testing.T) {
 	if got := want["home"]; len(got[1].ReverseConflicts) != 1 {
 		t.Errorf("the record set below a DNAME has the conflicts %+v", got[1].ReverseConflicts)
 	}
+	if got := want["home"][2].ReverseConflicts; len(got) != 3 || got[2].Address != "192.0.4.2" || !strings.Contains(got[2].Reason, `delegated to other servers by the NS record set of "4.0.192.in-addr.arpa"`) {
+		t.Errorf("the record set with an address below an NS has the conflicts %+v", got)
+	}
 
 	random := rand.New(rand.NewPCG(1, 2))
 	for range 200 {
-		random.Shuffle(len(zoneChanges), func(i, j int) { zoneChanges[i], zoneChanges[j] = zoneChanges[j], zoneChanges[i] })
-		random.Shuffle(len(setChanges), func(i, j int) { setChanges[i], setChanges[j] = setChanges[j], setChanges[i] })
 		store := zones.NewStore()
-		apply(t, store, zoneChanges...)
-		apply(t, store, setChanges...)
+		waiting := slices.Concat(zoneChanges, setChanges)
+		random.Shuffle(len(waiting), func(i, j int) { waiting[i], waiting[j] = waiting[j], waiting[i] })
+		for len(waiting) > 0 {
+			next := slices.IndexFunc(waiting, func(c zones.Change) bool {
+				if c.Zone != nil {
+					return true
+				}
+				_, err := store.Zone(c.RecordSet.ZoneID)
+				return err == nil
+			})
+			apply(t, store, waiting[next])
+			waiting = slices.Delete(waiting, next, next+1)
+		}
 		if got := held(store); !reflect.DeepEqual(got, want) {
 			t.Fatalf("in another order the record sets are %+v, want %+v", got, want)
 		}
-		temporary := setChanges[0].RecordSet
-		apply(t, store, zones.Change{Operation: zones.DeleteRecordSet, RecordSet: temporary}, setChanges[0])
+		again := setChanges[random.IntN(len(setChanges))]
+		temporary := again.RecordSet
+		apply(t, store, zones.Change{Operation: zones.DeleteRecordSet, RecordSet: temporary}, again)
 		if got := held(store); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s was gone for a while the record sets are %+v, want %+v", temporary.ID, got, want)
+		}
+	}
+}
+
+func TestEveryChangeLeavesWhatARestoreWouldGenerate(t *testing.T) {
+	t.Parallel()
+	of := func(operation zones.Operation, c zones.Change) zones.Change {
+		c.Operation = operation
+		return c
+	}
+	idOfSet := func(operation zones.Operation, zoneID, id string) zones.Change {
+		return zones.Change{Operation: operation, RecordSet: &zones.RecordSet{ID: id, ZoneID: zoneID}}
+	}
+	idOfZone := func(operation zones.Operation, id string) zones.Change {
+		return zones.Change{Operation: operation, Zone: &zones.Zone{ID: id}}
+	}
+	overlay := of(zones.ReplaceZone, zone("home", "home.example"))
+	overlay.Zone.Overlay = true
+	const reverseName = "1.2.0.192.in-addr.arpa"
+	store := zones.NewStore()
+	for i, step := range []struct {
+		change    zones.Change
+		generated int
+	}{
+		{zone("home", "home.example"), 0},
+		{withReverse(set("home", "www", "www.lab.home.example", "A", "192.0.2.1", "192.0.2.2")), 0},
+		{zone("net", "192.in-addr.arpa"), 2},
+		{overlay, 2},
+		{idOfZone(zones.TakeOverZone, "net"), 2},
+		{idOfSet(zones.TakeOverRecordSet, "home", "www"), 2},
+		{of(zones.ReplaceRecordSet, withReverse(set("home", "www", "www.lab.home.example", "A", "192.0.2.1", "192.0.3.3", "192.0.3.4"))), 3},
+		{set("net", "ptr", reverseName, "PTR", "hand.example."), 2},
+		{idOfSet(zones.DeleteRecordSet, "net", "ptr"), 3},
+		{set("net", "cname", reverseName, "CNAME", "hand.example."), 2},
+		{idOfSet(zones.DeleteRecordSet, "net", "cname"), 3},
+		{set("net", "ns", "3.0.192.in-addr.arpa", "NS", "ns.example."), 1},
+		{idOfSet(zones.DeleteRecordSet, "net", "ns"), 3},
+		{set("net", "dname", "0.192.in-addr.arpa", "DNAME", "moved.example."), 0},
+		{idOfSet(zones.DeleteRecordSet, "net", "dname"), 3},
+		{zone("sub", "3.0.192.in-addr.arpa"), 3},
+		{idOfZone(zones.DeleteZone, "sub"), 3},
+		{zone("lab", "lab.home.example"), 0},
+		{idOfZone(zones.DeleteZone, "lab"), 3},
+		{idOfSet(zones.DeleteRecordSet, "home", "www"), 0},
+	} {
+		apply(t, store, step.change)
+		restored := zones.NewStore()
+		restore(t, restored, store.Snapshot())
+		generated := 0
+		for _, z := range store.Zones() {
+			got, want := recordSets(t, store, z.ID), recordSets(t, restored, z.ID)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("step %d, %s: %s has %+v, and %+v after a restore", i, step.change.Operation, z.Name, got, want)
+			}
+			for _, set := range got {
+				if set.Generated {
+					generated++
+				}
+			}
+		}
+		if generated != step.generated {
+			t.Errorf("step %d, %s: %d generated record sets, want %d", i, step.change.Operation, generated, step.generated)
 		}
 	}
 }

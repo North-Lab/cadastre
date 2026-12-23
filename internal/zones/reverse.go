@@ -41,7 +41,7 @@ func newReverseRecords() reverseRecords {
 }
 
 func (p parsedSet) reverseNames() []wire.Name {
-	if !p.hasReverse {
+	if !p.wantsReverse {
 		return nil
 	}
 	names := make([]wire.Name, 0, len(p.values))
@@ -71,8 +71,8 @@ func (r reverseRecords) unwant(set *recordSet) {
 	}
 }
 
-// addOfNamesBelow adds the reverse names that record sets at or below top want.
-func (r reverseRecords) addOfNamesBelow(top wire.Name, names nameSet) {
+// addWantedBySetsBelow adds the reverse names that record sets at or below top want.
+func (r reverseRecords) addWantedBySetsBelow(top wire.Name, names nameSet) {
 	for name, sets := range r.wanted {
 		for set := range sets {
 			if _, ok := set.parsed.key.LabelsBelow(top); ok {
@@ -82,8 +82,8 @@ func (r reverseRecords) addOfNamesBelow(top wire.Name, names nameSet) {
 	}
 }
 
-// addBelow adds the reverse names at or below top.
-func (r reverseRecords) addBelow(top wire.Name, names nameSet) {
+// addReverseNamesBelow adds the wanted reverse names that are at or below top.
+func (r reverseRecords) addReverseNamesBelow(top wire.Name, names nameSet) {
 	for name := range r.wanted {
 		if _, ok := name.LabelsBelow(top); ok {
 			names[name] = true
@@ -91,39 +91,35 @@ func (r reverseRecords) addBelow(top wire.Name, names nameSet) {
 	}
 }
 
-// reverseNamesOf returns the names whose generated records a valid change can
-// add, change or remove.
+// reverseNamesOf returns every name whose generated records a change could
+// affect. It does not look at the operation or the record type, because settle
+// leaves a result that stays the same alone, while a name that is missing here
+// would keep a stale record until the next restore.
 func (s *Store) reverseNamesOf(c Change) nameSet {
 	names := nameSet{}
+	addZone := func(z parsedZone) {
+		s.reverse.addReverseNamesBelow(z.key, names)
+		s.reverse.addWantedBySetsBelow(z.key, names)
+	}
 	addSet := func(set parsedSet) {
+		s.reverse.addReverseNamesBelow(set.key, names)
 		for _, name := range set.reverseNames() {
 			names[name] = true
 		}
-		switch set.recordType {
-		case wire.TypeNS, wire.TypeDNAME:
-			s.reverse.addBelow(set.key, names)
-		case wire.TypePTR, wire.TypeCNAME:
-			names[set.key] = true
-		}
 	}
-	if c.Operation == CreateZone {
+	// A deletion or takeover has only the ID of its object, so it does not parse.
+	if c.Zone != nil {
 		if parsed, err := parseZone(*c.Zone); err == nil {
-			s.reverse.addBelow(parsed.key, names)
-			s.reverse.addOfNamesBelow(parsed.key, names)
+			addZone(parsed)
 		}
-	}
-	if c.Operation == DeleteZone {
 		if z := s.byID[c.Zone.ID]; z != nil {
-			s.reverse.addBelow(z.parsed.key, names)
-			s.reverse.addOfNamesBelow(z.parsed.key, names)
+			addZone(z.parsed)
 		}
 	}
-	if c.Operation == CreateRecordSet || c.Operation == ReplaceRecordSet {
+	if c.RecordSet != nil {
 		if parsed, err := parseSet(*c.RecordSet); err == nil {
 			addSet(parsed)
 		}
-	}
-	if c.Operation == ReplaceRecordSet || c.Operation == DeleteRecordSet {
 		if set := s.existing(*c.RecordSet); set != nil {
 			addSet(set.parsed)
 		}
@@ -144,7 +140,7 @@ func (s *Store) checkNotGenerated(c Change) error {
 		return nil
 	}
 	set := s.existing(*c.RecordSet)
-	if set == nil || !set.Generated {
+	if set == nil || !set.generated {
 		return nil
 	}
 	return problem.New(problem.Conflict, "", fmt.Sprintf("the record set is generated from the addresses of %s; change those record sets instead, or create a PTR record set for %q to replace it", strings.Join(set.Values, ", "), set.Name))
@@ -174,7 +170,9 @@ func (s *Store) lift(names nameSet) map[wire.Name]*recordSet {
 func (s *Store) settle(names nameSet, lifted map[wire.Name]*recordSet) {
 	changed := map[string]bool{}
 	for name := range names {
-		before, after := lifted[name], s.generate(name)
+		before := lifted[name]
+		// An error is not lost: checkReverse gives it to every reader.
+		after, _ := s.generate(name)
 		if after != nil {
 			z := s.byID[after.ZoneID]
 			labels, _ := name.LabelsBelow(z.parsed.key)
@@ -198,26 +196,27 @@ func (s *Store) settle(names nameSet, lifted map[wire.Name]*recordSet) {
 	}
 }
 
-// generate returns the record set that a reverse name should have, or nil.
-func (s *Store) generate(name wire.Name) *recordSet {
+// generate returns the record set that a reverse name should have, or nil. The
+// error says what is in the way of one that record sets want.
+func (s *Store) generate(name wire.Name) (*recordSet, error) {
 	sources := s.sources(name)
 	if len(sources) == 0 {
-		return nil
+		return nil, nil
 	}
 	z, err := s.reverseZone(name)
 	if z == nil || err != nil {
-		return nil
+		return nil, err
 	}
-	set := RecordSet{ID: generatedID(z.ID, name), ZoneID: z.ID, Name: string(name), Type: wire.TypePTR.String(), TTL: sources[0].TTL, Generated: true}
+	set := RecordSet{ID: generatedID(z.ID, name), ZoneID: z.ID, Name: string(name), Type: wire.TypePTR.String(), TTL: sources[0].TTL}
 	for _, source := range sources {
 		set.Values = append(set.Values, source.parsed.name.ZoneFileText())
 		set.TTL = min(set.TTL, source.TTL)
 	}
 	parsed, err := parseSet(set)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("the PTR record set for %q cannot be generated: %w", name, err)
 	}
-	return &recordSet{set, parsed}
+	return &recordSet{RecordSet: set, parsed: parsed, generated: true}, nil
 }
 
 // generatedID stays the same for as long as the zone exists, on every node.
@@ -238,7 +237,7 @@ func (s *Store) reverseZone(name wire.Name) (*zone, error) {
 	}
 	labels, _ := name.LabelsBelow(z.parsed.key)
 	if place := z.apex.find(labels); place != nil {
-		if set := place.sets[wire.TypePTR]; set != nil && !set.Generated {
+		if set := place.sets[wire.TypePTR]; set != nil && !set.generated {
 			return z, fmt.Errorf("%q already has a PTR record set that was not generated, with the ID %q, and it belongs to %s", name, set.ID, set.Owner)
 		}
 	}
@@ -268,8 +267,8 @@ func (s *Store) hiddenBy(set *recordSet) *zone {
 }
 
 // shown returns a record set as readers see it.
-func (s *Store) shown(set *recordSet) RecordSet {
-	shown := set.RecordSet
+func (s *Store) shown(set *recordSet) ShownRecordSet {
+	shown := ShownRecordSet{RecordSet: set.RecordSet, Generated: set.generated}
 	for i, name := range set.parsed.reverseNames() {
 		if err := s.checkReverse(name, set); err != nil {
 			shown.ReverseConflicts = append(shown.ReverseConflicts, ReverseConflict{set.Values[i], err.Error()})
@@ -295,7 +294,12 @@ func (s *Store) checkReverse(name wire.Name, set *recordSet) error {
 	}
 	target := set.parsed.name.ZoneFileText()
 	isTarget := func(value string) bool { return strings.EqualFold(value, target) }
-	if generated := s.reverse.generated[name]; generated == nil || !slices.ContainsFunc(generated.Values, isTarget) {
+	generated := s.reverse.generated[name]
+	if generated == nil {
+		_, err := s.generate(name)
+		return err
+	}
+	if !slices.ContainsFunc(generated.Values, isTarget) {
 		return fmt.Errorf("%q already has %d names, which is the most that are generated", name, maxReverseNames)
 	}
 	return nil

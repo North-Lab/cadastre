@@ -85,37 +85,44 @@ func (c Change) checkForm() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a writer's change, or refuses it and changes nothing. It returns the
-// change with its object as it is now stored: a repeated creation returns the
-// object that already exists. A deletion returns no object. A refusal is a
+// Applied has the object of a change as readers now see it.
+type Applied struct {
+	Zone      *Zone
+	RecordSet *ShownRecordSet
+}
+
+// Apply makes a writer's change, or refuses it and changes nothing. It returns
+// the object as it now is: a repeated creation returns the one that already
+// exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the change.
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new record type.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(writer owners.Owner, c Change) (Applied, error) {
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
-		return Change{}, errors.New(err.Error())
+		return Applied{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkNotGenerated(c); err != nil {
-		return Change{}, err
+		return Applied{}, err
 	}
 	names := s.reverseNamesOf(c)
 	lifted := s.lift(names)
-	applied, err := s.change(writer, c)
+	changed, err := s.change(writer, c)
 	s.settle(names, lifted)
 	if err != nil {
-		return Change{}, err
+		return Applied{}, err
 	}
+	var applied Applied
 	// Generating records can raise a serial number after the change itself.
-	if applied.Zone != nil {
-		zone := s.byID[applied.Zone.ID].Zone
+	if changed.Zone != nil {
+		zone := s.byID[changed.Zone.ID].Zone
 		applied.Zone = &zone
 	}
-	if applied.RecordSet != nil {
-		shown := s.shown(s.existing(*applied.RecordSet))
+	if changed.RecordSet != nil {
+		shown := s.shown(s.existing(*changed.RecordSet))
 		applied.RecordSet = &shown
 	}
 	return applied, nil
@@ -286,7 +293,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	if _, taken := z.sets[wanted.ID]; taken {
 		return RecordSet{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
-	set := &recordSet{wanted, parsed}
+	set := &recordSet{RecordSet: wanted, parsed: parsed}
 	z.sets[set.ID] = set
 	z.apex.add(labels, set)
 	s.reverse.want(set)
@@ -449,10 +456,10 @@ func parseZone(z Zone) (parsedZone, error) {
 }
 
 type parsedSet struct {
-	name, key  wire.Name
-	recordType wire.Type
-	values     []wire.Data
-	hasReverse bool
+	name, key    wire.Name
+	recordType   wire.Type
+	values       []wire.Data
+	wantsReverse bool
 }
 
 func parseSet(set RecordSet) (parsedSet, error) {

@@ -258,7 +258,7 @@ func fromZone(z zones.Zone) Zone {
 	return Zone{z.ID, ZoneSettings{z.Name, z.Overlay, fromSOA(z.SOA)}, fromOwner(z.Owner), z.Serial}
 }
 
-func fromRecordSet(set zones.RecordSet) RecordSet {
+func fromRecordSet(set zones.ShownRecordSet) RecordSet {
 	var conflicts []ReverseConflict
 	for _, c := range set.ReverseConflicts {
 		conflicts = append(conflicts, ReverseConflict(c))

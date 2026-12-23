@@ -47,7 +47,7 @@ type logEntry struct {
 	Tokens   *tokens.Change   `json:"api_tokens,omitempty"`
 }
 
-// result holds the change as it was applied, whose type depends on its kind.
+// result holds what the store of a change returned, whose type depends on its kind.
 type result struct {
 	change any
 	err    error

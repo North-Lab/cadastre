@@ -41,7 +41,8 @@ type SOA struct {
 	TTL           uint32 `json:"ttl"`
 }
 
-// RecordSet is a record set as it was written, with its owner.
+// RecordSet is a record set as it was written, with its owner. The Raft log and
+// snapshots hold it in this form.
 type RecordSet struct {
 	ID     string   `json:"id"`
 	ZoneID string   `json:"zone_id"`
@@ -52,11 +53,15 @@ type RecordSet struct {
 	// ReverseRecords asks for a PTR record for each address.
 	ReverseRecords bool         `json:"reverse_records,omitempty"`
 	Owner          owners.Owner `json:"owner,omitzero"`
+}
 
-	// Generated is set for PTR record sets that other ones ask for. They have no
-	// owner. Like the conflicts, they are worked out and never stored.
-	Generated        bool              `json:"-"`
-	ReverseConflicts []ReverseConflict `json:"-"`
+// ShownRecordSet is a record set as readers see it, with what the node works out
+// about it and never stores (ADR 0015).
+type ShownRecordSet struct {
+	RecordSet
+	// Generated is set for a PTR record set that other ones ask for. It has no owner.
+	Generated        bool
+	ReverseConflicts []ReverseConflict
 }
 
 func (s RecordSet) sameSettings(other RecordSet) bool {
@@ -68,8 +73,8 @@ func (s RecordSet) sameSettings(other RecordSet) bool {
 type Reader interface {
 	Zones() []Zone
 	Zone(id string) (Zone, error)
-	RecordSets(zoneID string) ([]RecordSet, error)
-	RecordSet(zoneID, id string) (RecordSet, error)
+	RecordSets(zoneID string) ([]ShownRecordSet, error)
+	RecordSet(zoneID, id string) (ShownRecordSet, error)
 	Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name)
 	HasNamesIn(domain wire.Name) bool
 }
@@ -95,7 +100,8 @@ type zone struct {
 
 type recordSet struct {
 	RecordSet
-	parsed parsedSet
+	parsed    parsedSet
+	generated bool
 }
 
 func (s *Store) Zones() []Zone {
@@ -121,14 +127,14 @@ func (s *Store) Zone(id string) (Zone, error) {
 	return z.Zone, nil
 }
 
-func (s *Store) RecordSets(zoneID string) ([]RecordSet, error) {
+func (s *Store) RecordSets(zoneID string) ([]ShownRecordSet, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	z, err := s.zone(zoneID)
 	if err != nil {
 		return nil, err
 	}
-	var shown []RecordSet
+	var shown []ShownRecordSet
 	for _, set := range z.sortedSets() {
 		shown = append(shown, s.shown(set))
 	}
@@ -145,23 +151,23 @@ func (z *zone) sortedSets() []*recordSet {
 func (z *zone) storedSets() []RecordSet {
 	sets := []RecordSet{}
 	for _, set := range z.sortedSets() {
-		if !set.Generated {
+		if !set.generated {
 			sets = append(sets, set.RecordSet)
 		}
 	}
 	return sets
 }
 
-func (s *Store) RecordSet(zoneID, id string) (RecordSet, error) {
+func (s *Store) RecordSet(zoneID, id string) (ShownRecordSet, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	z, err := s.zone(zoneID)
 	if err != nil {
-		return RecordSet{}, err
+		return ShownRecordSet{}, err
 	}
 	set, err := z.set(id)
 	if err != nil {
-		return RecordSet{}, err
+		return ShownRecordSet{}, err
 	}
 	return s.shown(set), nil
 }
@@ -215,7 +221,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	names := nameSet{}
-	restored.reverse.addBelow(".", names)
+	restored.reverse.addReverseNamesBelow(".", names)
 	restored.settle(names, nil)
 	for _, from := range snapshot {
 		restored.byID[from.Zone.ID].Serial = from.Zone.Serial
