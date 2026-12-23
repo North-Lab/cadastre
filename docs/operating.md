@@ -468,12 +468,7 @@ An update is made completely or not at all, and raises the zone's serial number 
 
 **Change the secret** with `PUT` and a new `secret`. The old one stops working at once. `PUT` replaces all the other settings too, but without a `secret` it keeps the one that the key has. `secret_version` increases with each new secret.
 
-**ExternalDNS** needs `A`, `AAAA`, `CNAME` or whichever types your sources use, and `TXT` for its registry. It learns which records exist from a zone transfer, so its key also needs `"zone_transfers": true`:
-
-```sh
-external-dns --provider=rfc2136 --rfc2136-host=192.0.2.1 --rfc2136-port=53 --rfc2136-zone=home.example \
-  --rfc2136-tsig-keyname=external-dns --rfc2136-tsig-secret="$secret" --rfc2136-tsig-secret-alg=hmac-sha256 --rfc2136-tsig-axfr
-```
+[ExternalDNS](#use-externaldns) and [OpenTofu's `hashicorp/dns` provider](#use-the-hashicorpdns-provider) have a section each.
 
 **Refusals.** The node logs `a DNS update was refused` with the key, the code and the reason for every new update that has a good signature and reaches the zones. Of those that anyone could send, it logs only one a minute of each kind: updates with a wrong signature or form, and copies of a signed message, which include any update that could never be made, such as one that adds an SOA record.
 
@@ -514,6 +509,106 @@ If you delete a zone and create it again, its serial number starts at 1. Delete 
 | `SERVFAIL` | The node is sending 32 zones on this address already, has not loaded its state, or has a record so large that it does not fit in a message with its signature. The log says which. |
 
 The node logs `a zone transfer was refused` with the reason, at most once a minute. A client that stops reading for 4 seconds loses its connection, and the log then says `a zone transfer broke off`, also at most once a minute.
+
+## Use ExternalDNS
+
+ExternalDNS works with its `rfc2136` provider. If it wrote to another DNS server before, change only the server and the key. Cadastre is tested with version 0.24.0.
+
+It learns which records exist from a [zone transfer](#let-dns-software-read-a-whole-zone), so its key needs `zone_transfers`. `types` needs those that your sources make, usually `A`, `AAAA` or `CNAME`, and `TXT`, in which it remembers what it made:
+
+```sh
+secret=$(openssl rand -base64 32)
+curl --user admin --json '{"name": "external-dns", "zones": ["home.example"], "types": ["A", "TXT"], "zone_transfers": true, "secret": "'"$secret"'"}' $api/update-keys
+kubectl -n external-dns create secret generic rfc2136-tsig --from-literal=keyname=external-dns --from-literal=algorithm=hmac-sha256 --from-literal=secret="$secret"
+```
+
+These are values for its Helm chart, for the routes of one Gateway:
+
+```yaml
+provider:
+  name: rfc2136
+env:
+  - name: EXTERNAL_DNS_RFC2136_TSIG_KEYNAME
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: keyname}}
+  - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: secret}}
+  - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET_ALG
+    valueFrom: {secretKeyRef: {name: rfc2136-tsig, key: algorithm}}
+sources: [gateway-httproute]
+gatewayNamespace: gateways
+domainFilters: [home.example]
+policy: sync
+registry: txt
+txtOwnerId: k8s-lan
+txtPrefix: _extdns.
+extraArgs:
+  - --gateway-name=edge
+  - --rfc2136-host=192.0.2.1
+  - --rfc2136-port=53
+  - --rfc2136-zone=home.example
+  - --rfc2136-axfr
+  - --rfc2136-min-ttl=5m
+```
+
+**`--rfc2136-min-ttl`** is the TTL of every record set whose source sets none or a lower one. Without it, a source that sets none gets the TTL 0, and no client caches the answer. If a source sets a lower one, ExternalDNS sends its record set again at each interval, which changes nothing on the node.
+
+**Record sets of others.** ExternalDNS skips a name that has a record set which, going by its TXT records, is not its own. Neither its log at the normal level nor the node's says so. If a route's name keeps another address, look at the `owner` of its record set. To give the name to ExternalDNS, [take the record set over](#owners) and delete it.
+
+If ExternalDNS does try to change another owner's record set, for example without its registry, the node refuses that and logs whose it is. ExternalDNS sends up to 50 changes in one update, so one refused change stops the others with it, and it tries again at each interval.
+
+**A new key** must have the name of the old one, or ExternalDNS can no longer change what it made.
+
+## Use the hashicorp/dns provider
+
+The `hashicorp/dns` provider of OpenTofu manages record sets with DNS updates. Configuration that you have for another DNS server works after you change the server and the key. Cadastre is tested with version 3.6.2. For new configuration, [Cadastre's own provider](#use-opentofu) can do more, such as creating zones and keys.
+
+```sh
+secret=$(openssl rand -base64 32)
+curl --user admin --json '{"name": "tofu", "zones": ["home.example"], "secret": "'"$secret"'"}' $api/update-keys
+```
+
+```hcl
+terraform {
+  required_providers {
+    dns = {
+      source  = "hashicorp/dns"
+      version = "~> 3.6"
+    }
+  }
+}
+
+provider "dns" {
+  update {}
+}
+
+resource "dns_a_record_set" "int_wildcard" {
+  zone      = "home.example."
+  name      = "*.int"
+  addresses = ["192.0.2.50"]
+  ttl       = 300
+}
+```
+
+The server and the key come from the environment:
+
+```sh
+export DNS_UPDATE_SERVER=192.0.2.1
+export DNS_UPDATE_TRANSPORT=tcp
+export DNS_UPDATE_KEYNAME=tofu.
+export DNS_UPDATE_KEYALGORITHM=hmac-sha256
+export DNS_UPDATE_KEYSECRET="$secret"
+tofu apply
+```
+
+The key's name needs the dot at its end here. The provider knows `hmac-sha256` and `hmac-sha512`, but not `hmac-sha384`.
+
+**A state from another server** still fits. The first plan finds none of the record sets in an empty zone, and creates them all.
+
+**Use TCP.** The provider sends updates over UDP unless you set `DNS_UPDATE_TRANSPORT=tcp`. Over UDP an update can have at most 1232 bytes, about 25 addresses, and a larger one fails with `FORMERR`. If an answer is lost, the provider repeats the update without a signature and reports `REFUSED`, although the first one may have worked.
+
+**Another TTL** makes the provider delete the record set and create it again, so the name does not exist for a moment.
+
+**Record sets of others**, such as those of ExternalDNS in the same zone, are safe: creating, changing or deleting one fails with `REFUSED`, and the node's log names the owner. The provider has no takeover, so [take the record set over](#owners) through the API. That makes you the owner and not the key, so delete it then, and let the provider create it.
 
 ## See who changed what
 

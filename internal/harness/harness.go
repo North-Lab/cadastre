@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -75,33 +76,43 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 
 func runIn(t testing.TB, config *Config, stdin string, args ...string) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
+	command := config.commandLine(args)
+	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(stdin) }, command[0], command[1:]...)
+}
+
+// run fails the test if the program is missing or is still running at the
+// limit, but not if it exits with an error.
+func run(t testing.TB, limit time.Duration, prepare func(*exec.Cmd), program string, args ...string) Result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := config.commandContext(ctx, args...)
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd := exec.CommandContext(ctx, program, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	prepare(cmd)
 	err := cmd.Run()
+	command := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
 	if ctx.Err() != nil {
-		t.Fatalf("cadastre %s was still running after %s\n%s", strings.Join(args, " "), exitDeadline, stderr.String())
+		t.Fatalf("%s was still running after %s\n%s%s", command, limit, stdout.String(), stderr.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		t.Fatal(err)
+		t.Fatalf("running %s: %v", command, err)
 	}
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
 }
 
 func (c *Config) command(args ...string) *exec.Cmd {
-	return c.commandContext(context.Background(), args...)
+	command := c.commandLine(args)
+	return exec.Command(command[0], command[1:]...)
 }
 
-func (c *Config) commandContext(ctx context.Context, args ...string) *exec.Cmd {
+func (c *Config) commandLine(args []string) []string {
 	command := append([]string{cmp.Or(c.binary, binaryPath)}, args...)
 	if c.namespace != "" {
 		command = append([]string{"ip", "netns", "exec", c.namespace}, command...)
 	}
-	return exec.CommandContext(ctx, command[0], command[1:]...)
+	return command
 }
 
 // Command returns the binary's command for tests that need more control than Run gives.
@@ -278,6 +289,15 @@ func (n *Node) StopAndReadLog() string {
 	n.t.Helper()
 	n.Stop()
 	return n.log.String()
+}
+
+func (n *Node) dnsHostAndPort() (host, port string) {
+	n.t.Helper()
+	host, port, err := net.SplitHostPort(n.DNSAddresses[0])
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return host, port
 }
 
 func (n *Node) URL() string { return "https://" + n.Address }

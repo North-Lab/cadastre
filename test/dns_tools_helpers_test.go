@@ -1,0 +1,32 @@
+package test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+// requireRecordSets compares a whole zone with lines of recordSetLine, each
+// followed by "by OWNER".
+func requireRecordSets(t *testing.T, what string, node *harness.Node, zoneID string, want ...string) {
+	t.Helper()
+	got := []string{}
+	for _, set := range listRecordSets(t, node, zoneID) {
+		slices.Sort(set.Values)
+		got = append(got, recordSetLine(set)+" by "+set.Owner.Name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s the zone has\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func requireResolves(t *testing.T, node *harness.Node, name string, want ...string) {
+	t.Helper()
+	if got := resolve(t, node, name); !slices.Equal(got, want) {
+		t.Errorf("%s answers %q, want %q", name, got, want)
+	}
+}
