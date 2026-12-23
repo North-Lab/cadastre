@@ -27,7 +27,7 @@ var pluginDir = filepath.Join(".terraform.d", "plugins", "registry.opentofu.org"
 
 // providerHome is a home directory with only the provider installed in it.
 var providerHome = sync.OnceValues(func() (string, error) {
-	home := filepath.Join(filepath.Dir(binary), "home")
+	home := filepath.Join(filepath.Dir(binaryPath), "home")
 	target := filepath.Join(home, pluginDir, "terraform-provider-cadastre")
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", target, providerPackage).CombinedOutput(); err != nil {
 		return "", errors.New("building the provider: " + err.Error() + "\n" + string(out))

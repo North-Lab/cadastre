@@ -31,7 +31,7 @@ const (
 	exitDeadline = 15 * time.Second
 )
 
-var binary string
+var binaryPath string
 
 // Main builds the binary once for a test package. Call it from TestMain.
 func Main(m *testing.M) {
@@ -45,8 +45,8 @@ func buildAndRun(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(dir)
-	binary = filepath.Join(dir, "cadastre")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "github.com/North-Lab/cadastre/cmd/cadastre")
+	binaryPath = filepath.Join(dir, "cadastre")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", binaryPath, "github.com/North-Lab/cadastre/cmd/cadastre")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "building cadastre: %v\n%s", err, out)
 		return 1
@@ -64,7 +64,7 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -80,7 +80,7 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 }
 
 // Command returns the binary's command for tests that need more control than Run gives.
-func Command(args ...string) *exec.Cmd { return exec.Command(binary, args...) }
+func Command(args ...string) *exec.Cmd { return exec.Command(binaryPath, args...) }
 
 type Node struct {
 	Config *Config

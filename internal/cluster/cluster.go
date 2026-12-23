@@ -19,6 +19,7 @@ import (
 	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -69,7 +70,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -172,6 +173,14 @@ func (n *Node) Zones() (zones.Reader, error) {
 	return n.state.zones, nil
 }
 
+// Settings returns the settings as this node knows them.
+func (n *Node) Settings() (settings.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.settings, nil
+}
+
 // Tokens returns the API tokens as this node knows them.
 func (n *Node) Tokens() (tokens.Reader, error) {
 	if err := n.checkLoaded(); err != nil {
@@ -205,6 +214,14 @@ func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 		return zones.Change{}, err
 	}
 	return apply[zones.Change](n, logEntry{Zones: &change})
+}
+
+// ChangeSettings does for the settings what ChangeZones does for the zones.
+func (n *Node) ChangeSettings(change settings.Change) (settings.Change, error) {
+	if err := change.Check(); err != nil {
+		return settings.Change{}, err
+	}
+	return apply[settings.Change](n, logEntry{Settings: &change})
 }
 
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It

@@ -16,13 +16,14 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: slog.New(slog.DiscardHandler)}
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -102,7 +103,62 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}
 }
 
-// The files in testdata are in the format of the first version. A node must always
+func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		goodZones    = `[{"zone":{"id":"new","name":"new.example","soa":{"primary_server":"new.example","mailbox":"nobody.invalid"}}}]`
+		badZones     = `[{"zone":{"id":"new","name":""}}]`
+		goodSettings = `{"upstreams":[{"id":"new","name":"new","address":"192.0.2.2"}]}`
+		badSettings  = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
+		goodTokens   = `[{"id":"new","name":"new","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"2"}]`
+		badTokens    = `[{"id":"new"}]`
+		goodIdentity = `{"provider":{"issuer":"https://new.example","client_id":"new","admin_groups":["a"]},"sessions":[{"id":"new","issuer":"https://new.example","subject":"u","client_id":"new","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"2"}]}`
+		badIdentity  = `{"provider":{"issuer":""}}`
+	)
+	state := newState()
+	for i, change := range []string{
+		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
+		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
+		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
+		`{"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example","client_id":"old","admin_groups":["a"]}}}`,
+	} {
+		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
+			t.Fatal(applied.err)
+		}
+	}
+	restore := func(zones, settings, tokens, identity string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `,"identity":` + identity + `}`)))
+	}
+	held := func() snapshot {
+		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
+	}
+	before := held()
+	for name, err := range map[string]error{
+		"settings": restore(goodZones, badSettings, goodTokens, goodIdentity),
+		"zones":    restore(badZones, goodSettings, goodTokens, goodIdentity),
+		"tokens":   restore(goodZones, goodSettings, badTokens, goodIdentity),
+		"identity": restore(goodZones, goodSettings, goodTokens, badIdentity),
+	} {
+		if err == nil {
+			t.Errorf("a snapshot with a fault in its %s was restored", name)
+		}
+	}
+	if after := held(); !reflect.DeepEqual(after, before) {
+		t.Errorf("the state is %+v, want %+v", after, before)
+	}
+	if err := restore(goodZones, goodSettings, goodTokens, goodIdentity); err != nil {
+		t.Fatal(err)
+	}
+	after := held()
+	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
+		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
+		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" ||
+		after.Identity.Provider == nil || after.Identity.Provider.ClientID != "new" || len(after.Identity.Sessions) != 1 {
+		t.Errorf("a good snapshot left %+v", after)
+	}
+}
+
+// The files in testdata are in the formats that nodes have written. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.
 func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
@@ -134,6 +190,9 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.zones.Snapshot(); !reflect.DeepEqual(got, want.Zones) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Zones)
 		}
+		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
+		}
 		checkStoredAnswers(t, from, state.zones)
 		if got := state.tokens.Snapshot(); !reflect.DeepEqual(got, want.Tokens) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
@@ -158,32 +217,37 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 }
 
-// A snapshot from before there were tokens has none.
-func TestSnapshotWithoutTokensLoads(t *testing.T) {
+// Nodes wrote these before there were settings, and one before there were tokens.
+func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 	t.Parallel()
-	state := newState()
-	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[]}`))); err != nil {
-		t.Fatal(err)
-	}
-	if got := state.tokens.Tokens(); len(got) != 0 {
-		t.Errorf("there are tokens: %+v", got)
-	}
-}
-
-func TestSnapshotWithAFaultChangesNothing(t *testing.T) {
-	t.Parallel()
-	state := newState()
-	const zone = `{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"serial":1},"record_sets":[]}`
-	const token = `{"id":"t","name":"tool","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"01"}`
-	for fault, rest := range map[string]string{
-		"token":             `"api_tokens":[{"id":"t"}]`,
-		"identity provider": `"api_tokens":[` + token + `],"identity":{"provider":{"issuer":""}}`,
-	} {
-		if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[` + zone + `],` + rest + `}`))); err == nil {
-			t.Errorf("a snapshot with an invalid %s was restored", fault)
+	for file, wantTokens := range map[string]int{"snapshot-zones.json": 0, "snapshot-zones-tokens.json": 1} {
+		stored, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := len(state.zones.Zones()) + len(state.tokens.Tokens()); got != 0 {
-			t.Errorf("after an invalid %s there are %d zones and tokens", fault, got)
+		var want snapshot
+		if err := json.Unmarshal(stored, &want); err != nil {
+			t.Fatal(err)
+		}
+		state := newState()
+		if err := state.Restore(io.NopCloser(bytes.NewReader(stored))); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if got := state.zones.Snapshot(); len(got) == 0 || !reflect.DeepEqual(got, want.Zones) {
+			t.Errorf("%s: %+v, want %+v", file, got, want.Zones)
+		}
+		checkStoredAnswers(t, file, state.zones)
+		if got := state.settings.Upstreams(); len(got) != 0 {
+			t.Errorf("%s: there are upstreams: %+v", file, got)
+		}
+		if got, defaults := state.settings.ClientAccess(), settings.NewStore().ClientAccess(); !reflect.DeepEqual(got, defaults) {
+			t.Errorf("%s: client access is %+v, want the defaults", file, got)
+		}
+		if got := state.tokens.Tokens(); len(got) != wantTokens {
+			t.Errorf("%s: %d tokens, want %d: %+v", file, len(got), wantTokens, got)
+		}
+		if got := state.identity.Snapshot(); got.Provider != nil || len(got.Sessions) != 0 {
+			t.Errorf("%s: there is an identity provider or a session: %+v", file, got)
 		}
 	}
 }

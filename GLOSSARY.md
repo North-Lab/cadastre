@@ -108,6 +108,10 @@ _Avoid_: forwarder, resolver
 The choice of **Upstreams** for one domain and everything below it.
 _Avoid_: conditional forwarder
 
+**Client access**:
+The one list of address ranges, for the whole **Cluster**, whose clients may ask at all. It decides nothing about the answer, which is what a **Client group** is for.
+_Avoid_: ACL, allowlist
+
 **Network**:
 A named address range, such as one VLAN's subnet.
 _Avoid_: subnet, scope

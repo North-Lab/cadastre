@@ -1,6 +1,6 @@
 # Operating Cadastre
 
-A node runs as a cluster of one. It answers DNS for the zones you create through its management API, and refuses every other name: it does not forward queries yet.
+A node runs as a cluster of one. It answers DNS for the zones you create through its management API, and asks the upstreams you choose for every other name.
 
 ## Start a node
 
@@ -42,7 +42,7 @@ You supply every secret that a node needs to start. Cadastre never generates or 
 
 5. Run `cadastre serve`, or `cadastre serve -bootstrap FILE` for a file elsewhere.
 
-Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only trusted networks should reach it: a node answers any client.
+Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addresses may ask at first; see [Choose who may ask](#choose-who-may-ask).
 
 ## The bootstrap file
 
@@ -179,13 +179,40 @@ Names in values must end with a dot, so that a short name is refused instead of 
 
 **NS.** Cadastre creates no NS records. Give the zone's own name an `NS` record set if something reads it. An `NS` record set on a name below that delegates the name: the node then refers clients to those servers and does not answer for anything under it.
 
-**CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME.
+**CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME, even if there are upstreams.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
+## Forward other names
+
+A name that is in none of the zones goes to an upstream, over plain DNS. Until you create one, the node refuses such names.
+
+```sh
+curl --user admin --json '{"name": "quad9", "address": "9.9.9.9"}' $api/upstreams
+curl --user admin --json '{"name": "router", "address": "192.0.2.1:5353"}' $api/upstreams
+```
+
+An address is always an IP address, so that a node can start without DNS. The port is 53 unless you give one. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
+
+Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
+
+**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
+
+**DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate. Over plain DNS, anyone on the way can change both.
+
+## Choose who may ask
+
+At first, only these addresses may ask: private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), loopback, link-local, and Tailscale's `100.64.0.0/10`. Everyone else gets REFUSED, for your own zones too. Your own list replaces that one completely:
+
+```sh
+curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.0/8", "2001:db8:1::/48"]}' $api/client-access
+```
+
+Devices often ask over IPv6 from a public address. If yours do, add your network's prefix. `DELETE` on the same address brings the first list back.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -247,6 +274,21 @@ Give either a token or a password. One in the provider block wins over both envi
 
 **Record sets** take `zone_id`, `name`, `type`, `ttl` and `values`, all required. The order of the values has no meaning. TXT strings need their own double quotes: `values = ["\"v=spf1 -all\""]`.
 
+**Upstreams** take `name` and `address`, and **client access** takes `allowed_ranges`, whose order has no meaning:
+
+```hcl
+resource "cadastre_upstream" "quad9" {
+  name    = "quad9"
+  address = "9.9.9.9"
+}
+
+resource "cadastre_client_access" "lab" {
+  allowed_ranges = ["192.168.0.0/16", "127.0.0.0/8"]
+}
+```
+
+There is only one client access, so use one block for it. Deleting that block brings the first list back.
+
 **API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
 
 ```hcl
@@ -272,7 +314,7 @@ resource "cadastre_identity_provider" "pocket_id" {
 
 There is only one, so use one block for it. Deleting it, or changing `issuer` or `client_id`, ends every session.
 
-Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
+Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 
@@ -283,14 +325,16 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 ```sh
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
+tofu import cadastre_upstream.quad9 quad9
+tofu import cadastre_client_access.lab client-access
 tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
+An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

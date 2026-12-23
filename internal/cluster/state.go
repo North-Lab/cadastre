@@ -12,6 +12,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -21,6 +22,7 @@ import (
 // zones than the rest of the cluster.
 type replicatedState struct {
 	zones    *zones.Store
+	settings *settings.Store
 	tokens   *tokens.Store
 	identity *identity.Store
 	log      *slog.Logger
@@ -38,6 +40,7 @@ func (s *replicatedState) unreadable() error {
 // logEntry is one change to the replicated state. Exactly one field is set.
 type logEntry struct {
 	Zones    *zones.Change    `json:"zones,omitempty"`
+	Settings *settings.Change `json:"settings,omitempty"`
 	Tokens   *tokens.Change   `json:"api_tokens,omitempty"`
 	Identity *identity.Change `json:"identity,omitempty"`
 }
@@ -50,6 +53,7 @@ type result struct {
 
 type snapshot struct {
 	Zones    zones.Snapshot    `json:"zones"`
+	Settings settings.Snapshot `json:"settings"`
 	Tokens   tokens.Snapshot   `json:"api_tokens"`
 	Identity identity.Snapshot `json:"identity"`
 }
@@ -76,6 +80,8 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	switch {
 	case entry.Zones != nil:
 		return s.zones.Apply(*entry.Zones)
+	case entry.Settings != nil:
+		return s.settings.Apply(*entry.Settings)
 	case entry.Tokens != nil:
 		return s.tokens.Apply(*entry.Tokens)
 	case entry.Identity != nil:
@@ -91,7 +97,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -100,22 +106,19 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	if err := json.NewDecoder(from).Decode(&saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
-	// A fault in one part must not leave the parts before it replaced.
-	if err := tokens.NewStore().Restore(saved.Tokens); err != nil {
+	// Nothing is replaced until every store can read its part, or the node would
+	// hold a state that was never committed.
+	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
+	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
+	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
+	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
+	if err := errors.Join(zonesErr, settingsErr, tokensErr, identityErr); err != nil {
 		return err
 	}
-	if err := identity.NewStore().Restore(saved.Identity); err != nil {
-		return err
-	}
-	if err := s.zones.Restore(saved.Zones); err != nil {
-		return err
-	}
-	if err := s.tokens.Restore(saved.Tokens); err != nil {
-		return err
-	}
-	if err := s.identity.Restore(saved.Identity); err != nil {
-		return err
-	}
+	replaceZones()
+	replaceSettings()
+	replaceTokens()
+	replaceIdentity()
 	s.fault.Store(nil)
 	return nil
 }

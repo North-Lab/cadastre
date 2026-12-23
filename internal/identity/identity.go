@@ -125,21 +125,23 @@ func (s *Store) Snapshot() Snapshot {
 	return snapshot
 }
 
-// Restore replaces everything, or nothing if the snapshot has a fault.
-func (s *Store) Restore(snapshot Snapshot) error {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces everything and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	if snapshot.Provider != nil {
 		if _, err := restored.Apply(Change{Operation: CreateProvider, Provider: snapshot.Provider}); err != nil {
-			return fmt.Errorf("identity provider: %w", err)
+			return nil, fmt.Errorf("identity provider: %w", err)
 		}
 	}
 	for _, session := range snapshot.Sessions {
 		if _, err := restored.Apply(Change{Operation: CreateSession, Session: &session}); err != nil {
-			return fmt.Errorf("session %s: %w", session.ID, err)
+			return nil, fmt.Errorf("session %s: %w", session.ID, err)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.provider, s.sessions = restored.provider, restored.sessions
-	return nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.provider, s.sessions = restored.provider, restored.sessions
+	}, nil
 }

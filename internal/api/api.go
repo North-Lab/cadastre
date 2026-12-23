@@ -84,6 +84,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	})
 
 	registerZones(api, options.Node)
+	registerSettings(api, options.Node)
 	registerTokens(api, options.Node)
 	registerIdentity(api, access, options.Node, options.Log)
 
