@@ -12,10 +12,9 @@ import (
 
 // key is what makes two questions the same one. The DO and CD flags are part
 // of it, because the answers to them differ (RFC 4035, section 4.7, and RFC
-// 6840, section 5.9). So is the forwarding rule with its upstreams, so that a
-// new or changed rule applies at once.
+// 6840, section 5.9).
 type key struct {
-	rule                     string
+	partition                string
 	name                     wire.Name
 	recordType               wire.Type
 	dnssec, checkingDisabled bool
@@ -23,11 +22,11 @@ type key struct {
 
 // String is another text for every other key.
 func (k key) String() string {
-	return fmt.Sprintf("%d %t %t %q %s", k.recordType, k.dnssec, k.checkingDisabled, k.rule, k.name)
+	return fmt.Sprintf("%d %t %t %q %s", k.recordType, k.dnssec, k.checkingDisabled, k.partition, k.name)
 }
 
-func keyOf(q wire.Query, rule string) key {
-	return key{rule, q.Name.Key(), q.Type, q.DNSSEC, q.CheckingDisabled}
+func keyOf(q wire.Query, r route) key {
+	return key{r.partition(), q.Name.Key(), q.Type, q.DNSSEC, q.CheckingDisabled}
 }
 
 // anyType is the type in the key of a name that does not exist, which is true
@@ -41,7 +40,7 @@ func (k key) forEveryType() key {
 
 // cache drops the entries that were unused for longest when it is full. Its
 // limit is in bytes, about as many as the entries take in memory. It keeps
-// expired entries, which can still be of use while no upstream answers.
+// entries past their TTL, which can still be of use while no upstream answers.
 type cache struct {
 	mu      sync.Mutex
 	limit   int
@@ -57,7 +56,7 @@ type entry struct {
 	size     int
 	stored   time.Time
 	lifetime time.Duration
-	// heldUntil is when an expired entry may be refreshed again, after that failed.
+	// heldUntil is when an entry past its TTL may be refreshed again, after that failed.
 	heldUntil time.Time
 }
 
@@ -145,7 +144,7 @@ func withStaleTTL(records []wire.Record) []wire.Record {
 	return records
 }
 
-// hold marks an expired entry whose refresh failed.
+// hold marks an entry past its TTL whose refresh failed.
 func (c *cache) hold(k key, d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -190,7 +189,7 @@ func (c *cache) remove(element *list.Element) {
 func sizeOf(k key, response wire.Response) int {
 	// Measured, and rounded up.
 	const perEntry, perRecord = 500, 100
-	size := perEntry + len(k.name)
+	size := perEntry + len(k.name) + len(k.partition)
 	for _, section := range [][]wire.Record{response.Answer, response.Authority} {
 		for _, r := range section {
 			size += perRecord + r.MemorySize()

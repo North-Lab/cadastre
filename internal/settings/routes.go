@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -12,27 +11,21 @@ import (
 type routes struct {
 	defaults []wire.Server
 	// byDomain has a route for each rule, by the Key of its domain.
-	byDomain map[wire.Name]ruleRoute
+	byDomain map[wire.Name][]wire.Server
 	all      []wire.Server
 }
 
-type ruleRoute struct {
-	id      string
-	servers []wire.Server
-}
-
-// Route returns the upstreams to ask for a name, in their order, and a text for
-// the most specific rule that covers it. The text differs between rules, and
-// also when a rule gets other upstreams. Without a rule it is empty, and the
-// upstreams are the default ones.
-func (s *Store) Route(name wire.Name) (rule string, servers []wire.Server) {
+// Route returns the domain of the most specific rule that covers a name, and its
+// upstreams in their order. Without a rule the domain is empty, and the upstreams
+// are the default ones.
+func (s *Store) Route(name wire.Name) (domain wire.Name, servers []wire.Server) {
 	s.mu.RLock()
 	r := s.routes
 	s.mu.RUnlock()
 	if len(r.byDomain) > 0 {
 		for domain, ok := name.Key(), true; ok; domain, ok = domain.Parent() {
-			if found, ok := r.byDomain[domain]; ok {
-				return found.id, found.servers
+			if servers, ok := r.byDomain[domain]; ok {
+				return domain, servers
 			}
 		}
 	}
@@ -47,12 +40,11 @@ func (s *Store) Servers() []wire.Server {
 }
 
 func (s *Store) setRoutes() {
-	r := routes{defaults: defaultServers(s.upstreams), byDomain: map[wire.Name]ruleRoute{}}
+	r := routes{defaults: defaultServers(s.upstreams), byDomain: map[wire.Name][]wire.Server{}}
 	r.all = slices.Clone(r.defaults)
 	for _, rule := range s.rules {
 		servers := serversOf(s.upstreams, func(u Upstream) bool { return slices.Contains(rule.UpstreamIDs, u.ID) })
-		domain := rule.key()
-		r.byDomain[domain] = ruleRoute{fmt.Sprint(domain, " ", servers), servers}
+		r.byDomain[rule.key()] = servers
 		for _, server := range servers {
 			if !slices.Contains(r.all, server) {
 				r.all = append(r.all, server)

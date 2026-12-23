@@ -33,10 +33,10 @@ type testSettings struct {
 	maxStale time.Duration
 }
 
-func (s testSettings) Route(name wire.Name) (string, []wire.Server) {
+func (s testSettings) Route(name wire.Name) (wire.Name, []wire.Server) {
 	for domain, servers := range s.rules {
 		if _, ok := name.LabelsBelow(domain); ok {
-			return fmt.Sprint(domain, servers), servers
+			return domain, servers
 		}
 	}
 	return "", s.defaults()
@@ -176,6 +176,25 @@ func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
 	asking.Wait()
 	if got := queries.Load(); got != 1 {
 		t.Errorf("%d clients caused %d queries", clients, got)
+	}
+}
+
+type panicking struct{ testSettings }
+
+func (panicking) Servers() []wire.Server { panic("a bug") }
+
+func TestPanicWhileAskingTheUpstreamsFailsOnlyThatQuestion(t *testing.T) {
+	t.Parallel()
+	server := startWorking(t)
+	var log harness.LogBuffer
+	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, slog.New(slog.NewTextHandler(&log, nil)))
+	if got := a.Answer(question("www.example.")); got.Code != wire.ServerFailure {
+		t.Errorf("answered %+v", got)
+	}
+	log.Require(t, "asking the upstreams failed")
+	log.Require(t, "a bug")
+	if len(a.waiting) != 0 {
+		t.Errorf("%d questions still count as waiting", len(a.waiting))
 	}
 }
 

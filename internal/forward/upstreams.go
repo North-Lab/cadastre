@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -53,11 +54,21 @@ type upstreams struct {
 	encrypted bool
 }
 
-// route is which upstreams a question may go to, and the forwarding rule that
-// says so, which is empty for the default upstreams.
+// route is which upstreams a question may go to, and the domain of the forwarding
+// rule that says so, which is empty for the default upstreams.
 type route struct {
-	rule    string
+	domain  wire.Name
 	servers []wire.Server
+}
+
+// partition is the part of the cache for a route. A rule with other upstreams
+// gets another one, so that a new or corrected rule applies at once (ADR 0018).
+// The default upstreams always have the same one.
+func (r route) partition() string {
+	if r.domain == "" {
+		return ""
+	}
+	return fmt.Sprint(r.domain, " ", r.servers)
 }
 
 // current returns the upstreams of a route in their order, those in use apart
@@ -65,7 +76,7 @@ type route struct {
 func (us *upstreams) current(r route) (inUse, out []*upstream) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	if r.rule == "" {
+	if r.domain == "" {
 		us.warnIfNowPlain(r.servers)
 	}
 	for _, server := range r.servers {
@@ -101,8 +112,8 @@ func (us *upstreams) allFailing(r route) bool {
 	})
 }
 
-// warnIfNowPlain says so when the last encrypted default upstream is gone, because that
-// lets the plain ones be asked that were left out before.
+// warnIfNowPlain says so when the last encrypted default upstream is gone, because
+// that lets the plain ones be asked that were left out before.
 func (us *upstreams) warnIfNowPlain(servers []wire.Server) {
 	encrypted := slices.ContainsFunc(servers, func(s wire.Server) bool { return s.Protocol != wire.Plain })
 	if us.encrypted && !encrypted && len(servers) > 0 {

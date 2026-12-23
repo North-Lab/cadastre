@@ -24,6 +24,6 @@ As long as there is an encrypted default upstream, every plain one is left out u
 
 ## Consequences
 
-- When no encrypted upstream answers, names outside the cache fail although a plain upstream might answer.
-- Deleting the last encrypted upstream brings the plain ones that were left out back. Each node logs a warning at its next question to an upstream.
+- When no encrypted default upstream answers, a name that no forwarding rule covers gets a stale answer (ADR 0007), or fails if the cache has none, although a plain upstream might answer.
+- Deleting the last encrypted default upstream brings the plain ones that were left out back. Each node logs a warning at its next question to an upstream.
 - If a public domain is signed, clients that validate for themselves reject local overrides of it. That would be true of any server.

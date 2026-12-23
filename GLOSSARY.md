@@ -129,7 +129,7 @@ Said of an **Upstream** that failed, which a **Node** asks only after all others
 _Avoid_: left out, down, unhealthy
 
 **Left out**:
-Said of a plain **Upstream** that the settings keep from being asked, because there is an encrypted one and it does not say that it may be mixed with those.
+Said of a plain **Default upstream** that is not asked as one, because there is an encrypted Default upstream and it does not say that it may be mixed with those. A **Forwarding rule** that names it still has it asked.
 _Avoid_: out of use, not in use, disabled
 
 **Default upstream**:

@@ -39,10 +39,9 @@ const (
 
 // Settings say which upstreams to ask. They can change at any time.
 type Settings interface {
-	// Route returns the upstreams to ask for a name in their order, and a text
-	// for the forwarding rule that chose them, or "" without one. The text also
-	// changes with the rule's upstreams.
-	Route(name wire.Name) (rule string, servers []wire.Server)
+	// Route returns the upstreams to ask for a name in their order, and the domain
+	// of the forwarding rule that chose them, or "" without one.
+	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
 	// Servers returns every upstream that Route can return.
 	Servers() []wire.Server
 	// MaxStaleAge is how long after its TTL an answer may still be used.
@@ -83,57 +82,60 @@ func (a *Answerer) Enabled() bool { return len(a.settings.Servers()) > 0 }
 
 // Answer answers from the cache, or else asks the upstreams for the name.
 // Simultaneous identical questions share one query. When the upstreams fail or
-// take too long, it uses an answer that has expired (RFC 8767).
+// take too long, it uses a stale answer (RFC 8767).
 func (a *Answerer) Answer(q wire.Query) wire.Response {
-	rule, servers := a.settings.Route(q.Name)
+	domain, servers := a.settings.Route(q.Name)
 	if len(servers) == 0 {
 		return wire.Response{Code: wire.Refused}
 	}
-	k, r := keyOf(q, rule), route{rule, servers}
+	r := route{domain, servers}
+	k := keyOf(q, r)
 	if response, ok := a.cached(k); ok {
 		return response
 	}
 	if !q.RecursionDesired {
 		return wire.Response{Code: wire.Refused}
 	}
-	old, hasOld := a.expired(k)
+	old, hasOld := a.stale(k)
+	if !hasOld {
+		return a.refreshOr(failure, nil, k, r, q)
+	}
 	if old.held {
 		return old.response
 	}
-	fallback := failure
-	if hasOld {
-		fallback = old.response
-	}
+	return a.refreshOr(old.response, time.After(a.patienceWith(r)), k, r, q)
+}
+
+// refreshOr returns what the upstreams say, or the fallback if they fail, are not
+// done when tooLate fires, or too many questions wait for them already.
+func (a *Answerer) refreshOr(fallback wire.Response, tooLate <-chan time.Time, k key, r route, q wire.Query) wire.Response {
 	select {
 	case a.waiting <- struct{}{}:
 	default:
 		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
 		return fallback
 	}
-	var tooLate <-chan time.Time
-	if hasOld {
-		tooLate = time.After(a.patienceWith(r))
-	}
-	flight := a.flights.DoChan(k.String(), func() (any, error) { return a.refresh(k, r, q) })
-	select {
-	case landed := <-flight:
+	landed := make(chan singleflight.Result, 1)
+	go func() {
+		// The question to the upstreams counts as waiting until it ends, even when
+		// the client already has the fallback.
+		result := <-a.flights.DoChan(k.String(), func() (any, error) { return a.refresh(k, r, q) })
 		<-a.waiting
-		if landed.Err != nil {
+		landed <- result
+	}()
+	select {
+	case result := <-landed:
+		if result.Err != nil {
 			return fallback
 		}
-		return landed.Val.(wire.Response)
+		return result.Val.(wire.Response)
 	case <-tooLate:
-		// The question to the upstreams goes on, and still counts as waiting.
-		go func() {
-			<-flight
-			<-a.waiting
-		}()
 		return fallback
 	}
 }
 
-// patienceWith is how long to wait for a route's upstreams while there is an
-// expired answer. There is no point in waiting for upstreams that all failed
+// patienceWith is how long to wait for a route's upstreams while there is a
+// stale answer. There is no point in waiting for upstreams that all failed
 // just now, while their checks go on.
 func (a *Answerer) patienceWith(r route) time.Duration {
 	if a.upstreams.allFailing(r) {
@@ -158,7 +160,7 @@ func (a *Answerer) refresh(k key, r route, q wire.Query) (response wire.Response
 	response, seconds, err := a.ask(r, q)
 	if err != nil {
 		a.warn(&a.noneAnswered, "no upstream answered", "error", err)
-		if old, ok := a.expired(k); ok {
+		if old, ok := a.stale(k); ok {
 			a.cache.hold(old.key, a.recheckDelay)
 		} else {
 			a.cache.put(k, failure, failureSeconds)
@@ -176,8 +178,8 @@ func (a *Answerer) cached(k key) (wire.Response, bool) {
 	return a.cache.get(k.forEveryType())
 }
 
-// expired returns the latest answer whose TTL has ended, if it may still be used.
-func (a *Answerer) expired(k key) (staleAnswer, bool) {
+// stale returns the latest answer whose TTL has ended, if it may still be used.
+func (a *Answerer) stale(k key) (staleAnswer, bool) {
 	maxAge := a.settings.MaxStaleAge()
 	ofType, hasType := a.cache.stale(k, maxAge)
 	ofName, hasName := a.cache.stale(k.forEveryType(), maxAge)

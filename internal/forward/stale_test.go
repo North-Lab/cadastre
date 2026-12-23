@@ -45,7 +45,7 @@ func withTTL(ttl uint32) func(harness.UpstreamQuery) *dnsmessage.Message {
 	}
 }
 
-// startStale returns an answerer that has an expired answer for each name.
+// startStale returns an answerer that has an answer past its TTL for each name.
 func startStale(t *testing.T, maxStale time.Duration, names ...string) (*Answerer, *changing) {
 	t.Helper()
 	upstream := &changing{}
@@ -63,14 +63,19 @@ func startStale(t *testing.T, maxStale time.Duration, names ...string) (*Answere
 			t.Fatalf("%s answered %+v", name, got)
 		}
 	}
+	endTTLs(a)
+	upstream.asked.Store(0)
+	return a, upstream
+}
+
+// endTTLs makes everything in the cache older by its own TTL.
+func endTTLs(a *Answerer) {
 	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
 	for _, element := range a.cache.entries {
 		e := element.Value.(*entry)
 		e.stored = e.stored.Add(-e.lifetime)
 	}
-	a.cache.mu.Unlock()
-	upstream.asked.Store(0)
-	return a, upstream
 }
 
 func requireTTL(t *testing.T, got wire.Response, code wire.Code, ttl uint32) {
@@ -184,6 +189,51 @@ func TestSlowRefreshIsNotWaitedForButStillLands(t *testing.T) {
 	if got := upstream.asked.Load(); got != 1 {
 		t.Errorf("the upstream was asked %d times, want once", got)
 	}
+}
+
+// The upstream never answers in this test, so only the patience ends the wait.
+func TestClientWaitsAsLongAsTheRFCRecommendsForAFreshAnswer(t *testing.T) {
+	t.Parallel()
+	a, upstream := startStale(t, time.Hour, "www.example.")
+	a.attemptTimeout, a.answerTimeout = time.Hour, time.Hour
+	upstream.set(silent)
+	start := time.Now()
+	requireTTL(t, a.Answer(question("www.example.")), wire.Success, staleTTL)
+	if passed := time.Since(start); passed < 1800*time.Millisecond || passed > 4*time.Second {
+		t.Errorf("the stale answer took %s, want 1.8 seconds", passed)
+	}
+}
+
+func TestUpstreamThatWorksIsWaitedForWhileAnotherIsOutOfUse(t *testing.T) {
+	t.Parallel()
+	a, first := startStale(t, time.Hour, "www.example.")
+	first.set(silent)
+	second := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		time.Sleep(50 * time.Millisecond)
+		return withTTL(77)(q)
+	})
+	both := append(a.settings.Servers(), second)
+	settings := testSettings{defaults: func() []wire.Server { return both }, maxStale: time.Hour}
+	a.settings, a.upstreams.settings = settings, settings
+	requireAnswer(t, a, "lost.example.")
+	a.patience = time.Hour
+	requireTTL(t, a.Answer(question("www.example.")), wire.Success, 77)
+}
+
+func TestLaterDenialOfANameIsUsedInPlaceOfAnOlderAnswer(t *testing.T) {
+	t.Parallel()
+	a, upstream := startStale(t, time.Hour, "www.example.")
+	upstream.set(func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Negative(dnsmessage.RCodeNameError, soaOf("example.", 1))
+	})
+	ofOtherType := question("www.example.")
+	ofOtherType.Type = wire.TypeAAAA
+	if got := a.Answer(ofOtherType); got.Code != wire.NameError {
+		t.Fatalf("answered %+v", got)
+	}
+	endTTLs(a)
+	upstream.set(silent)
+	requireTTL(t, a.Answer(question("www.example.")), wire.NameError, staleTTL)
 }
 
 func TestNothingIsWaitedForWhileEveryUpstreamIsOutOfUse(t *testing.T) {

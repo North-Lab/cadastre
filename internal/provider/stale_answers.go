@@ -29,7 +29,7 @@ func (r *staleAnswersResource) Metadata(_ context.Context, _ resource.MetadataRe
 
 func (r *staleAnswersResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "How long expired answers may be used while no upstream answers. There is only one, and deleting it brings back the default, which is 1 day.",
+		Description: "How long after its TTL an answer may still be used while no upstream answers. There is only one, and deleting it brings back the default, which is 1 day.",
 		Attributes: map[string]schema.Attribute{
 			"id":       idAttribute("Always " + staleAnswersID + "."),
 			"max_age":  schema.Int32Attribute{Required: true, Description: "For how many seconds after its TTL has ended an answer may still be used, up to 604800, which is 7 days. 0 means never."},

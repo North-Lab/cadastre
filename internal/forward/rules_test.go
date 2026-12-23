@@ -1,7 +1,9 @@
 package forward
 
 import (
+	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +40,51 @@ func TestQuestionsOfARuleNeverGoToOtherUpstreams(t *testing.T) {
 	requireAnswer(t, a, "www.example.")
 	if got := elsewhere.Load(); got != 0 {
 		t.Errorf("another upstream was asked %d questions of the rule", got)
+	}
+}
+
+func TestQuestionsOfARuleLeaveTheStateOfTheDefaultUpstreamsAlone(t *testing.T) {
+	t.Parallel()
+	flaky, answered := startFlaky(t)
+	working := startWorking(t)
+	encrypted := startWorking(t)
+	encrypted.Protocol, encrypted.TLSName = wire.DoT, "dns.example"
+	var log harness.LogBuffer
+	a := answererWith(t, &log, testSettings{
+		defaults: func() []wire.Server { return []wire.Server{encrypted, flaky, working} },
+		rules:    map[wire.Name][]wire.Server{"ts.net.": {startWorking(t)}},
+	})
+	a.attemptTimeout, a.upstreams.checkTimeout = 300*time.Millisecond, 300*time.Millisecond
+	requireAnswer(t, a, "lost.example.")
+	for i := range 2 {
+		requireAnswer(t, a, fmt.Sprintf("nas%d.ts.net.", i))
+		requireAnswer(t, a, fmt.Sprintf("www%d.example.", i))
+	}
+	if got := answered.Load(); got != 0 {
+		t.Errorf("the default upstream out of use was asked %d questions", got)
+	}
+	if strings.Contains(log.String(), "no encrypted default upstream is left") {
+		t.Errorf("a question of the rule counts as one to the default upstreams: %s", log.String())
+	}
+}
+
+func TestCacheHasAPartitionForEachRuleAndItsUpstreams(t *testing.T) {
+	t.Parallel()
+	server := wire.Server{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "a.example"}
+	other := server
+	other.TLSName = "b.example"
+	seen := map[string]bool{}
+	for _, r := range []route{
+		{"ts.net.", []wire.Server{server}}, {"ts.net.", []wire.Server{other}}, {"ts.net.", []wire.Server{server, other}},
+		{"lab.ts.net.", []wire.Server{server}}, {"", []wire.Server{server}},
+	} {
+		if seen[r.partition()] {
+			t.Errorf("%+v shares the partition %q", r, r.partition())
+		}
+		seen[r.partition()] = true
+	}
+	if (route{"", []wire.Server{server}}).partition() != (route{"", []wire.Server{other}}).partition() {
+		t.Error("other default upstreams get another partition")
 	}
 }
 

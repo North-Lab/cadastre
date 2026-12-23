@@ -38,9 +38,8 @@ func storeWith(t *testing.T, changes ...settings.Change) *settings.Store {
 
 // route gives the domain of the rule for a name and the last digits of the addresses to ask.
 func route(store *settings.Store, name wire.Name) string {
-	rule, servers := store.Route(name)
-	domain, _, _ := strings.Cut(rule, " ")
-	text := domain + ":"
+	domain, servers := store.Route(name)
+	text := string(domain) + ":"
 	for _, s := range servers {
 		address := s.Address.Addr().String()
 		text += address[len(address)-1:]
@@ -82,23 +81,6 @@ func TestMostSpecificRuleChoosesTheUpstreams(t *testing.T) {
 	})
 	if got := len(store.Servers()); got != 2 {
 		t.Errorf("%d servers are in use, want 2", got)
-	}
-}
-
-func TestRuleWithOtherUpstreamsIsAnotherRoute(t *testing.T) {
-	t.Parallel()
-	store := storeWith(t, rule(settings.CreateForwardingRule, "r", "ts.net", "2"))
-	first, _ := store.Route("nas.ts.net.")
-	apply(t, store, upstream(settings.CreateUpstream, "4", "d", "192.0.2.4"))
-	if same, _ := store.Route("nas.ts.net."); same != first {
-		t.Errorf("after an unrelated change the route is %q, and was %q", same, first)
-	}
-	apply(t, store, rule(settings.ReplaceForwardingRule, "r", "ts.net", "3"))
-	second, _ := store.Route("nas.ts.net.")
-	apply(t, store, onlyForRules(upstream(settings.ReplaceUpstream, "3", "a", "192.0.2.33")))
-	third, _ := store.Route("nas.ts.net.")
-	if first == second || second == third {
-		t.Errorf("the routes are %q, %q and %q, want three different ones", first, second, third)
 	}
 }
 
