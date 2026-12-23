@@ -30,7 +30,7 @@ func TestNodeWithoutQuorumIsHealthyAndReportsNoLeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(api.Options{Node: node, EmergencyAdminHash: string(hash)})
+	handler := api.New(api.Options{Node: node, EmergencyAdminHash: string(hash), Log: slog.New(slog.DiscardHandler)})
 
 	health := httptest.NewRecorder()
 	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
@@ -99,7 +99,7 @@ func TestTokenCheckOnAnUnreadyNodeTellsStrangersNothing(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
 	request.Header.Set("Authorization", "Bearer x")
 	response := httptest.NewRecorder()
-	api.New(api.Options{Node: node}).ServeHTTP(response, request)
+	api.New(api.Options{Node: node, Log: slog.New(slog.DiscardHandler)}).ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"the node cannot check API tokens now"`) {
 		t.Errorf("got %d: %s", response.Code, response.Body)
 	}

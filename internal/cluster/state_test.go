@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
@@ -28,7 +30,10 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
-var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+var (
+	writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+	origin = audit.Origin{Writer: writer, Route: audit.API}
+)
 
 func newState() *replicatedState {
 	return newReplicatedState(slog.New(slog.DiscardHandler))
@@ -68,7 +73,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	node := openReady(t, dataDir)
 	change := func(c zones.Change) {
 		t.Helper()
-		if _, err := node.ChangeZones(writer, c); err != nil {
+		if _, err := node.ChangeZones(origin, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +81,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
-	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+	if _, err := node.ChangeTokens(origin, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
@@ -156,7 +161,7 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	restore := func(zones, settings, networks, filtering, tokens, updateKeys, identity string) error {
 		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"networks":` + networks + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `,"identity":` + identity + `}`)))
 	}
-	before := state.held()
+	before := state.current()
 	for name, err := range map[string]error{
 		"settings":      restore(goodZones, badSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity),
 		"zones":         restore(badZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity),
@@ -171,13 +176,13 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
 		}
 	}
-	if after := state.held(); !reflect.DeepEqual(after, before) {
+	if after := state.current(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
 	if err := restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodKeys, goodIdentity); err != nil {
 		t.Fatal(err)
 	}
-	after := state.held()
+	after := state.current()
 	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
 		len(after.Networks.Networks) != 1 || after.Networks.Networks[0].ID != "new" ||
@@ -214,7 +219,7 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 
 	replayed := newState()
 	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
-		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil {
+		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil && !errors.As(applied.err, new(*owners.RefusedError)) {
 			t.Errorf("log entry %d: %v", i+1, applied.err)
 		}
 	}
@@ -248,6 +253,10 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Identity)
 		}
 		checkStoredSession(t, from, state.identity)
+		if got := state.audit.Snapshot(); len(got.Entries) == 0 || !reflect.DeepEqual(got, want.Audit) {
+			encoded, _ := json.Marshal(got)
+			t.Errorf("from the %s: %s, want %+v", from, encoded, want.Audit)
+		}
 	}
 }
 
@@ -292,7 +301,7 @@ func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 	state := newState()
 	apply := func(c zones.Change, from owners.Owner) error {
 		t.Helper()
-		return applyEntry(t, state, logEntry{Writer: from, Zones: &c})
+		return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Zones: &c})
 	}
 	old := owners.Owner{}
 	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
@@ -325,7 +334,7 @@ func TestClientAccessFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
 		state := newState()
 		apply := func(c settings.Change, from owners.Owner) error {
 			t.Helper()
-			return applyEntry(t, state, logEntry{Writer: from, Settings: &c})
+			return applyEntry(t, state, logEntry{Origin: audit.Origin{Writer: from}, Settings: &c})
 		}
 		if err := apply(set(settings.CreateClientAccess, "192.0.2.0/24"), owners.Owner{}); err != nil {
 			t.Fatal(err)

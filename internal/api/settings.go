@@ -11,8 +11,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-const clientAccessID = "client-access"
-
 type UpstreamSettings struct {
 	Name             string        `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"quad9" doc:"What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names."`
 	Address          string        `json:"address" example:"9.9.9.9" doc:"The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh."`
@@ -154,5 +152,5 @@ func fromUpstream(u settings.Upstream) Upstream {
 }
 
 func fromClientAccess(a settings.ClientAccess) ClientAccess {
-	return ClientAccess{clientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
+	return ClientAccess{settings.ClientAccessID, ClientAccessSettings{a.AllowedRanges}, fromOwner(a.Owner)}
 }

@@ -23,7 +23,7 @@ func openWithKey(t *testing.T) (*Node, wire.Update) {
 	t.Helper()
 	node := openReady(t, t.TempDir())
 	t.Cleanup(func() { node.Close() })
-	if _, err := node.ChangeZones(writer, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+	if _, err := node.ChangeZones(origin, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}}); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func openWithKey(t *testing.T) (*Node, wire.Update) {
 
 func changeKey(t *testing.T, node *Node, operation updatekeys.Operation, id, secret string) {
 	t.Helper()
-	if _, err := node.ChangeUpdateKeys(writer, updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
+	if _, err := node.ChangeUpdateKeys(origin, updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
 		ID: id, Name: "dhcp", Algorithm: wire.HMACSHA256, Zones: []string{"home.example"},
 	}}, secret); err != nil {
 		t.Fatal(err)

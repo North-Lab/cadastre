@@ -12,8 +12,6 @@ import (
 
 const (
 	filteringTag = "Filtering policies"
-
-	defaultFilteringPolicyID = "default-filtering-policy"
 )
 
 type FilteringPolicySettings struct {
@@ -150,5 +148,5 @@ func fromFilteringPolicy(p filtering.Policy) FilteringPolicy {
 }
 
 func fromDefaultPolicy(d filtering.DefaultPolicy) DefaultFilteringPolicy {
-	return DefaultFilteringPolicy{defaultFilteringPolicyID, d.PolicyID, fromOwner(d.Owner)}
+	return DefaultFilteringPolicy{filtering.DefaultPolicyID, d.PolicyID, fromOwner(d.Owner)}
 }

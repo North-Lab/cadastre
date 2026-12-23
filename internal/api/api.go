@@ -90,6 +90,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerDefaultFilteringPolicy(api, options.Node)
 	registerTokens(api, options.Node)
 	registerUpdateKeys(api, options.Node)
+	registerAudit(api, options.Node)
 	registerIdentity(api, exempt, options.Node, options.Log)
 
 	return api, exempt

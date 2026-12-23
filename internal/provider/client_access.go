@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -130,8 +129,8 @@ func (r *clientAccessResource) takeOver(ctx context.Context) request {
 
 func (r *clientAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "Client access was not imported"
-	if req.ID != clientAccessID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", clientAccessID, req.ID))
+	if err := checkSettingID(clientAccessID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	access, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))

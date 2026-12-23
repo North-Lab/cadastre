@@ -41,6 +41,14 @@ type Step struct {
 type Outcome struct {
 	Code   wire.Code
 	Reason string
+	// NotOwned is set if a takeover would have let the update through.
+	NotOwned *NotOwned
+}
+
+// NotOwned is a record set that an update could not change because of its owner.
+type NotOwned struct {
+	ZoneID, RecordSetID string
+	Refusal             owners.Refusal
 }
 
 func refuse(code wire.Code, reason string, about ...any) *Outcome {
@@ -275,6 +283,44 @@ func (s *Store) ApplyUpdate(writer owners.Owner, limits Limits, u Update) (Outco
 	return Outcome{Code: wire.Success}, nil
 }
 
+// TouchedBy returns the zone of an update, and the IDs of the record sets that
+// the update can make, change or delete, each once and in the same order on every
+// node. It returns none if there is no such zone. An error means that this version
+// cannot read the update.
+func (s *Store) TouchedBy(u Update) (zoneID string, setIDs []string, err error) {
+	parsed, err := parseUpdate(u)
+	if err != nil {
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return "", nil, errors.New(err.Error())
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	z := s.byName[parsed.zone]
+	if z == nil {
+		return "", nil, nil
+	}
+	seen := map[string]bool{}
+	touch := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			setIDs = append(setIDs, id)
+		}
+	}
+	for _, step := range parsed.steps {
+		if held := z.heldAt(step.key); held != nil {
+			for _, recordType := range slices.Sorted(maps.Keys(held.sets)) {
+				if step.Action == wire.DeleteName || recordType == step.recordType {
+					touch(held.sets[recordType].ID)
+				}
+			}
+		}
+		if step.Action == wire.AddValue {
+			touch(step.ID)
+		}
+	}
+	return z.ID, setIDs, nil
+}
+
 func (z *zone) checkPrerequisites(prerequisites []parsedPrerequisite) *Outcome {
 	wanted := map[place][]wire.Data{}
 	for _, p := range prerequisites {
@@ -503,7 +549,11 @@ func (e *edit) own(at place) (*recordSet, *Outcome) {
 		return nil, nil
 	}
 	if err := set.checkWriter(e.writer); err != nil {
-		return nil, refuse(wire.Refused, "%q %s: %s", at.name, at.recordType, err)
+		refusal := refuse(wire.Refused, "%q %s: %s", at.name, at.recordType, err)
+		if refused, ok := errors.AsType[*owners.RefusedError](err); ok {
+			refusal.NotOwned = &NotOwned{e.zone.ID, set.ID, refused.Refusal}
+		}
+		return nil, refusal
 	}
 	if e.remember(at, set) {
 		changing := *set

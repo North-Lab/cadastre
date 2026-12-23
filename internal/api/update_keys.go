@@ -94,7 +94,7 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 	registerProtected(api, described(operation("delete-update-key", http.MethodDelete, keyURL, "Delete an update key", http.StatusNotFound, http.StatusConflict),
 		"The key stops working at once. What it made stays, and a new key of the same name owns that."),
 		func(ctx context.Context, in *UpdateKeyPath) (*struct{}, error) {
-			_, err := node.ChangeUpdateKeys(writerOf(ctx), updatekeys.Change{Operation: updatekeys.DeleteKey, Key: &updatekeys.Key{ID: in.UpdateKeyID}}, "")
+			_, err := node.ChangeUpdateKeys(originOf(ctx), updatekeys.Change{Operation: updatekeys.DeleteKey, Key: &updatekeys.Key{ID: in.UpdateKeyID}}, "")
 			return nil, toHTTP(err)
 		})
 
@@ -105,7 +105,7 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 }
 
 func changeUpdateKey(ctx context.Context, node *cluster.Node, operation updatekeys.Operation, id string, wanted UpdateKeySettings, secret string) (*body[UpdateKey], error) {
-	applied, err := node.ChangeUpdateKeys(writerOf(ctx), updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
+	applied, err := node.ChangeUpdateKeys(originOf(ctx), updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
 		ID: id, Name: wanted.Name, Algorithm: wire.Algorithm(wanted.Algorithm), Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types,
 	}}, secret)
 	if err != nil {

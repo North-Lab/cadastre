@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
@@ -54,7 +55,7 @@ func TestCopiesOfARefusedMessageDoNotFillTheLog(t *testing.T) {
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := node.ChangeUpdateKeys(owners.Owner{Kind: owners.APIToken, Name: "tool"}, updatekeys.Change{
+	if _, err := node.ChangeUpdateKeys(audit.Origin{Writer: owners.Owner{Kind: owners.APIToken, Name: "tool"}}, updatekeys.Change{
 		Operation: updatekeys.CreateKey,
 		Key:       &updatekeys.Key{ID: "k", Name: "dhcp", Algorithm: wire.HMACSHA256, Zones: []string{"home.example"}},
 	}, base64.StdEncoding.EncodeToString(make([]byte, 32))); err != nil {

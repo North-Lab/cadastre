@@ -3,6 +3,7 @@ package updatekeys
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
@@ -145,6 +146,10 @@ func (s *Store) delete(writer owners.Owner, id string) error {
 	}
 	delete(s.byID, id)
 	return nil
+}
+
+func (s *Store) OwnedBy(owner owners.Owner) []Key {
+	return slices.DeleteFunc(s.Keys(), func(k Key) bool { return k.Owner != owner })
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

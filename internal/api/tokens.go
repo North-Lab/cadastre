@@ -73,7 +73,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 			value := tokens.NewValue()
 			wanted := in.Body.toTokens(cluster.NewID())
 			wanted.Hash = access.Hash(value)
-			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
+			applied, err := node.ChangeTokens(originOf(ctx), tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -100,7 +100,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 			Body APITokenSettings
 		}) (*body[APIToken], error) {
 			wanted := in.Body.toTokens(in.TokenID)
-			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.ReplaceToken, Token: &wanted})
+			applied, err := node.ChangeTokens(originOf(ctx), tokens.Change{Operation: tokens.ReplaceToken, Token: &wanted})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -110,13 +110,13 @@ func registerTokens(api huma.API, node *cluster.Node) {
 	registerProtected(api, operation("delete-api-token", http.MethodDelete, tokenURL, "Revoke an API token",
 		"The token stops working at once. A new token of the same name owns what this one did.", http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, in *TokenPath) (*struct{}, error) {
-			_, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.DeleteToken, Token: &tokens.Token{ID: in.TokenID}})
+			_, err := node.ChangeTokens(originOf(ctx), tokens.Change{Operation: tokens.DeleteToken, Token: &tokens.Token{ID: in.TokenID}})
 			return nil, toHTTP(err)
 		})
 
 	registerProtected(api, operation("take-over-api-token", http.MethodPost, takeoverURL, "Become an API token's owner", takeoverText, http.StatusNotFound),
 		func(ctx context.Context, in *TokenPath) (*body[APIToken], error) {
-			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.TakeOverToken, Token: &tokens.Token{ID: in.TokenID}})
+			applied, err := node.ChangeTokens(originOf(ctx), tokens.Change{Operation: tokens.TakeOverToken, Token: &tokens.Token{ID: in.TokenID}})
 			if err != nil {
 				return nil, toHTTP(err)
 			}

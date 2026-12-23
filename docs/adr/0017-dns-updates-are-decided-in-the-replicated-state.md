@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [dns, updates, tsig, security, data-model]
-related: ["#14", "#15", "#22", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
+related: ["#14", "#15", "#19", "#22", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change"]
 supersedes: []
 ---
 
@@ -23,7 +23,7 @@ A DNS update (RFC 2136) is one entry in the Raft log. The node that gets it chec
 
 **A key is limited by zone, and optionally by name and type.** Zones are given by name, so that a key can exist before its zone. A missing list has no limit, and an empty one is refused, because it could mean nothing or everything. Prerequisites are not limited: they show no more than a query does.
 
-**An update key is an owner like an API token** (ADR 0013), with the kind `update-key` and its name in lower case. The entry of an update has the key's ID and no writer. The writer is the key, by the name that it has when the entry is applied, so a rename in between cannot make the two differ. The audit history (#19) must take the writer from there too.
+**An update key is an owner like an API token** (ADR 0013), with the kind `update-key` and its name in lower case. The entry of an update has the key's ID and no writer. The writer is the key, by the name that it has when the entry is applied, so a rename in between cannot make the two differ. The audit history takes the writer from there too (ADR 0016).
 
 ## Where we choose within or beside the RFCs
 

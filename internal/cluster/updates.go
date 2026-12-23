@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/updatekeys"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -50,7 +50,7 @@ func (n *Node) UpdateKeys() (updatekeys.Reader, error) {
 // ChangeUpdateKeys does for the update keys what ChangeZones does for the zones.
 // It encrypts the secret, which is in base64. An empty one keeps the secret that
 // the key has.
-func (n *Node) ChangeUpdateKeys(writer owners.Owner, change updatekeys.Change, secret string) (updatekeys.Change, error) {
+func (n *Node) ChangeUpdateKeys(origin audit.Origin, change updatekeys.Change, secret string) (updatekeys.Change, error) {
 	if change.Key != nil && (change.Operation == updatekeys.CreateKey || secret != "") {
 		key := *change.Key
 		var err error
@@ -62,7 +62,7 @@ func (n *Node) ChangeUpdateKeys(writer owners.Owner, change updatekeys.Change, s
 	if err := change.Check(); err != nil {
 		return updatekeys.Change{}, err
 	}
-	return apply[updatekeys.Change](n, logEntry{Writer: writer, UpdateKeys: &change})
+	return apply[updatekeys.Change](n, logEntry{Origin: origin, UpdateKeys: &change})
 }
 
 // sealFor encrypts a secret for the key that is wanted. If a key that exists has
@@ -140,7 +140,9 @@ func (n *Node) Update(from wire.Update) (UpdateOutcome, error) {
 	if refusal != nil {
 		return UpdateOutcome{*refusal, true}, nil
 	}
-	outcome, err := apply[zones.Outcome](n, logEntry{Update: &signed})
+	outcome, err := apply[zones.Outcome](n, logEntry{
+		Origin: audit.Origin{Route: audit.DNSUpdate, Client: from.Client.Unmap().String()}, Update: &signed,
+	})
 	// Several copies can reach the log before the first one is applied.
 	return UpdateOutcome{outcome, outcome == replayed}, err
 }
