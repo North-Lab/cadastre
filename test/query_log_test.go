@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -86,6 +87,27 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 	}
 }
 
+// fillLog makes the node log more lines of its own than can wait. Unlike the
+// problems of queries, a client that does not use TLS is logged every time.
+func fillLog(t *testing.T, node *harness.Node) {
+	t.Helper()
+	for range 4500 {
+		connection, err := net.Dial("tcp", node.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection.SetDeadline(time.Now().Add(10 * time.Second))
+		_, err = connection.Write([]byte("GET / HTTP/1.0\r\n\r\n"))
+		if err == nil {
+			_, err = io.Copy(io.Discard, connection)
+		}
+		connection.Close()
+		if err != nil {
+			t.Fatalf("the API did not answer while the log was stuck: %v", err)
+		}
+	}
+}
+
 func TestStuckLogReaderDelaysNoQuery(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
@@ -129,6 +151,8 @@ func TestStuckLogReaderDelaysNoQuery(t *testing.T) {
 	if lost == 0 || lost >= all {
 		t.Errorf("%v events are counted as lost", lost)
 	}
+	fillLog(t, node)
+	requireCounted(t, node, "cadastre_log_lines_lost_total")
 	resume()
 	log := node.StopAndReadLog()
 	if logged := len(loggedQueries(t, log)); logged != all-int(lost) {

@@ -39,47 +39,49 @@ func TestStepsOfAQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	const inside, outside = "192.168.1.1", "192.0.2.1"
+	type answered struct {
+		code   wire.Code
+		reason wire.Reason
+	}
+	var (
+		found       = answered{wire.Success, query.FromLocalZone}
+		absent      = answered{wire.NameError, query.FromLocalZone}
+		forwarded   = answered{fromUpstream, forward.FromUpstream}
+		noUpstream  = answered{wire.Refused, forward.NoUpstream}
+		leadsAway   = answered{wire.Success, forward.NoUpstream}
+		unsupported = answered{wire.Refused, wire.Unsupported}
+		denied      = answered{wire.Refused, query.ClientRefused}
+	)
 	for _, test := range []struct {
 		client     string
 		name       wire.Name
 		recordType wire.Type
-		alone      wire.Code
-		forwarding wire.Code
+		alone      answered
+		forwarding answered
 	}{
-		{inside, "home.example.", wire.TypeSOA, wire.Success, wire.Success},
-		{inside, "absent.home.example.", wire.TypeA, wire.NameError, wire.NameError},
-		{inside, "alias.home.example.", wire.TypeA, wire.Success, fromUpstream},
-		{inside, "over.example.", wire.TypeSOA, wire.Success, wire.Success},
-		{inside, "absent.over.example.", wire.TypeA, wire.Refused, fromUpstream},
-		{inside, "over.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
-		{outside, "absent.over.example.", wire.TypeA, wire.Refused, wire.Refused},
-		{inside, "elsewhere.example.", wire.TypeA, wire.Refused, fromUpstream},
-		{inside, "elsewhere.example.", wire.TypeANY, wire.Refused, fromUpstream},
-		{inside, "elsewhere.example.", 64999, wire.Refused, fromUpstream},
-		{inside, "home.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
-		{inside, "home.example.", wire.TypeIXFR, wire.Refused, wire.Refused},
-		{inside, "elsewhere.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
-		{inside, "elsewhere.example.", wire.TypeOPT, wire.Refused, wire.Refused},
-		{inside, "elsewhere.example.", 249, wire.Refused, wire.Refused},
-		{outside, "home.example.", wire.TypeSOA, wire.Refused, wire.Refused},
-		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
+		{inside, "home.example.", wire.TypeSOA, found, found},
+		{inside, "absent.home.example.", wire.TypeA, absent, absent},
+		{inside, "alias.home.example.", wire.TypeA, leadsAway, forwarded},
+		{inside, "over.example.", wire.TypeSOA, found, found},
+		{inside, "absent.over.example.", wire.TypeA, noUpstream, forwarded},
+		{inside, "over.example.", wire.TypeAXFR, unsupported, unsupported},
+		{outside, "absent.over.example.", wire.TypeA, denied, denied},
+		{inside, "elsewhere.example.", wire.TypeA, noUpstream, forwarded},
+		{inside, "elsewhere.example.", wire.TypeANY, noUpstream, forwarded},
+		{inside, "elsewhere.example.", 64999, noUpstream, forwarded},
+		{inside, "home.example.", wire.TypeAXFR, unsupported, unsupported},
+		{inside, "home.example.", wire.TypeIXFR, unsupported, unsupported},
+		{inside, "elsewhere.example.", wire.TypeAXFR, unsupported, unsupported},
+		{inside, "elsewhere.example.", wire.TypeOPT, unsupported, unsupported},
+		{inside, "elsewhere.example.", 249, unsupported, unsupported},
+		{outside, "home.example.", wire.TypeSOA, denied, denied},
+		{outside, "elsewhere.example.", wire.TypeA, denied, denied},
 	} {
-		for enabled, want := range map[bool]wire.Code{false: test.alone, true: test.forwarding} {
-			reason := query.FromLocalZone
-			switch {
-			case test.client == outside:
-				reason = query.ClientRefused
-			case !test.recordType.IsForOneAnswer():
-				reason = wire.Unsupported
-			case test.forwarding == fromUpstream && enabled:
-				reason = forward.FromUpstream
-			case test.forwarding == fromUpstream:
-				reason = forward.NoUpstream
-			}
+		for enabled, want := range map[bool]answered{false: test.alone, true: test.forwarding} {
 			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})
-			if got.Code != want || got.Reason != reason || got.RecursionAvailable != (enabled && test.client == inside) {
-				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s and reason %s", test.client, test.name, test.recordType, enabled, got, want, reason)
+			if got.Code != want.code || got.Reason != want.reason || got.RecursionAvailable != (enabled && test.client == inside) {
+				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s and reason %s", test.client, test.name, test.recordType, enabled, got, want.code, want.reason)
 			}
 		}
 	}
