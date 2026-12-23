@@ -530,3 +530,24 @@ func TestForgerWhoHangsUpIsDelayedToo(t *testing.T) {
 		t.Errorf("after five forged tokens another one answered %s: %s", response.Status(), response.Body)
 	}
 }
+
+// The identity provider is often in a zone that only Cadastre knows.
+func TestNodeFindsTheIdentityProviderInItsOwnZones(t *testing.T) {
+	t.Parallel()
+	provider := harness.NewIdentityProvider(t)
+	provider.URL = strings.Replace(provider.URL, "127.0.0.1", "example.com", 1)
+	config := harness.NewConfig(t)
+	config.Env = provider.Trust()
+	node := harness.Start(t, config)
+	if created, err := node.AdminClient().CreateIdentityProviderWithResponse(t.Context(), mapping(provider)); err != nil || created.JSON201 == nil {
+		t.Fatalf("setting the identity provider: %v, %s", err, created.Body)
+	}
+	token := provider.Token(claims{"groups": []string{"dns_admins"}})
+	if refused := startSession(t, node, token); refused.StatusCode() != http.StatusServiceUnavailable {
+		t.Errorf("without the zone, a login answers %s: %s", refused.Status(), refused.Body)
+	}
+	node.RequireLogged("example.com has no address")
+	zone := createZone(t, node, client.ZoneSettings{Name: "example.com"})
+	createRecordSet(t, node, zone.Id, recordSet("example.com", "A", 60, "127.0.0.1"))
+	mustStartSession(t, node, token)
+}

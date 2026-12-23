@@ -1,6 +1,7 @@
-// Package filtering holds the filtering policies, and which of them the clients
-// in no client group have. It is part of the replicated state, so the same
-// changes in the same order give the same rules on every node.
+// Package filtering holds the filtering policies, the subscriptions to the
+// blocklists that they use, and which policy the clients in no client group have.
+// It is part of the replicated state, so the same changes in the same order give
+// the same rules on every node.
 package filtering
 
 import (
@@ -31,6 +32,7 @@ type Policy struct {
 	Block         []string      `json:"block,omitempty"`
 	Allow         []string      `json:"allow,omitempty"`
 	BlockedAnswer BlockedAnswer `json:"blocked_answer"`
+	BlocklistIDs  []string      `json:"blocklist_ids,omitempty"`
 	// Owner, here and below, is the only one who may change the object.
 	Owner owners.Owner `json:"owner,omitzero"`
 }
@@ -40,7 +42,7 @@ func (p Policy) Keys() (id, name string) { return p.ID, p.Name }
 func (p Policy) OwnedBy() owners.Owner   { return p.Owner }
 
 func (p Policy) SameSettings(o Policy) bool {
-	return slices.Equal(p.Block, o.Block) && slices.Equal(p.Allow, o.Allow) && p.BlockedAnswer == o.BlockedAnswer
+	return slices.Equal(p.BlocklistIDs, o.BlocklistIDs) && slices.Equal(p.Block, o.Block) && slices.Equal(p.Allow, o.Allow) && p.BlockedAnswer == o.BlockedAnswer
 }
 
 func (p Policy) WithOwner(owner owners.Owner) Policy {
@@ -60,6 +62,9 @@ type Reader interface {
 	Policy(id string) (Policy, error)
 	DefaultPolicy() DefaultPolicy
 	RulesFor(client netip.Addr) *Rules
+	Blocklists() []Blocklist
+	Blocklist(id string) (Blocklist, error)
+	Subscriptions() ([]Blocklist, <-chan struct{})
 }
 
 // Groups says which client groups there are.
@@ -75,17 +80,20 @@ type Store struct {
 	held   state
 	// rules has those of each policy by its ID.
 	rules map[string]*Rules
+	// changed is closed and replaced at every change.
+	changed chan struct{}
 }
 
-// state is everything as it was written. Its collection is never changed in
+// state is everything as it was written. Its collections are never changed in
 // place, so a copy is a state of its own.
 type state struct {
-	policies objects.Collection[Policy]
+	policies   objects.Collection[Policy]
+	blocklists objects.Collection[Blocklist]
 	// fallback is nil while clients in no group are not filtered.
 	fallback *DefaultPolicy
 }
 
-func NewStore(groups Groups) *Store { return &Store{groups: groups} }
+func NewStore(groups Groups) *Store { return &Store{groups: groups, changed: make(chan struct{})} }
 
 func (s *Store) read() state {
 	s.mu.RLock()
@@ -141,15 +149,18 @@ func (s *Store) RulesFor(client netip.Addr) *Rules {
 type Snapshot struct {
 	Policies      []Policy       `json:"filtering_policies,omitempty"`
 	DefaultPolicy *DefaultPolicy `json:"default_filtering_policy,omitempty"`
+	Blocklists    []Blocklist    `json:"blocklists,omitempty"`
 }
 
 // IsZero leaves an empty snapshot out of the JSON, which versions from before
 // there was filtering can then read.
-func (s Snapshot) IsZero() bool { return len(s.Policies) == 0 && s.DefaultPolicy == nil }
+func (s Snapshot) IsZero() bool {
+	return len(s.Policies)+len(s.Blocklists) == 0 && s.DefaultPolicy == nil
+}
 
 func (s *Store) Snapshot() Snapshot {
 	held := s.read()
-	return Snapshot{held.policies, held.fallback}
+	return Snapshot{held.policies, held.fallback, held.blocklists}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The client groups are
@@ -158,6 +169,9 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) PrepareRestore(snapshot Snapshot, groups []networks.ClientGroup) (replace func(), err error) {
 	restored := state{fallback: snapshot.DefaultPolicy}
 	if restored.policies, err = objects.Collect(snapshot.Policies); err != nil {
+		return nil, err
+	}
+	if restored.blocklists, err = objects.Collect(snapshot.Blocklists); err != nil {
 		return nil, err
 	}
 	rules, err := restored.compile()
@@ -172,8 +186,15 @@ func (s *Store) PrepareRestore(snapshot Snapshot, groups []networks.ClientGroup)
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.held, s.rules = restored, rules
+		s.replace(restored, rules)
 	}, nil
+}
+
+// replace needs the lock.
+func (s *Store) replace(held state, rules map[string]*Rules) {
+	s.held, s.rules = held, rules
+	close(s.changed)
+	s.changed = make(chan struct{})
 }
 
 func invalid(field, reason string) error { return problem.New(problem.Invalid, field, reason) }

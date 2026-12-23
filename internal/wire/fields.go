@@ -2,6 +2,7 @@ package wire
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"codeberg.org/miekg/dns"
@@ -78,4 +79,16 @@ func (d Data) SRV() (priority, weight, port uint16, target Name) {
 func (d Data) CAA() (flags uint8, tag, value string) {
 	rr := d.rr.(*dns.CAA)
 	return rr.Flag, rr.Tag, rr.Value
+}
+
+// Address returns the address of an A or AAAA record.
+func (d Data) Address() (address netip.Addr, ok bool) {
+	switch rr := d.rr.(type) {
+	case *dns.A:
+		return rr.Addr, true
+	case *dns.AAAA:
+		return rr.Addr, true
+	default:
+		return netip.Addr{}, false
+	}
 }

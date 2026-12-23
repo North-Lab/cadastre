@@ -39,3 +39,13 @@ A client has one filtering policy: that of the client group with the most specif
 - **Every CNAME target in an upstream's answer is checked**, and a blocked one blocks the answer. An allow entry for the question skips this check, so allowing a name is enough to make it work. An allow entry for a target covers only that target, and the check goes on behind it. Otherwise, allowing a shared name, such as a CDN's, would allow everything that any name reaches through it. For a single name, any allow entry wins over any block entry.
 - **A blocked NXDOMAIN has the same exception as an upstream's.** It becomes "no data" when a local zone or an allow entry has a name below it.
 - **Blocked answers live for 10 seconds**, so that an allow entry fixes a false positive almost at once. Those without a record come with a made-up SOA, or clients would ask again every time.
+- **A domain in a blocklist covers everything below it**, in every format, as a policy's own entries do. A hosts file means only the exact names, but trackers use many names below one domain. A name with a single label, such as `local`, is not taken from a list, because hosts files have such names for other reasons and it would block everything below it.
+
+## Blocklists
+
+A policy has the IDs of its blocklists, which several policies can share. Each node downloads every list for itself (ADR 0003), and a new version replaces the old one between two queries.
+
+- **The last good copy stays in use until a better one is there.** A version is refused if it is empty, has no domain that Cadastre understands, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half the domains of the last copy. Blocking too little for a while is safer than a list that suddenly blocks nothing or ends the process.
+- **Another URL makes it another list.** Its size is not compared with the old one, whose copy stays in use until the first download works. That is also how someone accepts a list that really became small, on every node at once: the part of a URL after `#` is never sent, so any change there is enough.
+- **The node loads its copies before it answers its first query**, so a restart lets nothing through.
+- **The node resolves its own lookups through the local zones and the upstreams, without filtering.** Otherwise a list that blocks its own host could never be corrected. The same resolver finds the identity provider (ADR 0014).

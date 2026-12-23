@@ -25,9 +25,11 @@
 {"id":"g2","name":"free","address_ranges":["198.51.100.0/24"],"owner":{"kind":"api-token","name":"tofu"}},
 {"id":"g1","name":"tv","network_ids":["n1"],"address_ranges":["192.0.2.9/32"],"filtering_policy_id":"p1","owner":{"kind":"api-token","name":"tofu"}}
 ]},"filtering":{"filtering_policies":[
-{"id":"p2","name":"light","block":["ads.example"],"blocked_answer":"zero-address","owner":{"kind":"api-token","name":"tofu"}},
+{"id":"p2","name":"light","block":["ads.example"],"blocked_answer":"zero-address","blocklist_ids":["l1"],"owner":{"kind":"api-token","name":"tofu"}},
 {"id":"p1","name":"strict","block":["Ads.example",".","xn--bcher-kva.example."],"allow":["good.ads.example"],"blocked_answer":"nxdomain","owner":{"kind":"api-token","name":"tofu"}}
-],"default_filtering_policy":{"filtering_policy_id":"p2","owner":{"kind":"emergency-admin","name":"admin"}}},
+],"default_filtering_policy":{"filtering_policy_id":"p2","owner":{"kind":"emergency-admin","name":"admin"}},"blocklists":[
+{"id":"l1","name":"ads","url":"https://lists.example/ads.txt#2","owner":{"kind":"api-token","name":"tofu"}}
+]},
 "api_tokens":[
 {"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"},
 {"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}

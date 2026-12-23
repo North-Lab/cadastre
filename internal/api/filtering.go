@@ -21,6 +21,7 @@ type FilteringPolicySettings struct {
 	Block         []string `json:"block" required:"false" nullable:"false" example:"[\"ads.example.com\"]" doc:"Domains to block. Each covers the domain and everything below it."`
 	Allow         []string `json:"allow" required:"false" nullable:"false" example:"[\"good.ads.example.com\"]" doc:"Domains never to block. Each covers the domain and everything below it, and wins over every block entry."`
 	BlockedAnswer string   `json:"blocked_answer" required:"false" nullable:"false" default:"zero-address" enum:"zero-address,nxdomain" doc:"What a blocked name answers: zero-address is 0.0.0.0 or ::, and no data for other types. With nxdomain the name does not exist."`
+	BlocklistIDs  []string `json:"blocklist_ids" required:"false" nullable:"false" doc:"The IDs of the blocklists whose domains to block. Each covers the domain and everything below it, and an allow entry wins over it."`
 }
 
 type FilteringPolicy struct {
@@ -55,7 +56,7 @@ func registerFilteringPolicies(api huma.API, node *cluster.Node) {
 	)
 	change := func(ctx context.Context, operation filtering.Operation, id string, wanted FilteringPolicySettings) (*body[FilteringPolicy], error) {
 		return changeWith(ctx, node.ChangeFiltering, filtering.Change{Operation: operation, Policy: &filtering.Policy{
-			ID: id, Name: wanted.Name, Block: wanted.Block, Allow: wanted.Allow, BlockedAnswer: filtering.BlockedAnswer(wanted.BlockedAnswer),
+			ID: id, Name: wanted.Name, Block: wanted.Block, Allow: wanted.Allow, BlockedAnswer: filtering.BlockedAnswer(wanted.BlockedAnswer), BlocklistIDs: wanted.BlocklistIDs,
 		}}, func(c filtering.Change) FilteringPolicy { return fromFilteringPolicy(*c.Policy) })
 	}
 
@@ -146,7 +147,7 @@ func registerDefaultFilteringPolicy(api huma.API, node *cluster.Node) {
 }
 
 func fromFilteringPolicy(p filtering.Policy) FilteringPolicy {
-	return FilteringPolicy{p.ID, FilteringPolicySettings{p.Name, listed(p.Block), listed(p.Allow), string(p.BlockedAnswer)}, fromOwner(p.Owner)}
+	return FilteringPolicy{p.ID, FilteringPolicySettings{p.Name, listed(p.Block), listed(p.Allow), string(p.BlockedAnswer), listed(p.BlocklistIDs)}, fromOwner(p.Owner)}
 }
 
 func fromDefaultPolicy(d filtering.DefaultPolicy) DefaultFilteringPolicy {

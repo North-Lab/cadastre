@@ -12,15 +12,18 @@ import (
 	"net/http"
 	"net/netip"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/api"
+	"github.com/North-Lab/cadastre/internal/blocklists"
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/forward"
+	"github.com/North-Lab/cadastre/internal/lookup"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -96,8 +99,15 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	}
 	defer func() { err = errors.Join(err, node.Close()) }()
 
+	dnsContext, stopDNS := context.WithCancel(ctx)
+	elsewhere := forward.New(dnsContext, upstreamsOf(node), log)
+	transport := lookup.Transport(ownResolver(node, elsewhere))
+	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
+
 	server := &http.Server{
-		Handler:           api.New(api.Options{Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
+		Handler: api.New(api.Options{
+			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Transport: transport,
+		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -111,12 +121,11 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		go func() { stopped <- fmt.Errorf("the API stopped: %w", server.ServeTLS(listener, "", "")) }()
 	}
 
-	dnsContext, stopDNS := context.WithCancel(ctx)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, log); err != nil {
+		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, elsewhere, lists, log); err != nil {
 			stopped <- err
 		}
 	})
@@ -138,7 +147,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 // serveDNS answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, log *slog.Logger) error {
+func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, elsewhere *forward.Answerer, lists *blocklists.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if err != nil {
@@ -157,9 +166,14 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		return err
 	}
 
+	defer lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	answer := query.Handler(settings, zones, filter, forward.New(ctx, settings.Servers, log))
+	// Queries wait for this too, or blocked names would be answered at first.
+	if err := lists.Start(ctx, filter); err != nil {
+		return fmt.Errorf("data_dir: %w", err)
+	}
+	answer := query.Handler(settings, zones, filter, lists, elsewhere)
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())
@@ -171,4 +185,26 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		stop()
 	}
 	return err
+}
+
+// upstreamsOf has none until the node has loaded its state.
+func upstreamsOf(node *cluster.Node) func() []wire.Server {
+	return func() []wire.Server {
+		settings, err := node.Settings()
+		if err != nil {
+			return nil
+		}
+		return settings.Servers()
+	}
+}
+
+// ownResolver answers the node's own questions, once it has loaded its state.
+func ownResolver(node *cluster.Node, elsewhere *forward.Answerer) wire.Handler {
+	return func(q wire.Query) wire.Response {
+		zones, err := node.Zones()
+		if err != nil {
+			return wire.Response{Code: wire.ServerFailure}
+		}
+		return query.Unfiltered(zones, elsewhere)(q)
+	}
 }

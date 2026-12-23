@@ -235,16 +235,23 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 	}
 }
 
+// storedLists stands for what a node downloaded.
+type storedLists struct{}
+
+func (storedLists) Domains(id string) filtering.Domains {
+	return map[string]filtering.Domains{"l1": {"other.": true}}[id]
+}
+
 func checkStoredRules(t *testing.T, from string, store filtering.Reader) {
 	t.Helper()
 	for client, want := range map[string][3]filtering.Verdict{
 		"2001:db8::1":  {filtering.Blocked, filtering.Allowed, filtering.Blocked},
 		"192.0.2.9":    {filtering.Blocked, filtering.Allowed, filtering.Blocked},
 		"198.51.100.1": {filtering.Unlisted, filtering.Unlisted, filtering.Unlisted},
-		"10.0.0.1":     {filtering.Blocked, filtering.Blocked, filtering.Unlisted},
+		"10.0.0.1":     {filtering.Blocked, filtering.Blocked, filtering.Blocked},
 	} {
 		rules := store.RulesFor(netip.MustParseAddr(client))
-		if got := [3]filtering.Verdict{rules.Judge("x.ads.example."), rules.Judge("good.ads.example."), rules.Judge("other.")}; got != want {
+		if got := [3]filtering.Verdict{rules.Judge("x.ads.example.", storedLists{}), rules.Judge("good.ads.example.", storedLists{}), rules.Judge("other.", storedLists{})}; got != want {
 			t.Errorf("from the %s, %s gets %v, want %v", from, client, got, want)
 		}
 	}

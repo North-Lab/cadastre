@@ -133,7 +133,7 @@ People log in with an identity provider that speaks OpenID Connect and offers th
 | `-url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. |
 | `-ca-certificate-file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust for the API. Without it, the command trusts what the system trusts. |
 
-**The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address with the resolver of the machine that it runs on.
+**The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address in its own zones or through its [upstreams](#forward-other-names), so it needs an upstream for a provider with a public name. Your computer uses its own resolver.
 
 **Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, and a session whose groups have no role left can only log out. A change of someone's groups at the provider applies only at their next login.
 
@@ -243,7 +243,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a network, a client group, a filtering policy, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a network, a client group, a filtering policy, a blocklist, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -310,7 +310,7 @@ Devices often ask over IPv6 from a public address. If yours do, add your network
 
 ## Filter by client group
 
-A filtering policy says which names to block, a client group says who gets that policy, and a network is an address range with a name, which groups can use:
+A filtering policy says which names to block, itself or with [blocklists](#subscribe-to-blocklists), a client group says who gets that policy, and a network is an address range with a name, which groups can use:
 
 ```sh
 curl --user admin --json '{"name": "lan", "address_range": "192.168.1.0/24"}' $api/networks
@@ -343,9 +343,40 @@ curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/defa
 
 **Tailscale.** A subnet router forwards queries from the tailnet with its own LAN address, unless you turned that off (`--snat-subnet-routes=false`). Cadastre then sees all those devices as that one address: they share the policy of the router's group, and no group can tell them apart. Clients that reach a node over the tailnet directly, because the node runs Tailscale itself, keep their own addresses from `100.64.0.0/10`, and can have groups of their own.
 
+## Subscribe to blocklists
+
+Create a blocklist with the address of a list, then give its ID to the policies that should block what it has:
+
+```sh
+curl --user admin --json '{"name": "ads", "url": "https://lists.example.com/ads.txt"}' $api/blocklists
+curl --user admin -X PUT --json '{"name": "family", "blocklist_ids": ["BLOCKLIST_ID"], "allow": ["good.ads.example.net"]}' $api/filtering-policies/POLICY_ID
+```
+
+Like every `PUT`, the second one replaces all the settings. Several policies can have the same list, and a policy can have several lists. An allow entry of the policy wins over every list. A list cannot be deleted while a policy has it.
+
+**Formats.** A list can have one domain on each line, be a hosts file, or have adblock rules of the form `||example.com^`. In each, a name covers the domain and everything below it. In a hosts file, only names with the address `0.0.0.0`, `::`, or a loopback address count. Any other line is skipped and counted, such as other adblock rules, exceptions (`@@`), wildcards, and names without a dot.
+
+**Updates.** Each node downloads every list for itself, as soon as you create it and then every 6 hours, and asks only for what has changed. After a failure it tries again in a minute, then waits twice as long each time, up to an hour. A new version takes effect at once, while queries go on. To check a list now, on the node that you ask:
+
+```sh
+curl --user admin -X POST $api/blocklists/BLOCKLIST_ID/download
+```
+
+**A bad update is rejected**, and the last good copy stays in use. That is one that does not arrive whole, has no domains, is larger than 64 MiB, has more than 2,000,000 domains, or has less than half as many domains as the copy in use. If a list really became that small, change its `url`, which makes it another list. A `#` and any text at the end is enough, such as `https://lists.example.com/ads.txt#2`. The old copy stays in use until the first download from the new address.
+
+**Restarts.** The copies are in `blocklists` in `data_dir`. A node loads them before it answers its first query, and needs no internet for that. Until a list was downloaded once, it blocks nothing.
+
+**Status.** Each node reports what it has of every list: the version, which is the SHA-256 of the file, the number of domains and of skipped lines, and why the last check failed, if it did:
+
+```sh
+curl --user admin $api/blocklist-status
+```
+
+**Addresses.** The node finds the host of a list in its own zones or through its [upstreams](#forward-other-names), never with the resolver of its machine, so it needs an upstream for a public list. Filtering does not apply to that. An `https` list needs a certificate that the system trusts, and is never fetched from an `http` address that it redirects to. A `url` cannot have a user name or a password.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, networks, client groups, filtering policies, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -445,7 +476,7 @@ resource "cadastre_client_access" "lab" {
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
 
-**[Filtering](#filter-by-client-group)** has four resources. The order of `network_ids`, `address_ranges`, `block` and `allow` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
+**[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
 ```hcl
 resource "cadastre_network" "lan" {
@@ -457,11 +488,21 @@ resource "cadastre_network" "lan" {
   }
 }
 
+resource "cadastre_blocklist" "ads" {
+  name = "ads"
+  url  = "https://lists.example.com/ads.txt"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "cadastre_filtering_policy" "family" {
   name           = "family"
   block          = ["ads.example.net"]
   allow          = ["good.ads.example.net"]
   blocked_answer = "nxdomain"
+  blocklist_ids  = [cadastre_blocklist.ads.id]
 
   lifecycle {
     create_before_destroy = true
@@ -482,7 +523,7 @@ resource "cadastre_default_filtering_policy" "this" {
 
 There is only one default policy, so use one block for it. Deleting that block leaves clients in no group unfiltered.
 
-`create_before_destroy` lets one apply take a network or a policy out of a group and delete it. Without it, OpenTofu deletes first, which is refused while the group has it. To move a range from one group to another, apply its removal first, because OpenTofu may otherwise change the other group first, which is refused.
+`create_before_destroy` lets one apply take a network or a policy out of a group, or a blocklist out of a policy, and delete it. Without it, OpenTofu deletes first, which is refused while something has it. To move a range from one group to another, apply its removal first, because OpenTofu may otherwise change the other group first, which is refused.
 
 **API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
 
@@ -536,15 +577,16 @@ tofu import cadastre_client_access.lab client-access
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
+tofu import cadastre_blocklist.ads ads
 tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
