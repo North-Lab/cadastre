@@ -39,6 +39,9 @@ You supply every secret that a node needs to start. Cadastre never generates or 
    [metrics]
    listen = ["192.0.2.1:9153"]
 
+   [snapshots]
+   directory = "/var/backups/cadastre"
+
    [emergency_admin]
    password_hash_file = "/etc/cadastre/admin.hash"
    ```
@@ -51,7 +54,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required except `metrics.listen` and `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `metrics.listen`, `cluster.address` and `snapshots.directory`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -63,6 +66,7 @@ Every setting is required except `metrics.listen` and `cluster.address`, and eve
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
 | `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
+| `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
 ## Run three nodes
@@ -127,11 +131,63 @@ Removing a node does not protect against someone who has stolen its disk with th
 
 ## The encryption key
 
-A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
+A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`. A [snapshot](#restore-a-snapshot) with update keys needs the same key.
 
 To change the key of a node that never made a join token, while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without secrets to decrypt accepts any key.
 
-Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed.
+Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes) whose key is such a secret and cannot be made again. The encryption key can then no longer be changed in place. A snapshot leaves the CA out, so you can build the cluster again with another key: delete every update key, take a snapshot, [restore it](#restore-a-snapshot) with a bootstrap file that has the new key, and create the update keys again.
+
+## Take snapshots
+
+A snapshot is one file with everything that the cluster agrees on: zones, settings, owners, credentials and the audit history. A new cluster can start from it. It does not have the cache, downloaded blocklists, logs, the bootstrap file, or the files that this one names.
+
+Each node with a `snapshots.directory` in its [bootstrap file](#the-bootstrap-file) takes one every 24 hours and keeps the last 7. The first comes as soon as the node runs. Give at least two nodes a directory, and copy the files to another machine, because a snapshot on the disk that broke is no help. To choose another schedule for all nodes, with up to 8784 hours between snapshots and up to 1000 kept:
+
+```sh
+curl --user admin -X PUT --json '{"interval_hours": 6, "keep": 28}' $api/snapshot-schedule
+```
+
+With `"interval_hours": 0` there are no scheduled snapshots. `DELETE` on the same address brings the first schedule back. Like client access, the schedule [belongs](#owners) to whoever sets it.
+
+To take one now, before an upgrade for example, use either of these. The node that you ask writes it to its own directory. The schedule never deletes it, so delete it yourself:
+
+```sh
+cadastre snapshot
+curl --user admin -X POST $api/snapshots
+```
+
+The first needs [a login](#log-in-as-yourself). `GET /v1/snapshots` lists what the node that answers has. Snapshots have no owner and no entry in the audit history.
+
+The node answers queries as usual meanwhile. A file gets its name, such as `cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot`, only once it is whole and on disk, so you can copy any `.snapshot` file at any time. The node goes by the name: it never deletes a file that you renamed, or one of another node.
+
+**Protect the files.** The secrets of update keys in them are encrypted with [the encryption key](#the-encryption-key), and API tokens and sessions are only hashes. Everything else can be read, such as your zones and who changed what. Only the user of the service can read the files at first. Keep the encryption key somewhere else, but keep it: a snapshot with update keys cannot be restored without it.
+
+**If a scheduled snapshot fails,** because the disk is full for example, the node logs `a scheduled snapshot failed` with the reason and tries again every 5 minutes. It deletes old ones only after a new one succeeded. `last_error` in `GET /v1/snapshots` has the reason too. Let your monitoring watch both of these [metrics](#metrics), because a node that is off reports no failure. The second one is for a snapshot every 24 hours:
+
+```promql
+cadastre_snapshot_failed == 1
+time() - cadastre_snapshot_scheduled_timestamp_seconds > 2 * 24 * 3600
+```
+
+## Restore a snapshot
+
+Restoring makes a new cluster of one node, which others can then join. Use it when the whole cluster is lost, or to go back to an earlier state. If only one node is lost, [join another](#run-three-nodes) instead.
+
+1. Stop every node of the old cluster that still runs. They cannot connect to the new one, but they would go on answering DNS from the old state.
+2. Write a [bootstrap file](#the-bootstrap-file), or take that of an old node. `encryption_key_file` must have the key of the old cluster. `data_dir` must be empty or missing, so move an old one away. `node.id` and the addresses can be the old ones or others.
+3. Restore, as the user that the service runs as, and start the node:
+
+   ```sh
+   cadastre restore /var/backups/cadastre/cadastre-dns-1-20270101T120000.000Z-scheduled.snapshot
+   cadastre serve
+   ```
+
+   `-bootstrap FILE`, before the snapshot, names a bootstrap file elsewhere.
+4. Empty the `data_dir` of each other node, and [join it](#run-three-nodes) with a new join token.
+
+API tokens, update keys, sessions and the history work as they did when the snapshot was taken. Whatever was changed later is gone, so a token that you revoked after that works again: revoke it once more. The emergency admin's password comes from the bootstrap file. Old join tokens do not work.
+
+The command checks the whole snapshot before it writes anything. It refuses one that is damaged, that a newer version of Cadastre took in a form that this one cannot read, or whose secrets need another encryption key. If it is interrupted, run it again.
 
 ## Renew the certificate
 
@@ -629,7 +685,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, the snapshot schedule, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -779,6 +835,15 @@ resource "cadastre_query_log" "lab" {
 }
 ```
 
+**The [snapshot schedule](#take-snapshots)** takes `interval_hours` and `keep`, both required. There is only one of it too, and deleting its block brings the first schedule back:
+
+```hcl
+resource "cadastre_snapshot_schedule" "lab" {
+  interval_hours = 6
+  keep           = 28
+}
+```
+
 **[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
 ```hcl
@@ -902,6 +967,7 @@ tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_query_log.lab query-log
+tofu import cadastre_snapshot_schedule.lab snapshot-schedule
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
@@ -944,6 +1010,8 @@ Two upstreams can have the same server, under two names. A question then counts 
 | `cadastre_blocklist_downloaded_timestamp_seconds{blocklist}` | When it was downloaded. |
 | `cadastre_blocklist_checked_timestamp_seconds{blocklist}`, `cadastre_blocklist_check_failed{blocklist}` | When the list was last checked since the start, and 1 if that failed. |
 | `cadastre_changes_total{object,route,result}` | New entries of the [audit history](#see-who-changed-what), `applied` or `refused`, by the kind of object. Logins of the emergency admin are among them. |
+| `cadastre_snapshot_failed` | 1 if the last [scheduled snapshot](#take-snapshots) of the node failed. Only a node with a `snapshots.directory` has this and the next one. |
+| `cadastre_snapshot_scheduled_timestamp_seconds` | When the node took its latest scheduled snapshot. |
 | `cadastre_node_ready` | 1 once the node has loaded its state. |
 | `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
 | `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
@@ -1000,4 +1068,4 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 
 ## Logs
 
-The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

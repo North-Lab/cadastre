@@ -1,9 +1,8 @@
 // Package settings holds which upstreams a cluster asks for names it does not
 // hold, how long it may use their answers, which clients may ask it anything,
 // how much audit history it keeps, whether it logs queries, and when it takes
-// snapshots. It is part of the
-// replicated state, so the same changes in the same order give the same settings
-// on every node.
+// snapshots. It is part of the replicated state, so the same changes in the same
+// order give the same settings on every node.
 package settings
 
 import (

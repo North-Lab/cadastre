@@ -42,6 +42,10 @@ _Avoid_: internal CA, root certificate
 A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
 _Avoid_: backup, dump, export
 
+**Snapshot schedule**:
+How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. One you ask for is a requested snapshot, and is kept until you delete it.
+_Avoid_: backup job, rotation, retention policy
+
 **Virtual IP**:
 An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.
 _Avoid_: VIP, floating IP, failover address
