@@ -150,9 +150,19 @@ func (n *Node) StartAgain() {
 }
 
 // StartUnready starts a stopped node again and returns once its API listens.
+// The node does not say yet where it listens for the rest, so it keeps its
+// addresses for DNS and metrics.
 func (n *Node) StartUnready() {
 	n.t.Helper()
+	dns, metrics := n.DNSAddresses, n.MetricsAddresses
+	if len(dns) > 0 {
+		n.Config.Set("dns.listen", dns)
+	}
+	if len(metrics) > 0 {
+		n.Config.Set("metrics.listen", metrics)
+	}
 	n.startUntil("API listening")
+	n.DNSAddresses, n.MetricsAddresses = dns, metrics
 }
 
 func (n *Node) startUntil(message string) {
@@ -292,6 +302,20 @@ func (n *Node) URL() string { return "https://" + n.Address }
 // for 127.0.0.1 wherever the node listens. It opens a new connection for every request.
 func (n *Node) HTTPClient() *http.Client {
 	n.t.Helper()
+	return n.httpClient(&http.Transport{DisableKeepAlives: true})
+}
+
+// PersistentHTTPClient is an HTTPClient that keeps up to so many idle connections
+// for its next requests, as tools do.
+func (n *Node) PersistentHTTPClient(connections int) *http.Client {
+	n.t.Helper()
+	web := n.httpClient(&http.Transport{MaxIdleConnsPerHost: connections})
+	n.t.Cleanup(web.CloseIdleConnections)
+	return web
+}
+
+func (n *Node) httpClient(transport *http.Transport) *http.Client {
+	n.t.Helper()
 	certificate, err := os.ReadFile(n.Config.Path("tls.crt"))
 	if err != nil {
 		n.t.Fatal(err)
@@ -300,10 +324,8 @@ func (n *Node) HTTPClient() *http.Client {
 	if !roots.AppendCertsFromPEM(certificate) {
 		n.t.Fatal("no certificate in tls.crt")
 	}
-	return &http.Client{
-		Timeout:   deadline,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}, DisableKeepAlives: true},
-	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+	return &http.Client{Timeout: deadline, Transport: transport}
 }
 
 // StopReadingLog leaves the node's standard error unread, as a stuck log
