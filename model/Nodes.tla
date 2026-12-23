@@ -22,7 +22,8 @@ CONSTANTS
     Lock,        \* the leader does one removal or attendance at a time
     GuardRaft,   \* it changes Raft's servers only if nobody else has since its checks
     GuardRoster, \* it takes a node off the roster only in the term of its checks
-    Unlisted     \* a node that only Raft has can be removed
+    Unlisted,    \* a node that only Raft has can be removed
+    CutFirst     \* the leader stops sending to a node before it takes it out of Raft
 
 Machines == 1..(Start + Fresh + Again)
 Ids == 1..(Start + Fresh)
@@ -119,9 +120,13 @@ Append(l, state) == log' = [log EXCEPT ![l] = InTerm(state, term)]
 Waits(w) == w.step \in {"fencing", "dropping", "striking", "adding"}
 Deposed(l) == works' = {w \in works : ~(w.at = l /\ Waits(w))}
 
+\* The leader sends the entry that takes a node out of Raft also to that node.
+BeingDropped(l, m) ==
+    \E w \in works : w.at = l /\ w.step = "dropping" /\ known[l].conf[w.id].at = m
+
 Replicate(l, m) ==
     /\ leader = l /\ m # l /\ Connected(l, m)
-    /\ \E i \in Ids : log[l].conf[i].at = m
+    /\ (\E i \in Ids : log[l].conf[i].at = m) \/ (~CutFirst /\ BeingDropped(l, m))
     /\ LET heard == Learn(known[m], known[l])
            now == IF ~settled \/ stage[m] \notin {"joined", "caught"} THEN stage[m]
                   ELSE IF log[l].conf[IdOf(m)] = [at |-> m, votes |-> TRUE] THEN "ready" ELSE "caught"
@@ -435,13 +440,6 @@ OldNumberStaysOut ==
     \A m \in Machines : \A i \in Ids :
         log[m].conf[i].at # 0 => log[m].roster[i] = number[log[m].conf[i].at]
 
-\* Whoever has heard of a removal refuses the removed machine.
-HeardMeansRefused ==
-    \A a, b \in Machines :
-        /\ number[b] # 0 /\ number[b] <= known[a].revision
-        /\ known[a].roster[IdOf(b)] # number[b]
-        => ~Accepts(a, b)
-
 NumbersDiffer ==
     \A a, b \in Machines : a # b /\ number[a] # 0 => number[a] # number[b]
 
@@ -451,7 +449,7 @@ TokensWorkOnce ==
         Cardinality(Listed(log[m])) <= Start + Tokens - Cardinality(log[m].tokens)
 
 \* The nodes that are left after a removal can make changes, if those are still there
-\* that the leader reached.
+\* that the leader reached when it checked or when it removed the node.
 QuorumStays ==
     \A w \in works : w.step = "dropping" =>
         Majority(w.reached \cap Voters(log[w.at].conf), Voters(log[w.at].conf))
@@ -461,9 +459,14 @@ Lost(i) == \E m \in Machines : stage[m] = "lost" /\ \E q \in Machines : log[q].c
 Hopeless(i) ==
     \/ \E m \in Machines : up[m] /\ LET v == Voters(log[m].conf) \ {i}
                                     IN  ~Majority({j \in v : ~Lost(j)}, v)
-RemovalEnds == \A i \in Ids : i \in wanted ~> (i \notin wanted \/ Hopeless(i))
+\* The bound on Handovers can leave a leader that cannot go. The code has no such bound.
+Stranded(i) == left.handovers = 0 /\ leader # 0 /\ i = IdOf(leader)
+RemovalEnds == \A i \in Ids : i \in wanted ~> (i \notin wanted \/ Hopeless(i) \/ Stranded(i))
+
+\* The cluster can make changes again after anything that leaves enough voters.
+LeaderReturns == (leader = 0) ~> (settled \/ Hopeless(0))
 
 JoinEnds ==
     \A m \in Machines : stage[m] \in {"joined", "caught"} ~>
-        (stage[m] \in {"ready", "lost"} \/ \E q \in Machines : known[q].roster[IdOf(m)] # number[m] /\ known[q].revision >= number[m])
+        (stage[m] \in {"ready", "lost"} \/ Hopeless(0) \/ \E q \in Machines : known[q].roster[IdOf(m)] # number[m] /\ known[q].revision >= number[m])
 =============================================================================

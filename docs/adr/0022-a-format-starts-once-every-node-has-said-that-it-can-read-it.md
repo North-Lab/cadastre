@@ -21,7 +21,7 @@ Joe upgrades a cluster node by node, and a node stops at an entry that it cannot
 
 **Each node says the newest format that it can read, whenever it starts.** This is part of the request with which it asks the leader to let it take part (`attend`), or to join. The leader puts it in the log if it is new, so that the roster has it for every node, also for one that is off or has joined and not started yet. A node is ready only once what it says now is committed.
 
-**It says a number with it, which it counts up on its own disk each time that its version can read another format than before.** The entry has no effect if the roster has the same number or a higher one. Without that, a request from before a node went back could arrive late, and the cluster would count on a version that is gone.
+**It says a number with it, which it counts up on its own disk each time that its version can read another format than before.** The entry has no effect if the roster has the same number or a higher one. It also names the number that the roster gave the node when it joined, and has no effect on another one, so that a removed node says nothing for the one that joined again with its ID. Without that, a request from before a node went back could arrive late, and the cluster would count on a version that is gone.
 
 ## How a format starts
 

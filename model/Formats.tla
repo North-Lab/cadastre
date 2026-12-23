@@ -12,7 +12,7 @@ EXTENDS Integers, FiniteSets, TLC
 CONSTANTS
     Start,      \* how many nodes form the cluster at first, all of version 1
     Fresh,      \* how many more can join, of either version
-    Quorum,     \* how many of the first nodes vote; the others have joined only
+    Voting,     \* how many of the first nodes vote; the others have joined only
     Removals,
     Crashes,    \* how often a node stops, which it also does for an upgrade
     Backs,      \* how often a node goes back to version 1
@@ -27,7 +27,7 @@ VARIABLES
     log,       \* what the whole log of a node adds up to, committed or not
     known,     \* what the part adds up to that the node knows is committed
     turn,      \* how often a node's version changed
-    stage,     \* "out", "joined", "ready", or "refused" for a version that may not start
+    stage,     \* "out", "asked", "joined", "ready", or "refused" for a version that may not start
     up,
     leader, settled, term,
     left
@@ -44,7 +44,7 @@ version == [n \in Nodes |-> VersionAt(turn[n])]
    newest format of any entry. starts: how often format 2 has started. *)
 Empty == [roster |-> {}, raft |-> {}, raftAt |-> 0, said |-> [n \in Nodes |-> -1],
           format |-> 1, highest |-> 1, starts |-> 0, length |-> 0]
-First == [Empty EXCEPT !.roster = 1..Start, !.raft = 1..Quorum, !.raftAt = 1,
+First == [Empty EXCEPT !.roster = 1..Start, !.raft = 1..Voting, !.raftAt = 1,
                        !.said = [n \in Nodes |-> IF n <= Start THEN 0 ELSE -1], !.length = 1]
 
 State(l) == [f \in DOMAIN Empty |-> l[f]]
@@ -53,11 +53,11 @@ Learn(old, new) == IF new.length > old.length THEN new ELSE old
 Newer(a, b) == a.last > b.last \/ (a.last = b.last /\ a.length >= b.length)
 
 Init ==
-    /\ log = [n \in Nodes |-> IF n <= Quorum THEN InTerm(First, 1) ELSE InTerm(Empty, 0)]
-    /\ known = [n \in Nodes |-> IF n <= Quorum THEN First ELSE Empty]
+    /\ log = [n \in Nodes |-> IF n <= Voting THEN InTerm(First, 1) ELSE InTerm(Empty, 0)]
+    /\ known = [n \in Nodes |-> IF n <= Voting THEN First ELSE Empty]
     /\ turn = [n \in Nodes |-> 0]
-    /\ stage = [n \in Nodes |-> IF n <= Quorum THEN "ready" ELSE IF n <= Start THEN "joined" ELSE "out"]
-    /\ up = [n \in Nodes |-> n <= Quorum]
+    /\ stage = [n \in Nodes |-> IF n <= Voting THEN "ready" ELSE IF n <= Start THEN "joined" ELSE "out"]
+    /\ up = [n \in Nodes |-> n <= Voting]
     /\ leader = 1 /\ settled = TRUE /\ term = 1
     /\ left = [removals |-> Removals, crashes |-> Crashes, backs |-> Backs, changes |-> Changes]
 
@@ -76,7 +76,7 @@ Append(l, state) == log' = [log EXCEPT ![l] = InTerm([state EXCEPT !.length = @ 
 AfterLearning(n, state, now) == IF state.format > version[n] THEN "refused" ELSE now
 
 Replicate(l, n) ==
-    /\ leader = l /\ n # l /\ n \in log[l].raft /\ Connected(l, n) /\ stage[n] # "refused"
+    /\ leader = l /\ n # l /\ n \in log[l].raft \cup known[l].raft /\ Connected(l, n) /\ stage[n] # "refused"
     /\ LET heard == Learn(known[n], known[l])
            \* A node is ready once what it can read now is committed.
            now == AfterLearning(n, heard,
@@ -245,6 +245,8 @@ Fair ==
 FairSpec == Spec /\ Fair
 
 -----------------------------------------------------------------------------
+TypeOK == \A n \in Nodes : stage[n] \in {"out", "asked", "joined", "ready", "refused"}
+
 OneHistory == \A a, b \in Nodes : known[a].length = known[b].length => known[a] = known[b]
 
 Format == IF \E n \in Nodes : known[n].format = 2 THEN 2 ELSE 1

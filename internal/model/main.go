@@ -33,7 +33,7 @@ func main() {
 	java := flag.String("java", "java", "the Java runtime")
 	memory := flag.String("memory", "2g", "how much memory TLC can use, as for java -Xmx")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "usage: go run ./internal/model [flags] [configuration ...]\nWith names, such as Nodes-design, only those are checked, large or not.")
+		fmt.Fprintln(flag.CommandLine.Output(), "usage: go run ./internal/model [flags] [configuration ...]\nWith names, such as Nodes-changes, only those are checked, large or not.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -103,7 +103,7 @@ func download(ctx context.Context, url string) ([]byte, error) {
 	return io.ReadAll(response.Body)
 }
 
-// configuration is a file such as Nodes-design.cfg, for the module Nodes.
+// configuration is a file such as Nodes-changes.cfg, for the module Nodes.
 type configuration struct {
 	name, module string
 	// expect is what TLC must print. A model that cannot fail shows nothing.
