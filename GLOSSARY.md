@@ -23,7 +23,7 @@ More than half of a **Cluster's** **Nodes** in contact with each other. Changes 
 _Avoid_: majority
 
 **Bootstrap file**:
-The small local file holding only what a **Node** needs before it can serve its API.
+The small local file holding only what a **Node** needs before it can serve its API, and the addresses it listens on.
 _Avoid_: config file, settings file
 
 **Join token**:

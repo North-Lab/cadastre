@@ -140,3 +140,15 @@ func TestDeletingTheLastRecordSetBelowANameRemovesTheName(t *testing.T) {
 		}
 	}
 }
+
+func TestNegativeAnswerIsRememberedNoLongerThanTheSOA(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	short := zone("z", "example")
+	short.Zone.SOA.TTL, short.Zone.SOA.NegativeTTL = 60, 300
+	apply(t, store, short)
+	got, _ := store.Lookup(wire.Query{Name: "absent.example.", Type: wire.TypeA})
+	if len(got.Authority) != 1 || got.Authority[0].TTL != 60 {
+		t.Errorf("authority %+v, want an SOA with a TTL of 60", got.Authority)
+	}
+}

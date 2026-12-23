@@ -20,6 +20,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -144,16 +145,7 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	if err != nil {
 		return err
 	}
-	answer := func(q wire.Query) wire.Response {
-		if q.Type == wire.TypeAXFR || q.Type == wire.TypeIXFR {
-			return wire.Response{Code: wire.Refused}
-		}
-		response, local := zones.Lookup(q)
-		if !local {
-			return wire.Response{Code: wire.Refused}
-		}
-		return response
-	}
+	answer := query.Handler(zones)
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()

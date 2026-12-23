@@ -246,6 +246,7 @@ func TestLargeAnswerIsTruncatedToWhatTheClientTakesOverUDP(t *testing.T) {
 		truncated     bool
 	}{
 		{"udp", "small", 0, false},
+		{"udp", "small", 100, false},
 		{"udp", "large", 0, true},
 		{"udp", "large", 100, true},
 		{"udp", "large", 1232, true},
@@ -351,5 +352,88 @@ func TestReplyLeavesFromTheAddressThatWasAsked(t *testing.T) {
 				t.Errorf("%s over %s:\n%s", wildcard, network, hex.Dump(response))
 			}
 		}
+	}
+}
+
+func TestMessagesThatAreNotAQueryWithOneQuestion(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	const (
+		typeA  = "\x00\x01\x00\x01"
+		badA   = typeA + "\x00\x00\x00\x00\x00\x03\x01\x02\x03"
+		noData = "\x00\x00\x00\x00\x00\x00"
+	)
+	name := labels("home", "example")
+	for description, test := range map[string]struct {
+		packet string
+		code   dnsmessage.RCode
+	}{
+		"NOTIFY":                      {"\x10\x92\x20\x00\x00\x01" + noData + name + typeA, dnsmessage.RCodeNotImplemented},
+		"no question":                 {"\x10\x92\x01\x00\x00\x00" + noData, dnsmessage.RCodeFormatError},
+		"two questions":               {"\x10\x92\x01\x00\x00\x02" + noData + name + typeA + name + typeA, dnsmessage.RCodeFormatError},
+		"missing record":              {"\x10\x92\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01" + name + typeA, dnsmessage.RCodeFormatError},
+		"address of only three bytes": {"\x10\x92\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01" + name + typeA + name + badA, dnsmessage.RCodeFormatError},
+	} {
+		for _, network := range []string{"udp", "tcp"} {
+			response := exchange(t, network, node.DNSAddresses[0], []byte(test.packet))
+			if string(response[:2]) != test.packet[:2] || response[2]&0x80 == 0 || dnsmessage.RCode(response[3]&0xF) != test.code {
+				t.Errorf("%s over %s, want %s:\n%s", description, network, test.code, hex.Dump(response))
+			}
+		}
+	}
+}
+
+func TestResponseGetsNoReply(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	connection, err := net.Dial("udp", node.DNSAddresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	query := question{name: "home.example.", recordType: dnsmessage.TypeA}.pack(t)
+	response := slices.Clone(query)
+	response[0], response[2] = 0xFF, response[2]|0x80
+	for _, packet := range [][]byte{response, query} {
+		if _, err := connection.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := make([]byte, 512)
+	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := connection.Read(reply); err != nil || reply[0] != query[0] {
+		t.Fatalf("the query after it was answered with %v, %x", err, reply[:12])
+	}
+	connection.SetDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := connection.Read(reply); err == nil {
+		t.Errorf("the response was answered:\n%s", hex.Dump(reply[:n]))
+	}
+}
+
+func TestLargestRecordSetIsAcceptedAndResolves(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	// A record takes 18 bytes for its name, 10 for its other fields, and 1 more
+	// than its text. The limit is 65535, less 12 for the header and 270 for the
+	// largest question and OPT record. 229 full values leave 217 bytes.
+	const fullValues, lastFits = 229, 188
+	values := func(last int) []string {
+		var values []string
+		for i := range fullValues {
+			values = append(values, fmt.Sprintf(`"%0255d"`, i))
+		}
+		return append(values, `"`+strings.Repeat("x", last)+`"`)
+	}
+	response, err := node.AdminClient().CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("big.home.example", "TXT", 60, values(lastFits+1)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(response.Body); response.StatusCode() != 422 || !strings.Contains(body, `"body.values"`) || !strings.Contains(body, "do not fit") {
+		t.Errorf("one byte too many answered %s: %.300s", response.Status(), body)
+	}
+	createRecordSet(t, node, zone.Id, recordSet("big.home.example", "TXT", 60, values(lastFits)...))
+	if got := ask(t, node, "tcp", question{name: "big.home.example.", recordType: dnsmessage.TypeTXT}); got.RCode != dnsmessage.RCodeSuccess || len(got.Answers) != fullValues+1 {
+		t.Errorf("%s with %d answers, want %d", got.RCode, len(got.Answers), fullValues+1)
 	}
 }

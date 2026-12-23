@@ -56,56 +56,63 @@ type Change struct {
 
 // Check finds the mistakes that do not depend on what the store holds.
 func (c Change) Check() error {
+	if err := c.checkForm(); err != nil {
+		return err
+	}
+	var err error
 	switch c.Operation {
 	case CreateZone, ReplaceZone:
-		_, err := parseZone(*c.Zone)
-		return err
+		_, err = parseZone(*c.Zone)
 	case CreateRecordSet, ReplaceRecordSet:
-		_, err := parseSet(*c.RecordSet)
-		return err
+		_, err = parseSet(*c.RecordSet)
+	}
+	return err
+}
+
+// checkForm refuses an unknown operation, and one without its object.
+func (c Change) checkForm() error {
+	var hasObject bool
+	switch c.Operation {
+	case CreateZone, ReplaceZone, DeleteZone:
+		hasObject = c.Zone != nil
+	case CreateRecordSet, ReplaceRecordSet, DeleteRecordSet:
+		hasObject = c.RecordSet != nil
+	default:
+		return fmt.Errorf("unknown change %q", c.Operation)
+	}
+	if !hasObject {
+		return fmt.Errorf("the change %q has no object", c.Operation)
 	}
 	return nil
 }
 
 // Apply makes a change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
-// object that already exists.
+// object that already exists. A deletion returns no object.
 func (s *Store) Apply(c Change) (Change, error) {
+	if err := c.checkForm(); err != nil {
+		return Change{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch {
-	case c.Zone != nil:
-		zone, err := s.applyToZone(c.Operation, *c.Zone)
-		return Change{Operation: c.Operation, Zone: &zone}, err
-	case c.RecordSet != nil:
-		set, err := s.applyToRecordSet(c.Operation, *c.RecordSet)
+	ofZone := func(z Zone, err error) (Change, error) { return Change{Operation: c.Operation, Zone: &z}, err }
+	ofSet := func(set RecordSet, err error) (Change, error) {
 		return Change{Operation: c.Operation, RecordSet: &set}, err
 	}
-	return Change{}, fmt.Errorf("the change %q has no object", c.Operation)
-}
-
-func (s *Store) applyToZone(operation Operation, z Zone) (Zone, error) {
-	switch operation {
+	switch c.Operation {
 	case CreateZone:
-		return s.createZone(z)
+		return ofZone(s.createZone(*c.Zone))
 	case ReplaceZone:
-		return s.replaceZone(z)
-	case DeleteZone:
-		return Zone{}, s.deleteZone(z.ID)
-	}
-	return Zone{}, fmt.Errorf("unknown change %q to a zone", operation)
-}
-
-func (s *Store) applyToRecordSet(operation Operation, set RecordSet) (RecordSet, error) {
-	switch operation {
+		return ofZone(s.replaceZone(*c.Zone))
 	case CreateRecordSet:
-		return s.createRecordSet(set)
+		return ofSet(s.createRecordSet(*c.RecordSet))
 	case ReplaceRecordSet:
-		return s.replaceRecordSet(set)
-	case DeleteRecordSet:
-		return RecordSet{}, s.deleteRecordSet(set.ZoneID, set.ID)
+		return ofSet(s.replaceRecordSet(*c.RecordSet))
+	case DeleteZone:
+		return Change{Operation: c.Operation}, s.deleteZone(c.Zone.ID)
+	default:
+		return Change{Operation: c.Operation}, s.deleteRecordSet(c.RecordSet.ZoneID, c.RecordSet.ID)
 	}
-	return RecordSet{}, fmt.Errorf("unknown change %q to a record set", operation)
 }
 
 func (s *Store) createZone(wanted Zone) (Zone, error) {
@@ -175,9 +182,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	place := z.apex.find(labels)
 	if place != nil {
 		if existing := place.sets[parsed.recordType]; existing != nil {
-			repeated := wanted
-			repeated.ID = existing.ID
-			if existing.equal(repeated) {
+			if existing.sameSettings(wanted) {
 				return existing.RecordSet, nil
 			}
 			return RecordSet{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID)}
@@ -230,7 +235,7 @@ func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
 	if parsed.recordType != set.parsed.recordType {
 		return RecordSet{}, &Problem{Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type)}
 	}
-	if set.equal(wanted) {
+	if set.sameSettings(wanted) {
 		return set.RecordSet, nil
 	}
 	set.RecordSet, set.parsed = wanted, parsed

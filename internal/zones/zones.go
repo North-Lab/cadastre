@@ -41,9 +41,8 @@ type RecordSet struct {
 	Values []string `json:"values"`
 }
 
-func (s RecordSet) equal(other RecordSet) bool {
-	return s.ID == other.ID && s.ZoneID == other.ZoneID && s.Name == other.Name && s.Type == other.Type &&
-		s.TTL == other.TTL && slices.Equal(s.Values, other.Values)
+func (s RecordSet) sameSettings(other RecordSet) bool {
+	return s.Name == other.Name && s.Type == other.Type && s.TTL == other.TTL && slices.Equal(s.Values, other.Values)
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.

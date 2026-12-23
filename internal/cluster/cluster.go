@@ -39,6 +39,7 @@ type Node struct {
 	raft  *raft.Raft
 	store *raftboltdb.BoltStore
 	state *replicatedState
+	log   *slog.Logger
 	ready atomic.Bool
 }
 
@@ -72,7 +73,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 		store.Close()
 		return nil, err
 	}
-	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state}, nil
+	return &Node{id: raft.ServerID(id), raft: r, store: store, state: state, log: log}, nil
 }
 
 func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, state raft.FSM, log *slog.Logger) (*raft.Raft, error) {
@@ -130,7 +131,8 @@ func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
 
 // WaitUntilReady returns once the node has applied every change that was
 // committed before it started. Raft names a leader earlier than that, while
-// the changes on disk are still missing from the state.
+// the changes on disk are still missing from the state. Only a leader can
+// become ready, which is enough for a cluster of one (ADR 0002).
 func (n *Node) WaitUntilReady(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
@@ -139,15 +141,21 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 	})
 	n.raft.RegisterObserver(observer)
 	defer n.raft.DeregisterObserver(observer)
-	for n.Status().LeaderID == "" || n.raft.Barrier(0).Error() != nil {
+	for {
+		if leader := n.Status().LeaderID; leader != "" {
+			err := n.raft.Barrier(0).Error()
+			if err == nil {
+				n.ready.Store(true)
+				return nil
+			}
+			n.log.Warn("the node cannot load its state yet, and tries again when the leader changes", "leader", leader, "error", err)
+		}
 		select {
 		case <-changes:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	n.ready.Store(true)
-	return nil
 }
 
 // Zones returns the zones as this node knows them, to read only.

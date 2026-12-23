@@ -299,3 +299,33 @@ func TestNullSOASettingMeansTheDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestWritesToObjectsThatDoNotExistAnswer404(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	api := node.AdminClient()
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	www := recordSet("www.home.example", "A", 60, "192.0.2.1")
+
+	replacedZone, err := api.ReplaceZoneWithResponse(t.Context(), "none", client.ZoneSettings{Name: "home.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := api.CreateRecordSetWithResponse(t.Context(), "none", www)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacedSet, err := api.ReplaceRecordSetWithResponse(t.Context(), zone.Id, "none", www)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for request, status := range map[string]int{
+		"replacing a zone":                 replacedZone.StatusCode(),
+		"creating a record set in no zone": created.StatusCode(),
+		"replacing a record set":           replacedSet.StatusCode(),
+	} {
+		if status != http.StatusNotFound {
+			t.Errorf("%s answered %d", request, status)
+		}
+	}
+}

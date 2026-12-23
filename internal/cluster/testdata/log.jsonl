@@ -1,0 +1,13 @@
+{"zones":{"operation":"create-zone","zone":{"id":"z1","name":"Home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"zones":{"operation":"create-zone","zone":{"id":"z2","name":"gone.example","soa":{"primary_server":"gone.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"a","zone_id":"z1","name":"HP Printer.home.example","type":"A","ttl":60,"values":["192.0.2.1","192.0.2.2"]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"aaaa","zone_id":"z1","name":"www.home.example.","type":"AAAA","ttl":60,"values":["2001:DB8:0::1","::ffff:192.0.2.1"]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"cname","zone_id":"z1","name":"*.home.example","type":"CNAME","ttl":0,"values":["HP\\032Printer.home.example."]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"mx","zone_id":"z1","name":"home.example","type":"MX","ttl":60,"values":["10 Mail.home.example.","0 ."]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"ns","zone_id":"z1","name":"lab.home.example","type":"NS","ttl":60,"values":["ns.lab.home.example."]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"txt","zone_id":"z1","name":"text.home.example","type":"TXT","ttl":60,"values":["\"two words\" \"\\\"quoted\\\"; \\195\\169\"","\"\"","bare"]}}}
+{"zones":{"operation":"create-record-set","record_set":{"id":"old","zone_id":"z1","name":"old.home.example","type":"A","ttl":60,"values":["192.0.2.9"]}}}
+{"zones":{"operation":"replace-record-set","record_set":{"id":"mx","zone_id":"z1","name":"HOME.example","type":"MX","ttl":90,"values":["10 Mail.home.example."]}}}
+{"zones":{"operation":"replace-zone","zone":{"id":"z1","name":"home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":0,"ttl":3600},"serial":0}}}
+{"zones":{"operation":"delete-record-set","record_set":{"id":"old","zone_id":"z1","name":"","type":"","ttl":0,"values":null}}}
+{"zones":{"operation":"delete-zone","zone":{"id":"z2","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}

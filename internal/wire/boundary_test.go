@@ -5,8 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,25 +18,40 @@ func isLibrary(importPath string) bool {
 	return importPath == library || strings.HasPrefix(importPath, library+"/")
 }
 
+// The test reads the files itself, instead of asking the go command, so that
+// Go's test cache notices when they change.
 func TestOnlyThisPackageImportsTheDNSLibrary(t *testing.T) {
 	t.Parallel()
-	const module = "github.com/North-Lab/cadastre"
-	list := exec.Command("go", "list", "-f", `{{.ImportPath}}:{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}`, module+"/...")
-	out, err := list.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := filepath.Join("..", "..")
+	allowed := filepath.Join(root, "internal", "wire")
 	found := false
-	for line := range strings.Lines(string(out)) {
-		importer, imports, _ := strings.Cut(line, ":")
-		for _, imported := range strings.Fields(imports) {
+	err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && file != root && strings.HasPrefix(entry.Name(), ".") {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || filepath.Ext(file) != ".go" {
+			return nil
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, spec := range parsed.Imports {
+			imported, _ := strconv.Unquote(spec.Path.Value)
 			if !isLibrary(imported) {
 				continue
 			}
-			if found = true; importer != module+"/internal/wire" {
-				t.Errorf("%s imports %s; use internal/wire instead (ADR 0001)", importer, imported)
+			if found = true; filepath.Dir(file) != allowed {
+				t.Errorf("%s imports %s; use internal/wire instead (ADR 0001)", file, imported)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !found {
 		t.Error("nothing imports the library, so this test checks nothing")

@@ -107,13 +107,28 @@ func (l *Listener) Serve(ctx context.Context, handler Handler, log *slog.Logger)
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {
-		started := make(chan struct{})
-		server.NotifyStartedFunc = func(context.Context) { close(started) }
-		go func() { stopped <- errors.Join(fmt.Errorf("DNS over %s stopped", network), server.ListenAndServe()) }()
-		<-started
 		defer server.Shutdown(context.Background())
+		if err := start(ctx, network, server, stopped); err != nil {
+			return err
+		}
 	}
 	select {
+	case err := <-stopped:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// start returns once the server has started, has stopped, or the context has
+// ended. The server reports to stopped when it stops after that.
+func start(ctx context.Context, network string, server *dns.Server, stopped chan error) error {
+	started := make(chan struct{})
+	server.NotifyStartedFunc = func(context.Context) { close(started) }
+	go func() { stopped <- errors.Join(fmt.Errorf("DNS over %s stopped", network), server.ListenAndServe()) }()
+	select {
+	case <-started:
+		return nil
 	case err := <-stopped:
 		return err
 	case <-ctx.Done():
@@ -165,7 +180,7 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	if err := m.Unpack(); err != nil {
 		m.UDPSize = 0
 		m.Security = false
-		reply(w, m, Response{Code: dns.RcodeFormatError}, dns.MinMsgSize)
+		s.reply(w, m, Response{Code: dns.RcodeFormatError}, dns.MinMsgSize)
 		return
 	}
 	limit := dns.MaxMsgSize
@@ -175,7 +190,7 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	if m.UDPSize > 0 {
 		m.UDPSize = udpQuerySize
 	}
-	reply(w, m, s.answer(m), limit)
+	s.reply(w, m, s.answer(m), limit)
 }
 
 func (s *server) answer(m *dns.Msg) Response {
@@ -198,7 +213,7 @@ func questionType(question dns.RR) Type {
 
 // reply turns the query into its response, because the library reuses its
 // buffer. A UDPSize of 0 means that the client did not use EDNS.
-func reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
 	m.Response = true
 	m.Truncated = false
 	m.RecursionAvailable = false
@@ -209,6 +224,7 @@ func reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
 	fill(m, response)
 	err := m.Pack()
 	if err != nil {
+		s.logUnpackable(m, err)
 		fill(m, Response{Code: ServerFailure})
 		err = m.Pack()
 	} else if len(m.Data)-dns.MsgPrefixSize > limit {
@@ -217,9 +233,20 @@ func reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
 		m.Truncated = true
 		err = m.Pack()
 	}
-	if err == nil {
-		m.WriteTo(w)
+	if err != nil {
+		s.logUnpackable(m, err)
+		return
 	}
+	m.WriteTo(w)
+}
+
+func (s *server) logUnpackable(m *dns.Msg, err error) {
+	attributes := []any{"error", err}
+	if len(m.Question) > 0 {
+		question := m.Question[0]
+		attributes = append(attributes, "name", question.Header().Name, "type", dns.TypeToString[uint16(questionType(question))])
+	}
+	s.log.Error("a DNS response could not be packed", attributes...)
 }
 
 func fill(m *dns.Msg, response Response) {

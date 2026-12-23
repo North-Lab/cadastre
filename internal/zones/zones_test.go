@@ -103,3 +103,18 @@ func TestRefusedChangeChangesNothing(t *testing.T) {
 		t.Errorf("zones %+v, want %+v", after, before)
 	}
 }
+
+func TestMalformedChangeIsRefusedBeforeItIsLogged(t *testing.T) {
+	t.Parallel()
+	for _, change := range []zones.Change{
+		{},
+		{Operation: "rename-zone", Zone: &zones.Zone{ID: "z1"}},
+		{Operation: zones.CreateZone},
+		{Operation: zones.DeleteZone, RecordSet: &zones.RecordSet{ID: "s1"}},
+		{Operation: zones.ReplaceRecordSet, Zone: &zones.Zone{ID: "z1"}},
+	} {
+		if err := change.Check(); err == nil {
+			t.Errorf("%+v was accepted", change)
+		}
+	}
+}
