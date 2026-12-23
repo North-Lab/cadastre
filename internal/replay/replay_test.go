@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/special"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -21,5 +22,14 @@ func TestCancelledReplayStopsWaitingForItsTurns(t *testing.T) {
 	nowhere := netip.MustParseAddrPort("127.0.0.1:1")
 	if report, err := Run(ctx, Servers{Old: nowhere, New: nowhere, Rate: 1, Timeout: time.Second}, nil); report != nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("%+v, %v", report, err)
+	}
+}
+
+func TestSpecialQuestionsAreAboutNamesThatCadastreAnswersItself(t *testing.T) {
+	t.Parallel()
+	for _, q := range specialQuestions {
+		if _, ok := special.Answer(wire.Query{Name: q.Name, Type: q.Type}); !ok {
+			t.Errorf("%s is not about a special name", q)
+		}
 	}
 }

@@ -9,17 +9,10 @@ import (
 const blockedTTL = 10
 
 var (
-	zeroIPv4 = must(wire.ParseData(wire.TypeA, "0.0.0.0"))
-	zeroIPv6 = must(wire.ParseData(wire.TypeAAAA, "::"))
-	nobody   = must(wire.ParseMailbox(filtering.BlockedMailbox))
+	zeroIPv4 = wire.Must(wire.ParseData(wire.TypeA, "0.0.0.0"))
+	zeroIPv6 = wire.Must(wire.ParseData(wire.TypeAAAA, "::"))
+	nobody   = wire.Must(wire.ParseMailbox(filtering.BlockedMailbox))
 )
-
-func must[T any](value T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return value
-}
 
 // filtered asks elsewhere, unless the rules block the name or what the CNAMEs in
 // the answer lead to. An allow entry for the name asked for covers what it leads to.

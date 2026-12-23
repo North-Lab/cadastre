@@ -84,6 +84,7 @@ type Reader interface {
 	StaleAnswers() StaleAnswers
 	AuditRetention() AuditRetention
 	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
+	HasRuleIn(name wire.Name) bool
 	Servers() []wire.Server
 	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool

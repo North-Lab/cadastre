@@ -3,12 +3,15 @@ package replay
 import (
 	"net/netip"
 	"slices"
+	"strings"
 
+	"github.com/North-Lab/cadastre/internal/special"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// specialQuestions are about special names (RFC 6303, RFC 7793 and IANA's registry of special-use names). Two servers
-// often treat them differently, and a capture can lack them.
+// specialQuestions are about special names. Two servers often treat them differently,
+// and a capture can lack them. Of the reverse domains they have only some, because
+// two ranges alone are eighty.
 var specialQuestions = func() []Question {
 	var questions []Question
 	for _, address := range []string{
@@ -20,9 +23,13 @@ var specialQuestions = func() []Question {
 	for _, zone := range []wire.Name{"10.in-addr.arpa.", "168.192.in-addr.arpa.", "d.f.ip6.arpa."} {
 		questions = append(questions, Question{zone, wire.TypePTR})
 	}
-	for _, name := range []wire.Name{
-		"localhost.", "name.localhost.", "home.arpa.", "name.home.arpa.", "name.internal.", "name.invalid.", "name.local.", "name.onion.", "name.test.",
-	} {
+	names := []wire.Name{"localhost.", "home.arpa."}
+	for _, domain := range special.Domains() {
+		if !strings.HasSuffix(string(domain), ".in-addr.arpa.") && !strings.HasSuffix(string(domain), ".ip6.arpa.") {
+			names = append(names, "name."+domain)
+		}
+	}
+	for _, name := range names {
 		questions = append(questions, Question{name, wire.TypeA}, Question{name, wire.TypeAAAA})
 	}
 	return questions

@@ -192,7 +192,7 @@ func TestReplayGroupsDifferencesByCause(t *testing.T) {
 		"different-local-answer zero.int. A 0.0.0.0 => 192.168.1.4",
 		"different-answer mail.example. MX 10 a.example. => 20 a.example.",
 	)
-	requireText(t, result.Stdout, "# Captured queries: 21, with 20 different questions\n", "# Questions about special names asked too, not captured: 37\n", "# Same answer: 38\n", "# Not accepted: 19, of which not captured: 1\n", "# Blocked by only the new server: 1\n")
+	requireText(t, result.Stdout, "# Captured queries: 21, with 20 different questions\n", "# Questions about special names asked too, not captured: 43\n", "# Same answer: 44\n", "# Not accepted: 19, of which not captured: 1\n", "# Blocked by only the new server: 1\n")
 }
 
 func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
@@ -247,7 +247,7 @@ func TestReplayPutsExpectedDifferencesApart(t *testing.T) {
 		`different-local-answer ula.example. HTTPS 1 . ipv6hint="fd00:100::1" => 1 . ipv6hint="fd00:200::1"`,
 		`different-answer port.example. HTTPS 1 . port="443" => 1 . port="444" # old: 1 . port="443" ipv4hint="192.0.2.1"; new: 1 . port="444" ipv4hint="192.0.2.2"`,
 	)
-	requireText(t, result.Stdout, "# Same answer: 38\n", "rotating public addresses: 4\n", "through other aliases: 1\n", "gone when asked again: 1\n")
+	requireText(t, result.Stdout, "# Same answer: 44\n", "rotating public addresses: 4\n", "through other aliases: 1\n", "gone when asked again: 1\n")
 	if strings.Contains(result.Stdout, "cdn.example") {
 		t.Errorf("expected differences are listed:\n%s", result.Stdout)
 	}
@@ -363,7 +363,7 @@ func TestReplayKeepsToItsRate(t *testing.T) {
 		t.Errorf("%+v", result)
 	}
 	requireText(t, result.Stdout, fmt.Sprintf("rotating public addresses: %d\n", each))
-	const captured, special, askedAgain, retries, targets = 3 * each, 37, each, each, each
+	const captured, special, askedAgain, retries, targets = 3 * each, 43, each, each, each
 	// The fake records no question for the root's NS, which is the first check.
 	if asked, want := len(oldServer.queries()), captured+special+askedAgain+targets; asked != want {
 		t.Errorf("the old server was asked %d questions, want %d", asked, want)
@@ -436,11 +436,14 @@ func TestReplayRecognisesWhatCadastreBlocks(t *testing.T) {
 		}
 		return q.Reply(addressRecord(q.Name(), 60, 1))
 	}
+	// The node answers special names itself, and this upstream does not. None of them
+	// may look blocked.
+	accepted := writeFile(t, "accepted", "missing-name-on-new * *\nmissing-records-on-new * *\nmissing-records-on-old localhost *\nmissing-records-on-old *.localhost *\ndifferent-local-answer localhost A\ndifferent-local-answer *.localhost A\n")
 	for blockedAnswer, want := range map[client.FilteringPolicySettingsBlockedAnswer]string{"zero-address": "0.0.0.0", "nxdomain": "NXDOMAIN"} {
 		node, upstream := startForwarding(t, everywhere)
 		policy := createPolicy(t, node, client.FilteringPolicySettings{Name: "strict", Block: &[]string{"ads.example"}, BlockedAnswer: &blockedAnswer})
 		setDefaultPolicy(t, node, policy.Id)
-		result := replay(t, upstream.address, node.DNSAddresses[0], capture(t, "ads.example A", "www.example A", "www.example AAAA"))
+		result := replay(t, upstream.address, node.DNSAddresses[0], "-accept", accepted, capture(t, "ads.example A", "www.example A", "www.example AAAA"))
 		requireReport(t, result, 3, "blocked-by-new ads.example. A # old: 192.0.2.1; new: "+want)
 	}
 }

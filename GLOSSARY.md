@@ -57,7 +57,7 @@ A **Zone** that answers "does not exist" for a name it does not hold.
 _Avoid_: normal zone, primary zone
 
 **Overlay zone**:
-A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's.
+A **Zone** that sends a name it does not hold to an **Upstream**, so that its records override a public domain's. A **Special name** goes there only if a **Forwarding rule** covers it.
 _Avoid_: split zone, fallthrough zone, split-horizon
 
 **Record set**:
@@ -161,11 +161,11 @@ Said of a plain **Default upstream** that is not asked as one, because there is 
 _Avoid_: out of use, not in use, disabled
 
 **Default upstream**:
-An **Upstream** that is asked for every name that no **Forwarding rule** covers. Every Upstream is one unless it is only for rules.
+An **Upstream** that is asked for every name that no **Forwarding rule** covers and that is not a **Special name**. Every Upstream is one unless it is only for rules.
 _Avoid_: global forwarder
 
 **Special name**:
-A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address.
+A name that means something only on the local network, or nothing in DNS at all, such as `localhost` or the reverse name of a private address. Cadastre answers it itself unless a **Zone** holds it or a **Forwarding rule** covers it.
 _Avoid_: special-use domain, local name, empty zone
 
 **Forwarding rule**:

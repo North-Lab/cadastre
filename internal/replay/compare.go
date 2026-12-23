@@ -10,13 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-var blockedMailbox = func() wire.Mailbox {
-	mailbox, err := wire.ParseMailbox(filtering.BlockedMailbox)
-	if err != nil {
-		panic(err)
-	}
-	return mailbox
-}()
+var blockedMailbox = wire.Must(wire.ParseMailbox(filtering.BlockedMailbox))
 
 // publicAddress stands for any public address that can be another one tomorrow.
 const publicAddress = "(public-address)"
