@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
@@ -86,8 +87,8 @@ func parse(t Token) (*token, error) {
 		return invalid("name", "the name has a character that cannot be printed")
 	case strings.TrimSpace(t.Name) != t.Name:
 		return invalid("name", "the name starts or ends with a space")
-	case t.Role != Admin && t.Role != ReadOnly:
-		return invalid("role", fmt.Sprintf("the role is %q, and must be %s or %s", t.Role, Admin, ReadOnly))
+	case t.Role != access.Admin && t.Role != access.ReadOnly:
+		return invalid("role", fmt.Sprintf("the role is %q, and must be %s or %s", t.Role, access.Admin, access.ReadOnly))
 	}
 	expiry, err := parseExpiry(t.ExpiresAt)
 	if err != nil {

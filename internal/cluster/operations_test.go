@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -64,6 +67,7 @@ func operationsIn(t *testing.T, dir string) (operations []string) {
 func TestEveryOperationHasAnEntry(t *testing.T) {
 	t.Parallel()
 	state := newState()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	other := origin
 	other.Writer.Name = "other"
 	soa := zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}
@@ -79,16 +83,26 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	upstream := func(operation settings.Operation, address string) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: address}}}
 	}
-	access := func(operation settings.Operation, ranges string) logEntry {
+	clientAccess := func(operation settings.Operation, ranges string) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}}
 	}
 	retention := func(operation settings.Operation, days int) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, AuditRetention: &settings.AuditRetention{MaxAgeDays: days, MaxSizeMiB: 1}}}
 	}
-	apiToken := func(operation tokens.Operation, role tokens.Role) logEntry {
+	apiToken := func(operation tokens.Operation, role access.Role) logEntry {
 		return logEntry{Tokens: &tokens.Change{Operation: operation, Token: &tokens.Token{
 			ID: "t", Name: "t", Role: role, ExpiresAt: "2999-01-01T00:00:00Z", Hash: "1",
 		}}}
+	}
+	provider := func(operation identity.Operation, group string) logEntry {
+		return logEntry{Identity: &identity.Change{Operation: operation, Provider: &identity.Provider{
+			Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{group},
+		}}}
+	}
+	session := func(operation identity.Operation) logEntry {
+		change := newSession("s", "u", at.Add(time.Hour))
+		change.Operation = operation
+		return logEntry{Identity: &change}
 	}
 	covered := map[string]bool{}
 	for _, step := range []struct {
@@ -108,22 +122,28 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, upstream(settings.ReplaceUpstream, "192.0.2.2"), audit.Upstream},
 		{other, upstream(settings.TakeOverUpstream, "192.0.2.2"), audit.Upstream},
 		{other, upstream(settings.DeleteUpstream, "192.0.2.2"), audit.Upstream},
-		{origin, access(settings.CreateClientAccess, "192.0.2.0/24"), audit.ClientAccess},
-		{origin, access(settings.ReplaceClientAccess, "198.51.100.0/24"), audit.ClientAccess},
-		{other, access(settings.TakeOverClientAccess, "198.51.100.0/24"), audit.ClientAccess},
-		{other, access(settings.ResetClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{origin, clientAccess(settings.CreateClientAccess, "192.0.2.0/24"), audit.ClientAccess},
+		{origin, clientAccess(settings.ReplaceClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{other, clientAccess(settings.TakeOverClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{other, clientAccess(settings.ResetClientAccess, "198.51.100.0/24"), audit.ClientAccess},
 		{origin, retention(settings.CreateAuditRetention, 1), audit.AuditRetention},
 		{origin, retention(settings.ReplaceAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.TakeOverAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.ResetAuditRetention, 2), audit.AuditRetention},
-		{origin, apiToken(tokens.CreateToken, tokens.Admin), audit.APIToken},
-		{origin, apiToken(tokens.ReplaceToken, tokens.ReadOnly), audit.APIToken},
-		{other, apiToken(tokens.TakeOverToken, tokens.ReadOnly), audit.APIToken},
-		{other, apiToken(tokens.DeleteToken, tokens.ReadOnly), audit.APIToken},
+		{origin, apiToken(tokens.CreateToken, access.Admin), audit.APIToken},
+		{origin, apiToken(tokens.ReplaceToken, access.ReadOnly), audit.APIToken},
+		{other, apiToken(tokens.TakeOverToken, access.ReadOnly), audit.APIToken},
+		{other, apiToken(tokens.DeleteToken, access.ReadOnly), audit.APIToken},
+		{origin, provider(identity.CreateProvider, "a"), audit.IdentityProvider},
+		{origin, provider(identity.ReplaceProvider, "b"), audit.IdentityProvider},
+		{origin, session(identity.CreateSession), audit.Session},
+		{origin, session(identity.DeleteSession), audit.Session},
+		{other, provider(identity.TakeOverProvider, "b"), audit.IdentityProvider},
+		{other, provider(identity.DeleteProvider, "b"), audit.IdentityProvider},
 	} {
 		action := step.entry.action()
 		covered[action] = true
-		step.entry.Origin, step.entry.Time = step.from, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+		step.entry.Origin, step.entry.Time = step.from, at
 		before := state.audit.Snapshot().LastID
 		if err := applyEntry(t, state, step.entry); err != nil {
 			t.Fatalf("%s: %v", action, err)
@@ -136,24 +156,80 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
-	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../tokens")) {
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../tokens"), operationsIn(t, "../identity")) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
 	}
 }
 
+func newSession(id, subject string, expiresAt time.Time) identity.Change {
+	return identity.Change{Operation: identity.CreateSession, Session: &identity.Session{
+		ID: id, Issuer: "https://id.example.com", Subject: subject, ClientID: "cadastre", Groups: []string{"a"}, ExpiresAt: expiresAt, Hash: "hash-of-" + id,
+	}}
+}
+
+func TestSessionThatAnotherChangeEndsHasAnEntry(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	apply := func(change identity.Change) (ended []string) {
+		t.Helper()
+		before := state.audit.Snapshot().LastID
+		if change.Operation == identity.CreateSession {
+			change.At = now
+		}
+		if err := applyEntry(t, state, logEntry{Origin: origin, Time: now, Identity: &change}); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range state.audit.Snapshot().Entries {
+			if entry.ID > before && entry.Object.Kind == audit.Session && entry.After == nil {
+				ended = append(ended, entry.Object.ID)
+			}
+		}
+		return ended
+	}
+	require := func(what string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s ended the sessions %q, want %q", what, got, want)
+		}
+	}
+	provider := func(operation identity.Operation, client, group string) identity.Change {
+		return identity.Change{Operation: operation, Provider: &identity.Provider{Issuer: "https://id.example.com", ClientID: client, AdminGroups: []string{group}}}
+	}
+	require("a new provider", apply(provider(identity.CreateProvider, "cadastre", "a")))
+	require("someone's login", apply(newSession("other", "other", now.Add(24*time.Hour))))
+	require("a login", apply(newSession("brief", "u", now.Add(time.Minute))))
+	for i := range 9 {
+		require("a login", apply(newSession("s"+strconv.Itoa(i), "u", now.Add(time.Hour+time.Duration(i)*time.Minute))))
+	}
+	now = now.Add(2 * time.Minute)
+	require("a login after one has expired", apply(newSession("s9", "u", now.Add(2*time.Hour))))
+	require("a login after 10 others", apply(newSession("t", "u", now.Add(3*time.Hour))), "s0")
+	require("another group", apply(provider(identity.ReplaceProvider, "cadastre", "b")))
+	now = now.Add(4 * time.Hour)
+	require("another client", apply(provider(identity.ReplaceProvider, "other", "b")), "other")
+
+	encoded, err := json.Marshal(state.audit.Snapshot())
+	if err != nil || strings.Contains(string(encoded), "hash-of-") {
+		t.Errorf("the history has the hash of a session: %s, %v", encoded, err)
+	}
+}
+
 func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]string{
-		"zone operation":       `"zones":{"operation":"rename-zone","zone":{"id":"z"}}`,
-		"setting operation":    `"settings":{"operation":"set-colour"}`,
-		"operation on a token": `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
-		"kind of change":       `"route":"api"`,
-		"zone":                 `"zones":{"operation":"create-zone"}`,
-		"record set":           `"zones":{"operation":"create-record-set"}`,
-		"upstream":             `"settings":{"operation":"delete-upstream"}`,
-		"token":                `"api_tokens":{"operation":"delete-token"}`,
+		"zone operation":         `"zones":{"operation":"rename-zone","zone":{"id":"z"}}`,
+		"setting operation":      `"settings":{"operation":"set-colour"}`,
+		"operation on a token":   `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
+		"operation on a session": `"identity":{"operation":"rename-session","session":{"id":"s","hash":"1"}}`,
+		"session":                `"identity":{"operation":"create-session"}`,
+		"kind of change":         `"route":"api"`,
+		"zone":                   `"zones":{"operation":"create-zone"}`,
+		"record set":             `"zones":{"operation":"create-record-set"}`,
+		"upstream":               `"settings":{"operation":"delete-upstream"}`,
+		"token":                  `"api_tokens":{"operation":"delete-token"}`,
 	} {
 		state := newState()
 		state.Apply(&raft.Log{Index: 1, Data: []byte(`{"time":"2027-01-01T00:00:00Z",` + change + `}`)})

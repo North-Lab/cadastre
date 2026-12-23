@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -86,11 +87,11 @@ func TestHistoryNeverHoldsTheHashOfAToken(t *testing.T) {
 	t.Parallel()
 	state := newState()
 	const hash = "0123456789abcdef"
-	token := tokens.Token{ID: "t", Name: "dashboard", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: hash}
+	token := tokens.Token{ID: "t", Name: "dashboard", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: hash}
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, change := range []tokens.Change{
 		{Operation: tokens.CreateToken, Token: &token},
-		{Operation: tokens.ReplaceToken, Token: &tokens.Token{ID: "t", Name: "renamed", Role: tokens.Admin, ExpiresAt: token.ExpiresAt}},
+		{Operation: tokens.ReplaceToken, Token: &tokens.Token{ID: "t", Name: "renamed", Role: access.Admin, ExpiresAt: token.ExpiresAt}},
 		{Operation: tokens.DeleteToken, Token: &tokens.Token{ID: "t"}},
 	} {
 		if err := applyEntry(t, state, logEntry{Origin: origin, Time: at, Tokens: &change}); err != nil {

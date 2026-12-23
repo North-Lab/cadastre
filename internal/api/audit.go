@@ -27,10 +27,10 @@ type AuditEntry struct {
 	Writer Owner       `json:"writer" doc:"Who sent the request."`
 	Route  string      `json:"route" example:"api" doc:"The way the request came in: api. Later versions have more routes."`
 	Client string      `json:"client,omitempty" example:"192.0.2.10" doc:"The address that sent the request."`
-	Action string      `json:"action" example:"replace-record-set" doc:"What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in."`
+	Action string      `json:"action" example:"replace-record-set" doc:"What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session."`
 	Object AuditObject `json:"object" doc:"What the entry is about."`
 	// Huma would describe a json.RawMessage as bytes.
-	Before        map[string]any `json:"before,omitempty" doc:"The object before the change, with the fields that the API gives it except secrets and a zone's serial. Absent for a new object."`
+	Before        map[string]any `json:"before,omitempty" doc:"The object before the change, with the fields that the API gives it except secrets and a zone's serial. A session is without its role, which follows from the identity provider's settings. Absent for a new object."`
 	After         map[string]any `json:"after,omitempty" doc:"The object after the change, in the same form. Absent for a deleted object."`
 	SecretChanged bool           `json:"secret_changed,omitempty" doc:"Whether the object got a new secret, which no entry shows."`
 	Omitted       bool           `json:"omitted,omitempty" doc:"Whether before, after or both are absent because they are larger than 384 KiB."`
@@ -38,7 +38,7 @@ type AuditEntry struct {
 }
 
 type AuditObject struct {
-	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, client-access, audit-retention, api-token or, for a login, emergency-admin. Later versions have more kinds."`
+	Kind   string `json:"kind" example:"record-set" doc:"zone, record-set, upstream, client-access, audit-retention, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds."`
 	ID     string `json:"id,omitempty"`
 	Name   string `json:"name,omitempty" example:"www.home.example." doc:"The name that the object had after the change, or before its deletion."`
 	ZoneID string `json:"zone_id,omitempty" doc:"The zone of a record set."`

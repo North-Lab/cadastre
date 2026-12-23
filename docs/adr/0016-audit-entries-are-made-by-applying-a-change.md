@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [audit, data-model, raft, api]
-related: ["#19", "#22", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
+related: ["#19", "#22", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name", "cadastre/adr/0014-the-command-line-logs-in-and-the-node-checks"]
 supersedes: []
 ---
 
@@ -17,7 +17,7 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 
 **One entry is about one object.** Deleting a zone makes an entry for each of its record sets, and a token's new name makes one for each object that it owns. Otherwise the history of a record set would not say how it ended.
 
-**Values are stored as JSON**, with the fields that the API gave the object then, except secrets and a zone's serial. A later version shows them without understanding them.
+**Values are stored as JSON**, with the fields that the API gave the object then, except secrets, a zone's serial and a session's role. A later version shows them without understanding them.
 
 **Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. A new kind of object with a secret, such as an update key, must do the same in `held`.
 
@@ -26,6 +26,8 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 **A creation that meets another's object has no entry**, although its answer names the owner. It asks for a new object, not to change that one, and a takeover would not make it work (ADR 0013). So two tools that compete for one name show only in the answers that they get.
 
 **A login of the emergency admin is a change of its own**, which only makes an entry. HTTP basic authentication has no session, so every request is a login. A node records one an hour for each address. It lets the emergency admin in even when it cannot record that, and waits 2 seconds for it at most, because they are there to repair a cluster that does not work. Wrong passwords are not recorded, because anyone can send them.
+
+**A person's login starts a session** (ADR 0014), so it is a change like any other. The session is the entry's object, without the role, which depends on the identity provider's settings at any time, and without the person's groups, which the API shows to nobody. A session that another change ends has an entry too: when the provider's issuer or client changes, and when an 11th session pushes out someone's oldest. One that has expired is only forgotten, which has no entry.
 
 ## Considered options
 

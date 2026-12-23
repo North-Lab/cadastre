@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -106,6 +107,8 @@ func (e logEntry) action() string {
 		return string(e.Settings.Operation)
 	case e.Tokens != nil:
 		return string(e.Tokens.Operation)
+	case e.Identity != nil:
+		return string(e.Identity.Operation)
 	default:
 		return loginAction
 	}
@@ -123,6 +126,8 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return touchedInSettings(*entry.Settings)
 	case entry.Tokens != nil:
 		return s.touchedWithTokens(*entry.Tokens)
+	case entry.Identity != nil:
+		return s.touchedInIdentity(*entry.Identity, entry.Time)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -190,6 +195,37 @@ func (s *replicatedState) touchedWithTokens(change tokens.Change) ([]audit.Objec
 	return append(touched, slices.DeleteFunc(s.ownedBy(existing.Identity()), func(o audit.Object) bool { return o == touched[0] })...), nil
 }
 
+// touchedInIdentity includes the sessions that a change can end. One that has
+// expired is only forgotten, and nobody ended it, so it is left out.
+func (s *replicatedState) touchedInIdentity(change identity.Change, now time.Time) ([]audit.Object, error) {
+	var touched []audit.Object
+	var ends func(identity.Session) bool
+	switch change.Operation {
+	case identity.CreateProvider, identity.TakeOverProvider:
+		return []audit.Object{identityProviderObject}, nil
+	case identity.ReplaceProvider, identity.DeleteProvider:
+		touched = []audit.Object{identityProviderObject}
+		ends = func(identity.Session) bool { return true }
+	case identity.CreateSession, identity.DeleteSession:
+		if change.Session == nil {
+			return nil, noTouched(change.Operation)
+		}
+		touched = []audit.Object{sessionObject(*change.Session)}
+		// A new session can push out the oldest one of the same person.
+		ends = func(session identity.Session) bool {
+			return change.Operation == identity.CreateSession && session.Subject == change.Session.Subject && session.ID != change.Session.ID
+		}
+	default:
+		return nil, noTouched(change.Operation)
+	}
+	for _, session := range s.identity.Sessions() {
+		if ends(session) && now.Before(session.ExpiresAt) {
+			touched = append(touched, sessionObject(session))
+		}
+	}
+	return touched, nil
+}
+
 func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	var owned []audit.Object
 	ownedZones, sets := s.zones.OwnedBy(owner)
@@ -212,6 +248,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, token := range s.tokens.OwnedBy(owner) {
 		owned = append(owned, tokenObject(token))
 	}
+	if s.identity.OwnedBy(owner) {
+		owned = append(owned, identityProviderObject)
+	}
 	return owned
 }
 
@@ -229,9 +268,14 @@ func upstreamObject(u settings.Upstream) audit.Object {
 
 func tokenObject(t tokens.Token) audit.Object { return audit.Object{Kind: audit.APIToken, ID: t.ID} }
 
+func sessionObject(s identity.Session) audit.Object {
+	return audit.Object{Kind: audit.Session, ID: s.ID}
+}
+
 var (
-	clientAccessObject   = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
-	auditRetentionObject = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
+	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
+	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
+	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
 )
 
 // held needs a case for each kind of object. The value has the fields that the
@@ -266,6 +310,17 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		object.Name, secret = token.Name, token.Hash
 		token.Hash = ""
 		value = token
+	case audit.IdentityProvider:
+		var provider identity.Provider
+		provider, err = s.identity.Provider()
+		value = providerValue{
+			object.ID, provider, append([]string{}, provider.AdminGroups...), append([]string{}, provider.ReadOnlyGroups...),
+		}
+	case audit.Session:
+		var session identity.Session
+		session, err = s.identity.Session(object.ID)
+		object.Name, secret = session.Identity().Name, session.Hash
+		value = sessionValue{session.Subject, session.ExpiresAt}
 	default:
 		return held{}, fmt.Errorf("the audit history does not know the kind of object %q", object.Kind)
 	}
@@ -295,6 +350,21 @@ type upstreamValue struct {
 type clientAccessValue struct {
 	ID string `json:"id"`
 	settings.ClientAccess
+}
+
+// providerValue always has both lists of groups.
+type providerValue struct {
+	ID string `json:"id"`
+	identity.Provider
+	AdminGroups    []string `json:"admin_groups"`
+	ReadOnlyGroups []string `json:"read_only_groups"`
+}
+
+// sessionValue leaves out the person's groups, which the API shows to nobody, and
+// the role, which the provider's settings can change without a change of the session.
+type sessionValue struct {
+	Subject   string    `json:"subject"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type auditRetentionValue struct {

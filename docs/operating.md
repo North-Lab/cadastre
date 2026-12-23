@@ -64,7 +64,7 @@ Replace the certificate and key files. New connections use them at once, with no
 
 ## Use the API
 
-`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token).
+`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token) for each tool, and let people [log in as themselves](#log-in-as-yourself).
 
 ```sh
 curl --user admin https://dns-1.example.com:8443/v1/status
@@ -107,11 +107,47 @@ curl --user admin -X DELETE https://dns-1.example.com:8443/v1/api-tokens/TOKEN_I
 
 **Leaks.** Every token matches `cadastre_[A-Z2-7]{26}`, which you can give to a secret scanner.
 
+## Log in as yourself
+
+People log in with an identity provider that speaks OpenID Connect and offers the device-code flow, such as Pocket ID.
+
+1. Create a client for Cadastre at the provider. Make it a public client, which has no secret, and allow the device-code flow. It needs no callback URL for Cadastre.
+2. Tell Cadastre about it, and which of the provider's groups get which role:
+
+   ```sh
+   curl --user admin --json '{"issuer": "https://id.example.com", "client_id": "CLIENT_ID", "admin_groups": ["dns_admins"], "read_only_groups": ["family"]}' https://dns-1.example.com:8443/v1/identity-provider
+   ```
+
+3. Log in. The command prints an address and a code, and waits until you approve the login in a browser on any device:
+
+   ```sh
+   export CADASTRE_URL=https://dns-1.example.com:8443
+   cadastre login
+   cadastre status
+   ```
+
+`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+
+| `cadastre login` flag | Environment variable | Meaning |
+|---|---|---|
+| `-url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. |
+| `-ca-certificate-file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust for the API. Without it, the command trusts what the system trusts. |
+
+**The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address with the resolver of the machine that it runs on.
+
+**Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, and a session whose groups have no role left can only log out. A change of someone's groups at the provider applies only at their next login.
+
+**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions, but Cadastre keeps only the 10 newest of each person. To end everyone's, delete the identity provider and create it again, which only its [owner](#owners) can do. Another `issuer` or `client_id` ends them too.
+
+**Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it. What you create [belongs to you](#owners) by that subject and the issuer, so it stays yours when your name or address changes. If the issuer changes, you are someone else to Cadastre, and need a takeover for what you made before.
+
+**When the provider is down,** nobody can log in with it. Sessions that exist, API tokens, the emergency admin and DNS do not need it.
+
 ## Failed logins
 
 The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens and logins with the identity provider are not affected. Logins whose ID token has a forged signature are counted by themselves, and wait in the same way.
 
 Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
 
@@ -207,12 +243,13 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream or an API token owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
 | `api-token` | The token's name | Whoever uses a token of that name, now or later |
 | `emergency-admin` | `admin` | The emergency admin |
+| `person` | The identity provider's issuer, a `#`, and its stable subject for the person, such as `https://id.example.com#SUBJECT` | Someone who [logged in](#log-in-as-yourself), in any of their sessions |
 
 A change or deletion by anyone else is refused with 409, and the message names the owner. To go ahead, take the object over first. That is a separate request, which changes only the owner:
 
@@ -220,7 +257,7 @@ A change or deletion by anyone else is refused with 409, and the message names t
 curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 ```
 
-`/takeover` after the address of a zone, an upstream or a token does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
+`/takeover` after the address of a zone, an upstream, a token or the identity provider does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
@@ -253,6 +290,7 @@ These have entries too:
 - **Takeovers.** `before` and `after` show both owners.
 - **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
 - **Logins of the emergency admin**, as `log-in`. Every request with the password is a login, so each node records the first one from an address and then at most one an hour. Wrong passwords have no entry. If a node cannot record a login, for example without a leader, it lets the emergency admin in and logs a warning.
+- **Logins of people**, as `create-session`, and their logouts, as `delete-session`. A session that a change of the identity provider or an 11th login ends has an entry with that action. One that expires has none.
 
 Secrets are in no entry. `secret_changed` says that an object got a new one. A `before` or `after` larger than 384 KiB, which only padded values reach, is left out, and `omitted` says so.
 
@@ -285,7 +323,7 @@ curl --user admin --json '{"name": "2-cloudflare", "address": "1.1.1.1", "protoc
 
 An address is always an IP address, so that a node can start without DNS. It can have a port, such as `192.0.2.1:5353`. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
 
-**Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
+**Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust, including the [identity provider's](#log-in-as-yourself), in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
 
 **Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
 
@@ -311,7 +349,7 @@ Devices often ask over IPv6 from a public address. If yours do, add your network
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, audit retention and API tokens. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access, audit retention, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -432,6 +470,19 @@ resource "cadastre_api_token" "dashboard" {
 
 OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
 
+**The identity provider** takes `issuer` and `client_id`, and `admin_groups` or `read_only_groups` or both. [Log in as yourself](#log-in-as-yourself) explains them:
+
+```hcl
+resource "cadastre_identity_provider" "pocket_id" {
+  issuer           = "https://id.example.com"
+  client_id        = "CLIENT_ID"
+  admin_groups     = ["dns_admins"]
+  read_only_groups = ["family"]
+}
+```
+
+There is only one, so use one block for it. Deleting it, or changing `issuer` or `client_id`, ends every session.
+
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
 
 **Take over** an object that has another [owner](#owners) with `takeover = true` on its resource. OpenTofu then takes it over before it changes or deletes it. Without it, such a change is refused:
@@ -458,6 +509,7 @@ tofu import cadastre_upstream.quad9 1-quad9
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_api_token.dashboard dashboard
+tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
 An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
@@ -466,4 +518,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones, upstreams, client access, tokens or the audit history. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, tokens, logins or the audit history. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

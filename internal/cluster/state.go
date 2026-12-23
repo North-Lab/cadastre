@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -29,13 +30,14 @@ type replicatedState struct {
 	zones    *zones.Store
 	settings *settings.Store
 	tokens   *tokens.Store
+	identity *identity.Store
 	audit    *audit.Store
 	log      *slog.Logger
 	fault    atomic.Pointer[error]
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), audit: audit.NewStore(), log: log}
+	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log}
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -47,7 +49,7 @@ func (s *replicatedState) unreadable() error {
 }
 
 // logEntry is one change to the replicated state, and who makes it. Exactly one
-// of the last four fields is set. An entry from before there were owners has no
+// of the last five fields is set. An entry from before there were owners has no
 // writer, and so changes only objects without an owner. One from before there
 // was an audit history has no time.
 type logEntry struct {
@@ -58,6 +60,7 @@ type logEntry struct {
 	Zones    *zones.Change    `json:"zones,omitempty"`
 	Settings *settings.Change `json:"settings,omitempty"`
 	Tokens   *tokens.Change   `json:"api_tokens,omitempty"`
+	Identity *identity.Change `json:"identity,omitempty"`
 	Login    *login           `json:"login,omitempty"`
 }
 
@@ -71,6 +74,7 @@ type snapshot struct {
 	Zones    zones.Snapshot    `json:"zones"`
 	Settings settings.Snapshot `json:"settings"`
 	Tokens   tokens.Snapshot   `json:"api_tokens"`
+	Identity identity.Snapshot `json:"identity,omitzero"`
 	Audit    audit.Snapshot    `json:"audit_history,omitzero"`
 }
 
@@ -121,6 +125,8 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 		return s.settings.Apply(entry.Writer, *entry.Settings)
 	case entry.Tokens != nil:
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
+	case entry.Identity != nil:
+		return s.identity.Apply(entry.Writer, *entry.Identity)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -143,6 +149,7 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 	s.zones.RenameOwner(from, to)
 	s.settings.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
+	s.identity.RenameOwner(from, to)
 	renamed, err := s.tokens.Token(applied.Token.ID)
 	applied.Token = &renamed
 	return applied, err
@@ -154,7 +161,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.audit.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -168,12 +175,14 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
-	if err := errors.Join(zonesErr, settingsErr, tokensErr); err != nil {
+	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
+	if err := errors.Join(zonesErr, settingsErr, tokensErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
 	replaceTokens()
+	replaceIdentity()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
 	return nil

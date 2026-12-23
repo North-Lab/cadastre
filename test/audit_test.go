@@ -207,6 +207,9 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	requireStatus(t, "setting client access", http.StatusCreated, "")(admin.CreateClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusCreated, "")(admin.CreateAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}))
 
+	provider := client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"dns_admins"}}
+	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, provider))
+
 	require := func(object string) func(answer, error) {
 		return func(got answer, err error) {
 			t.Helper()
@@ -229,6 +232,35 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))
 	require("client-access")(admin.GetClientAccessWithResponse(ctx))
 	require("audit-retention")(admin.GetAuditRetentionWithResponse(ctx))
+	require("identity-provider")(admin.GetIdentityProviderWithResponse(ctx))
+}
+
+func TestLoginAndLogoutOfAPersonHaveEntries(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	session := mustStartSession(t, node, provider.Token(claims{"sub": "stable-id", "email": "joe@home.example", "groups": []string{"family"}}))
+	requireStatus(t, "logging out", http.StatusNoContent, "")(node.Client(harness.WithToken(session.Value)).DeleteSessionWithResponse(t.Context()))
+
+	person := provider.URL + "#stable-id"
+	entries := auditHistory(t, node, client.ListAuditHistoryParams{Writer: &person}).Entries
+	if len(entries) != 2 || entries[0].Action != "delete-session" || entries[1].Action != "create-session" {
+		t.Fatalf("the entries of the person are %s, want a login and a logout", describe(entries))
+	}
+	for _, entry := range entries {
+		if entry.Writer.Kind != "person" || entry.Object.Kind != "session" || deref(entry.Object.Name) != person || deref(entry.Client) != "127.0.0.1" {
+			t.Errorf("the entry is %s", describe(entry))
+		}
+	}
+	login := entries[1]
+	if login.Before != nil || login.After == nil || (*login.After)["subject"] != "stable-id" || (*login.After)["expires_at"] != session.ExpiresAt.Format(time.RFC3339) ||
+		login.SecretChanged == nil || !*login.SecretChanged || !reflect.DeepEqual(entries[0].Before, login.After) || entries[0].After != nil {
+		t.Errorf("the entries are %s", describe(entries))
+	}
+	for _, secret := range []string{session.Value, "hash", "joe@home.example", "family"} {
+		if strings.Contains(describe(entries), secret) {
+			t.Errorf("the entries have %q: %s", secret, describe(entries))
+		}
+	}
 }
 
 func TestDeletionOfAZoneHasAnEntryForEachRecordSet(t *testing.T) {
@@ -278,10 +310,11 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "creating an upstream", http.StatusCreated, "")(tofu.CreateUpstreamWithResponse(ctx, client.UpstreamSettings{Name: "quad9", Address: "192.0.2.53"}))
 	requireStatus(t, "setting client access", http.StatusOK, "")(tofu.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
+	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", token.Id} {
 		entries := entriesOf(t, node, object)
 		last := entries[len(entries)-1]
 		if last.Action != "replace-token" || last.Before == nil || last.After == nil ||
