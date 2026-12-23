@@ -599,7 +599,7 @@ func TestClientThatStopsSendingOverTCPStillGetsItsAnswers(t *testing.T) {
 	const questions = 3
 	for i := range questions {
 		packet := clientQuery{name: fmt.Sprintf("host%d.example.", i)}.pack(t)
-		if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+		if _, err := connection.Write(framed(packet)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -619,5 +619,40 @@ func TestClientThatStopsSendingOverTCPStillGetsItsAnswers(t *testing.T) {
 			t.Fatalf("only %d answers came back", i)
 		}
 		replies = replies[2+int(binary.BigEndian.Uint16(replies)):]
+	}
+}
+
+// The DNS library has no name for these types, or a wrong number for the name.
+func TestTypesWithoutANamePassThroughUnchanged(t *testing.T) {
+	t.Parallel()
+	data := map[dnsmessage.Type]string{
+		42:    "\x00\x01\x18\x03\xc0\x00\x02" + "\x00\x02\x20\x84\x20\x01\x0d\xb8",
+		45:    "\x0a\x03\x02" + labels("gw", "Example") + "\x01\x02\x03",
+		54:    "\x00\x01\x00\x04\xc0\x00\x02\x01",
+		260:   "\x0a\x83" + labels("relay", "Example"),
+		61440: "\x00\x03\x00\x0c" + labels("ns", "example"),
+		64999: "\x00any.bytes\xff\xc0\x0c",
+		65280: "",
+	}
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		recordType := q.Questions[0].Type
+		return q.Reply(rawRecord(q.Name(), recordType, 300, data[recordType]))
+	})
+	for recordType, want := range data {
+		before := len(upstream.queries())
+		for _, from := range []string{"upstream", "cache"} {
+			got := clientQuery{name: "www.example.", recordType: recordType}.ask(t, node)
+			if got.RCode != dnsmessage.RCodeSuccess || len(got.Answers) != 1 {
+				t.Errorf("type %d from the %s: %s with %d answers", recordType, from, got.RCode, len(got.Answers))
+				continue
+			}
+			body, ok := got.Answers[0].Body.(*dnsmessage.UnknownResource)
+			if !ok || body.Type != recordType || string(body.Data) != want {
+				t.Errorf("type %d from the %s: %#v, want %q", recordType, from, got.Answers[0].Body, want)
+			}
+		}
+		if asked := upstream.queries()[before:]; len(asked) != 1 || asked[0].Questions[0].Type != recordType {
+			t.Errorf("type %d: the upstream was asked %+v", recordType, asked)
+		}
 	}
 }

@@ -42,3 +42,17 @@ func TestParseTypeRefusesOtherNames(t *testing.T) {
 		}
 	}
 }
+
+// Once an upgrade of the library brings the numbers that IANA assigned, 61440 and 54,
+// both types can be stored.
+func TestTypesWithAProvisionalNumberAreRefused(t *testing.T) {
+	t.Parallel()
+	if dns.TypeDELEG != 65432 || dns.TypeDELEGPARAM != 65433 {
+		t.Error("the library has other numbers now: store both types if they are IANA's")
+	}
+	for name, assigned := range map[string]string{"DELEG": "61440", "DELEGPARAM": "54"} {
+		if _, err := ParseType(name); err == nil || !strings.Contains(err.Error(), assigned) {
+			t.Errorf("%s: %v, want a refusal that names its number %s", name, err, assigned)
+		}
+	}
+}

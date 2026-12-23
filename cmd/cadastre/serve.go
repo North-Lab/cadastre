@@ -22,6 +22,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/api"
 	"github.com/North-Lab/cadastre/internal/blocklists"
 	"github.com/North-Lab/cadastre/internal/bootstrap"
+	"github.com/North-Lab/cadastre/internal/bounded"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/events"
@@ -41,6 +42,7 @@ import (
 const (
 	defaultBootstrapFile = "/etc/cadastre/bootstrap.toml"
 	shutdownTimeout      = 10 * time.Second
+	writeTimeout         = 30 * time.Second
 	// flushTimeout is how long a stopping node waits for whatever reads its log.
 	flushTimeout = time.Second
 	// snapshotTimeout is how long a stopping node waits for a snapshot to be written.
@@ -94,10 +96,10 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 			listener.Close()
 		}
 	}()
-	if apiListeners, err = listen(settings.API.Listen); err != nil {
+	if apiListeners, err = listen(settings.API.Listen, log); err != nil {
 		return fmt.Errorf("api.listen: %w", err)
 	}
-	if metricsListeners, err = listen(settings.Metrics.Listen); err != nil {
+	if metricsListeners, err = listen(settings.Metrics.Listen, log); err != nil {
 		return fmt.Errorf("metrics.listen: %w", err)
 	}
 	for _, address := range settings.DNS.Listen {
@@ -279,13 +281,13 @@ func waitForSnapshot(ended <-chan struct{}, directory string, log *slog.Logger) 
 	}
 }
 
-func listen(addresses []string) (listeners []net.Listener, err error) {
+func listen(addresses []string, log *slog.Logger) (listeners []net.Listener, err error) {
 	for _, address := range addresses {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
 			return listeners, err
 		}
-		listeners = append(listeners, listener)
+		listeners = append(listeners, bounded.NewListener(bounded.WithWriteTimeout(listener, writeTimeout), log))
 	}
 	return listeners, nil
 }

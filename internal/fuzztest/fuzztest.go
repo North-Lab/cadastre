@@ -12,7 +12,8 @@ import (
 )
 
 // Errors collects what the code under test logs as an error. A node recovers from
-// a panic and logs it, so without this a fuzzer would not notice one.
+// a panic and logs it, so without this a fuzzer would not notice one. Go's HTTP server
+// does so too, at whatever level it was given.
 type Errors struct {
 	// Logged gets a value when there is an error.
 	Logged chan struct{}
@@ -45,11 +46,12 @@ type errorHandler struct {
 	with   []slog.Attr
 }
 
-func (h errorHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= slog.LevelError
-}
+func (h errorHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h errorHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level < slog.LevelError && !strings.HasPrefix(r.Message, "http: panic serving") {
+		return nil
+	}
 	var text strings.Builder
 	text.WriteString(r.Message)
 	write := func(a slog.Attr) bool { text.WriteString(" " + a.String()); return true }

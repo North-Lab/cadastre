@@ -97,7 +97,7 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 		// The second one is answered from the cache, but is no less a failure.
 		queries("SERVFAIL", "upstreams-failed"):                                 2,
 		queries("REFUSED", "recursion-not-requested"):                           1,
-		queries("REFUSED", "unsupported"):                                       1,
+		queries("NOTIMPL", "unsupported"):                                       1,
 		`cadastre_query_duration_seconds_count{reason="cache"}`:                 1,
 		`cadastre_query_duration_seconds_count{reason="local"}`:                 2,
 		`cadastre_upstream_queries_total{outcome="answered",upstream="fake"}`:   1,

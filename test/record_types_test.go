@@ -96,8 +96,6 @@ var recordTypes = []struct {
 	{"IPN", 264, "4294967297", "\x00\x00\x00\x01\x00\x00\x00\x01"},
 	{"TA", 32768, "1 13 1 " + digest20, "\x00\x01\x0d\x01" + unhex(digest20)},
 	{"DLV", 32769, "1 13 1 " + digest20, "\x00\x01\x0d\x01" + unhex(digest20)},
-	{"DELEG", 65432, "server-name=b.example. server-ipv4=192.0.2.1", "\x00\x01\x00\x04\xc0\x00\x02\x01" + "\x00\x03\x00\x0b" + labels("b", "example")},
-	{"DELEGPARAM", 65433, "server-ipv4=192.0.2.1", "\x00\x01\x00\x04\xc0\x00\x02\x01"},
 }
 
 func unhex(digits string) string {

@@ -51,6 +51,34 @@ func serveForTest(library *dns.Server, silent func()) error {
 	return library.ListenAndServe()
 }
 
+// OneConnection is a listener that accepts one connection, and no more until it ends.
+type OneConnection struct {
+	accepted chan net.Conn
+	closed   chan struct{}
+}
+
+func NewOneConnection(connection net.Conn) *OneConnection {
+	l := &OneConnection{accepted: make(chan net.Conn, 1), closed: make(chan struct{})}
+	l.accepted <- connection
+	return l
+}
+
+func (l *OneConnection) Accept() (net.Conn, error) {
+	select {
+	case connection := <-l.accepted:
+		return connection, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+// End makes a server that is not shutting down stop.
+func (l *OneConnection) End() { close(l.closed) }
+
+func (l *OneConnection) Close() error { return nil }
+
+func (l *OneConnection) Addr() net.Addr { return &net.TCPAddr{} }
+
 // Message is what tests need to know of a message.
 type Message struct {
 	Response
@@ -223,7 +251,7 @@ func (w recordingWriter) Close() error { return w.conn.Close() }
 
 func newRecordingWriter() (recordingWriter, *recorder) {
 	sent := &recorder{}
-	return recordingWriter{conn: &halfCloseConn{Conn: sent, replied: make(chan struct{}, 1)}}, sent
+	return recordingWriter{conn: newHalfCloseConn(sent)}, sent
 }
 
 func (r *recorder) replies() [][]byte {
@@ -250,7 +278,7 @@ func Respond(handlers Handlers, packet []byte) ([][]byte, error) {
 }
 
 func (s *server) respond(packet []byte) ([][]byte, error) {
-	m := &dns.Msg{Data: append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)}
+	m := &dns.Msg{Data: framed(packet)}
 	m.Options = dns.MsgOptionUnpackQuestion
 	if m.Unpack() != nil || s.accept(m) != dns.MsgAccept {
 		return nil, nil
