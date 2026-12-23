@@ -82,7 +82,7 @@ func (r *auditRetentionResource) Create(ctx context.Context, req resource.Create
 	}
 	retention, err := call[client.AuditRetention](r.api.CreateAuditRetention(ctx, plan.settings()))
 	if err != nil {
-		report(&resp.Diagnostics, summary, hintedSettingImport(err, auditRetentionID))
+		report(&resp.Diagnostics, summary, hintedSingletonImport(err, auditRetentionID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, plan.Takeover))...)

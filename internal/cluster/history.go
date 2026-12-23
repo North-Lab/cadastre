@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -112,6 +114,10 @@ func (e logEntry) action() string {
 		return string(e.Zones.Operation)
 	case e.Settings != nil:
 		return string(e.Settings.Operation)
+	case e.Networks != nil:
+		return string(e.Networks.Operation)
+	case e.Filtering != nil:
+		return string(e.Filtering.Operation)
 	case e.Tokens != nil:
 		return string(e.Tokens.Operation)
 	case e.Identity != nil:
@@ -131,6 +137,10 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return s.touchedInZones(*entry.Zones)
 	case entry.Settings != nil:
 		return touchedInSettings(*entry.Settings)
+	case entry.Networks != nil:
+		return touchedInNetworks(*entry.Networks)
+	case entry.Filtering != nil:
+		return touchedInFiltering(*entry.Filtering)
 	case entry.Tokens != nil:
 		return s.touchedWithTokens(*entry.Tokens)
 	case entry.Identity != nil:
@@ -183,6 +193,32 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		if change.Upstream != nil {
 			return []audit.Object{upstreamObject(*change.Upstream)}, nil
 		}
+	}
+	return nil, noTouched(change.Operation)
+}
+
+func touchedInNetworks(change networks.Change) ([]audit.Object, error) {
+	switch change.Operation {
+	case networks.CreateNetwork, networks.ReplaceNetwork, networks.DeleteNetwork, networks.TakeOverNetwork:
+		if change.Network != nil {
+			return []audit.Object{networkObject(*change.Network)}, nil
+		}
+	case networks.CreateClientGroup, networks.ReplaceClientGroup, networks.DeleteClientGroup, networks.TakeOverClientGroup:
+		if change.ClientGroup != nil {
+			return []audit.Object{clientGroupObject(*change.ClientGroup)}, nil
+		}
+	}
+	return nil, noTouched(change.Operation)
+}
+
+func touchedInFiltering(change filtering.Change) ([]audit.Object, error) {
+	switch change.Operation {
+	case filtering.CreatePolicy, filtering.ReplacePolicy, filtering.DeletePolicy, filtering.TakeOverPolicy:
+		if change.Policy != nil {
+			return []audit.Object{policyObject(*change.Policy)}, nil
+		}
+	case filtering.CreateDefaultPolicy, filtering.ReplaceDefaultPolicy, filtering.ResetDefaultPolicy, filtering.TakeOverDefaultPolicy:
+		return []audit.Object{defaultPolicyObject}, nil
 	}
 	return nil, noTouched(change.Operation)
 }
@@ -258,6 +294,20 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	if retention {
 		owned = append(owned, auditRetentionObject)
 	}
+	ownedNetworks, groups := s.networks.OwnedBy(owner)
+	for _, network := range ownedNetworks {
+		owned = append(owned, networkObject(network))
+	}
+	for _, group := range groups {
+		owned = append(owned, clientGroupObject(group))
+	}
+	policies, ownsDefault := s.filtering.OwnedBy(owner)
+	for _, policy := range policies {
+		owned = append(owned, policyObject(policy))
+	}
+	if ownsDefault {
+		owned = append(owned, defaultPolicyObject)
+	}
 	for _, token := range s.tokens.OwnedBy(owner) {
 		owned = append(owned, tokenObject(token))
 	}
@@ -279,6 +329,18 @@ func upstreamObject(u settings.Upstream) audit.Object {
 	return audit.Object{Kind: audit.Upstream, ID: u.ID}
 }
 
+func networkObject(n networks.Network) audit.Object {
+	return audit.Object{Kind: audit.Network, ID: n.ID}
+}
+
+func clientGroupObject(g networks.ClientGroup) audit.Object {
+	return audit.Object{Kind: audit.ClientGroup, ID: g.ID}
+}
+
+func policyObject(p filtering.Policy) audit.Object {
+	return audit.Object{Kind: audit.FilteringPolicy, ID: p.ID}
+}
+
 func tokenObject(t tokens.Token) audit.Object { return audit.Object{Kind: audit.APIToken, ID: t.ID} }
 
 func sessionObject(s identity.Session) audit.Object {
@@ -289,6 +351,7 @@ var (
 	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
+	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
 
 // held needs a case for each kind of object. The value has the fields that the
@@ -318,6 +381,24 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		value = clientAccessValue{object.ID, s.settings.ClientAccess()}
 	case audit.AuditRetention:
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
+	case audit.Network:
+		var network networks.Network
+		network, err = s.networks.Network(object.ID)
+		object.Name = network.Name
+		value = network
+	case audit.ClientGroup:
+		var group networks.ClientGroup
+		group, err = s.networks.ClientGroup(object.ID)
+		object.Name = group.Name
+		value = clientGroupValue{group, append([]string{}, group.NetworkIDs...), append([]string{}, group.AddressRanges...)}
+	case audit.FilteringPolicy:
+		var policy filtering.Policy
+		policy, err = s.filtering.Policy(object.ID)
+		object.Name = policy.Name
+		value = policyValue{policy, append([]string{}, policy.Block...), append([]string{}, policy.Allow...)}
+	case audit.DefaultFilteringPolicy:
+		fallback := s.filtering.DefaultPolicy()
+		value = defaultPolicyValue{object.ID, fallback.PolicyID, fallback.Owner}
 	case audit.APIToken:
 		var token tokens.Token
 		token, err = s.tokens.Token(object.ID)
@@ -364,6 +445,26 @@ type upstreamValue struct {
 type clientAccessValue struct {
 	ID string `json:"id"`
 	settings.ClientAccess
+}
+
+// clientGroupValue always has both lists.
+type clientGroupValue struct {
+	networks.ClientGroup
+	NetworkIDs    []string `json:"network_ids"`
+	AddressRanges []string `json:"address_ranges"`
+}
+
+// policyValue always has both lists.
+type policyValue struct {
+	filtering.Policy
+	Block []string `json:"block"`
+	Allow []string `json:"allow"`
+}
+
+type defaultPolicyValue struct {
+	ID       string       `json:"id"`
+	PolicyID string       `json:"filtering_policy_id,omitempty"`
+	Owner    owners.Owner `json:"owner,omitzero"`
 }
 
 // providerValue always has both lists of groups.

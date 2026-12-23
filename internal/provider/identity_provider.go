@@ -4,13 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -35,24 +31,14 @@ func (r *identityProviderResource) Metadata(_ context.Context, _ resource.Metada
 }
 
 func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	groups := func(description string) schema.SetAttribute {
-		return schema.SetAttribute{
-			Optional: true, Computed: true, ElementType: types.StringType, Description: description,
-			Default: setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{})),
-		}
-	}
 	resp.Schema = schema.Schema{
 		Description: "The identity provider that people log in with. There is only one, and deleting it ends every session.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "Always " + identityProviderID + ".",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"id":               idAttribute("Always " + identityProviderID + "."),
 			"issuer":           schema.StringAttribute{Required: true, Description: "The provider's issuer, exactly as its discovery document writes it. Another issuer ends every session."},
 			"client_id":        schema.StringAttribute{Required: true, Description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."},
-			"admin_groups":     groups("The provider's groups whose members can do everything. This role wins for someone who has both."),
-			"read_only_groups": groups("The provider's groups whose members can change nothing."),
+			"admin_groups":     textsAttribute("The provider's groups whose members can do everything. This role wins for someone who has both."),
+			"read_only_groups": textsAttribute("The provider's groups whose members can change nothing."),
 			"takeover":         takeoverAttribute(),
 		},
 	}
@@ -86,7 +72,7 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	}
 	created, err := call[client.IdentityProvider](r.api.CreateIdentityProvider(ctx, wanted))
 	if err != nil {
-		report(&resp.Diagnostics, "The identity provider was not set", hintedSettingImport(err, identityProviderID))
+		report(&resp.Diagnostics, "The identity provider was not set", hintedSingletonImport(err, identityProviderID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newIdentityProviderModel(ctx, created, plan.Takeover, &resp.Diagnostics))...)
@@ -158,30 +144,16 @@ func (r *identityProviderResource) ImportState(ctx context.Context, req resource
 }
 
 func (m identityProviderModel) settings(ctx context.Context, diags *diag.Diagnostics) client.IdentityProviderSettings {
-	list := func(groups types.Set) *[]string {
-		texts := []string{}
-		if !groups.IsNull() {
-			diags.Append(groups.ElementsAs(ctx, &texts, false)...)
-		}
-		return &texts
-	}
+	admins, readers := textsOf(ctx, m.AdminGroups, diags), textsOf(ctx, m.ReadOnlyGroups, diags)
 	return client.IdentityProviderSettings{
 		Issuer: m.Issuer.ValueString(), ClientId: m.ClientID.ValueString(),
-		AdminGroups: list(m.AdminGroups), ReadOnlyGroups: list(m.ReadOnlyGroups),
+		AdminGroups: &admins, ReadOnlyGroups: &readers,
 	}
 }
 
 func newIdentityProviderModel(ctx context.Context, found client.IdentityProvider, takeover types.Bool, diags *diag.Diagnostics) identityProviderModel {
-	set := func(groups *[]string) types.Set {
-		if groups == nil {
-			groups = &[]string{}
-		}
-		value, problems := types.SetValueFrom(ctx, types.StringType, *groups)
-		diags.Append(problems...)
-		return value
-	}
 	return identityProviderModel{
 		ID: types.StringValue(string(found.Id)), Issuer: types.StringValue(found.Issuer), ClientID: types.StringValue(found.ClientId),
-		AdminGroups: set(found.AdminGroups), ReadOnlyGroups: set(found.ReadOnlyGroups), Takeover: takeover,
+		AdminGroups: newTexts(ctx, found.AdminGroups, diags), ReadOnlyGroups: newTexts(ctx, found.ReadOnlyGroups, diags), Takeover: takeover,
 	}
 }

@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
-	"slices"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
+	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -109,11 +110,11 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	}
 	switch c.Operation {
 	case CreateUpstream:
-		return ofUpstream(s.createUpstream(c.Upstream.ownedBy(writer)))
+		return ofUpstream(s.createUpstream(writer, *c.Upstream))
 	case ReplaceUpstream:
 		return ofUpstream(s.replaceUpstream(writer, *c.Upstream))
 	case TakeOverUpstream:
-		return ofUpstream(s.takeOverUpstream(writer, c.Upstream.ID))
+		return ofUpstream(s.changeUpstreams(s.upstreams.TakeOver(writer, c.Upstream.ID)))
 	case DeleteUpstream:
 		return Change{Operation: c.Operation}, s.deleteUpstream(writer, c.Upstream.ID)
 	case CreateClientAccess:
@@ -137,104 +138,44 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	}
 }
 
-func (u Upstream) ownedBy(owner owners.Owner) Upstream {
-	u.Owner = owner
-	return u
-}
-
-func (s *Store) createUpstream(wanted Upstream) (Upstream, error) {
-	if err := wanted.Check(); err != nil {
-		return Upstream{}, err
-	}
+func (s *Store) createUpstream(writer owners.Owner, wanted Upstream) (Upstream, error) {
 	wanted.Protocol = wanted.protocol()
-	if i := s.named(wanted.Name); i >= 0 {
-		repeated := wanted
-		repeated.ID = s.upstreams[i].ID
-		if s.upstreams[i] == repeated {
-			return s.upstreams[i], nil
-		}
-		return Upstream{}, s.nameTaken(i)
-	}
-	if _, err := s.find(wanted.ID); err == nil {
-		return Upstream{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
-	}
-	s.setUpstreams(append(slices.Clone(s.upstreams), wanted))
-	return wanted, nil
+	return s.changeUpstreams(s.upstreams.Create(writer, wanted))
 }
 
 func (s *Store) replaceUpstream(writer owners.Owner, wanted Upstream) (Upstream, error) {
-	i, err := s.find(wanted.ID)
+	wanted.Protocol = wanted.protocol()
+	return s.changeUpstreams(s.upstreams.Replace(writer, wanted))
+}
+
+func (s *Store) changeUpstreams(changed objects.Collection[Upstream], upstream Upstream, err error) (Upstream, error) {
 	if err != nil {
 		return Upstream{}, err
 	}
-	if err := s.upstreams[i].checkWriter(writer); err != nil {
-		return Upstream{}, err
-	}
-	if other := s.named(wanted.Name); other >= 0 && other != i {
-		return Upstream{}, s.nameTaken(other)
-	}
-	upstreams := slices.Clone(s.upstreams)
-	wanted.Owner, wanted.Protocol = upstreams[i].Owner, wanted.protocol()
-	upstreams[i] = wanted
-	s.setUpstreams(upstreams)
-	return wanted, nil
-}
-
-func (u Upstream) checkWriter(writer owners.Owner) error {
-	return u.Owner.Check("the upstream", writer)
-}
-
-func (s *Store) takeOverUpstream(writer owners.Owner, id string) (Upstream, error) {
-	i, err := s.find(id)
-	if err != nil {
-		return Upstream{}, err
-	}
-	s.upstreams = slices.Clone(s.upstreams)
-	s.upstreams[i].Owner = writer
-	return s.upstreams[i], nil
+	s.setUpstreams(changed)
+	return upstream, nil
 }
 
 func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
-	i, err := s.find(id)
+	changed, err := s.upstreams.Delete(writer, id)
 	if err != nil {
 		return err
 	}
-	if err := s.upstreams[i].checkWriter(writer); err != nil {
-		return err
-	}
-	s.setUpstreams(slices.Delete(slices.Clone(s.upstreams), i, i+1))
+	s.setUpstreams(changed)
 	return nil
-}
-
-func (s *Store) named(name string) int {
-	return slices.IndexFunc(s.upstreams, func(u Upstream) bool { return u.Name == name })
-}
-
-func (s *Store) nameTaken(by int) error {
-	return problem.New(problem.Conflict, "name", fmt.Sprintf("another upstream has this name, with the ID %q, and belongs to %s", s.upstreams[by].ID, s.upstreams[by].Owner))
 }
 
 // OwnedBy lists what RenameOwner would change.
 func (s *Store) OwnedBy(owner owners.Owner) (upstreams []Upstream, access, retention bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, u := range s.upstreams {
-		if u.Owner == owner {
-			upstreams = append(upstreams, u)
-		}
-	}
-	return upstreams, s.access.isOwnedBy(owner), s.retention.isOwnedBy(owner)
+	return s.upstreams.OwnedBy(owner), s.access.isOwnedBy(owner), s.retention.isOwnedBy(owner)
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.upstreams = slices.Clone(s.upstreams)
-	for i := range s.upstreams {
-		if s.upstreams[i].Owner == from {
-			s.upstreams[i].Owner = to
-		}
-	}
+	s.upstreams = s.upstreams.RenameOwner(from, to)
 	s.access.renameOwner(from, to)
 	s.retention.renameOwner(from, to)
 }
@@ -279,8 +220,6 @@ func invalid(field string, err error) error {
 	return problem.New(problem.Invalid, field, err.Error())
 }
 
-var upstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
-
 // A path has no template, because Cadastre sends every question in a body.
 var dohPath = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$`)
 
@@ -288,8 +227,8 @@ var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?
 
 // Check finds the mistakes that do not depend on what else exists.
 func (u Upstream) Check() error {
-	if !upstreamName.MatchString(u.Name) {
-		return invalid("name", fmt.Errorf("%q is not a name for an upstream: use 1 to 63 letters, digits, dots, hyphens and underscores", u.Name))
+	if err := objects.CheckName("an upstream", u.Name); err != nil {
+		return err
 	}
 	_, err := u.server()
 	return err
@@ -389,29 +328,9 @@ func parseRanges(texts []string) ([]netip.Prefix, error) {
 	if len(texts) == 0 {
 		return nil, invalid("allowed_ranges", errors.New("it needs at least one range, or no client can ask"))
 	}
-	var ranges []netip.Prefix
-	for i, text := range texts {
-		parsed, err := parseRange(text)
-		if err == nil && slices.Contains(ranges, parsed) {
-			err = fmt.Errorf("%q is there more than once", text)
-		}
-		if err != nil {
-			return nil, invalid(fmt.Sprintf("allowed_ranges[%d]", i), err)
-		}
-		ranges = append(ranges, parsed)
+	ranges, i, err := addresses.ParseRanges(texts)
+	if err != nil {
+		return nil, invalid(fmt.Sprintf("allowed_ranges[%d]", i), err)
 	}
 	return ranges, nil
-}
-
-func parseRange(text string) (netip.Prefix, error) {
-	parsed, err := netip.ParsePrefix(text)
-	switch {
-	case err != nil:
-		return netip.Prefix{}, fmt.Errorf("%q is not an address range, such as 192.0.2.0/24 or 2001:db8::/32", text)
-	case parsed.Addr().Is4In6():
-		return netip.Prefix{}, fmt.Errorf("%q is a range of IPv4 addresses; write it as one", text)
-	case parsed != parsed.Masked():
-		return netip.Prefix{}, fmt.Errorf("%q does not start at the first address of a range; did you mean %s?", text, parsed.Masked())
-	}
-	return parsed, nil
 }

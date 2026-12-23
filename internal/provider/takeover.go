@@ -78,9 +78,9 @@ func hintedImport(err error, find func() error) error {
 	return err
 }
 
-// hintedSettingImport adds the import to the conflict of creating a setting of
-// which there is only one. It has no other conflict.
-func hintedSettingImport(err error, id string) error {
+// hintedSingletonImport does the same for an object that there is only one of,
+// for which every conflict means that it exists.
+func hintedSingletonImport(err error, id string) error {
 	if !isConflict(err) {
 		return err
 	}

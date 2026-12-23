@@ -1,6 +1,6 @@
 # Cadastre
 
-> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, and forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, and caches the answers. It does not filter yet, and runs only as a cluster of one.
+> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, caches the answers, and blocks names by client group. It cannot subscribe to blocklists yet, and runs only as a cluster of one.
 
 Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
 

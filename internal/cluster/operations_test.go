@@ -19,7 +19,9 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -91,6 +93,20 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	retention := func(operation settings.Operation, days int) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, AuditRetention: &settings.AuditRetention{MaxAgeDays: days, MaxSizeMiB: 1}}}
 	}
+	network := func(operation networks.Operation, addressRange string) logEntry {
+		return logEntry{Networks: &networks.Change{Operation: operation, Network: &networks.Network{ID: "n", Name: "n", AddressRange: addressRange}}}
+	}
+	group := func(operation networks.Operation, ranges string) logEntry {
+		return logEntry{Networks: &networks.Change{Operation: operation, ClientGroup: &networks.ClientGroup{ID: "g", Name: "g", AddressRanges: []string{ranges}}}}
+	}
+	policy := func(operation filtering.Operation, id, block string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, Policy: &filtering.Policy{
+			ID: id, Name: id, Block: []string{block}, BlockedAnswer: filtering.NXDOMAIN,
+		}}}
+	}
+	defaultPolicy := func(operation filtering.Operation, id string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, DefaultPolicy: &filtering.DefaultPolicy{PolicyID: id}}}
+	}
 	apiToken := func(operation tokens.Operation, role access.Role) logEntry {
 		return logEntry{Tokens: &tokens.Change{Operation: operation, Token: &tokens.Token{
 			ID: "t", Name: "t", Role: role, ExpiresAt: "2999-01-01T00:00:00Z", Hash: "1",
@@ -132,6 +148,23 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, retention(settings.ReplaceAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.TakeOverAuditRetention, 2), audit.AuditRetention},
 		{other, retention(settings.ResetAuditRetention, 2), audit.AuditRetention},
+		{origin, network(networks.CreateNetwork, "192.0.2.0/24"), audit.Network},
+		{origin, network(networks.ReplaceNetwork, "198.51.100.0/24"), audit.Network},
+		{other, network(networks.TakeOverNetwork, "198.51.100.0/24"), audit.Network},
+		{other, network(networks.DeleteNetwork, "198.51.100.0/24"), audit.Network},
+		{origin, group(networks.CreateClientGroup, "192.0.2.0/24"), audit.ClientGroup},
+		{origin, group(networks.ReplaceClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{other, group(networks.TakeOverClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{other, group(networks.DeleteClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{origin, policy(filtering.CreatePolicy, "p", "a.example"), audit.FilteringPolicy},
+		{origin, policy(filtering.ReplacePolicy, "p", "b.example"), audit.FilteringPolicy},
+		{origin, policy(filtering.CreatePolicy, "q", "a.example"), audit.FilteringPolicy},
+		{origin, defaultPolicy(filtering.CreateDefaultPolicy, "p"), audit.DefaultFilteringPolicy},
+		{origin, defaultPolicy(filtering.ReplaceDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, defaultPolicy(filtering.TakeOverDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, defaultPolicy(filtering.ResetDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, policy(filtering.TakeOverPolicy, "p", "b.example"), audit.FilteringPolicy},
+		{other, policy(filtering.DeletePolicy, "p", "b.example"), audit.FilteringPolicy},
 		{origin, apiToken(tokens.CreateToken, access.Admin), audit.APIToken},
 		{origin, apiToken(tokens.ReplaceToken, access.ReadOnly), audit.APIToken},
 		{other, apiToken(tokens.TakeOverToken, access.ReadOnly), audit.APIToken},
@@ -158,7 +191,7 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 			t.Errorf("%s made the entry %+v", action, last)
 		}
 	}
-	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../tokens"), operationsIn(t, "../identity")) {
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../identity")) {
 		if !covered[operation] {
 			t.Errorf("this test does not run %s", operation)
 		}
@@ -227,6 +260,11 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		"operation on a token":   `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
 		"operation on a session": `"identity":{"operation":"rename-session","session":{"id":"s","hash":"1"}}`,
 		"session":                `"identity":{"operation":"create-session"}`,
+		"operation on a network": `"networks":{"operation":"rename-network","network":{"id":"n"}}`,
+		"operation on a policy":  `"filtering":{"operation":"rename-policy","filtering_policy":{"id":"p"}}`,
+		"network":                `"networks":{"operation":"delete-network"}`,
+		"client group":           `"networks":{"operation":"create-client-group"}`,
+		"filtering policy":       `"filtering":{"operation":"delete-filtering-policy"}`,
 		"kind of change":         `"route":"api"`,
 		"zone":                   `"zones":{"operation":"create-zone"}`,
 		"record set":             `"zones":{"operation":"create-record-set"}`,

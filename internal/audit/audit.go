@@ -39,14 +39,18 @@ type Origin struct {
 type Kind string
 
 const (
-	Zone             Kind = "zone"
-	RecordSet        Kind = "record-set"
-	Upstream         Kind = "upstream"
-	ClientAccess     Kind = "client-access"
-	AuditRetention   Kind = "audit-retention"
-	APIToken         Kind = "api-token"
-	IdentityProvider Kind = "identity-provider"
-	Session          Kind = "session"
+	Zone                   Kind = "zone"
+	RecordSet              Kind = "record-set"
+	Upstream               Kind = "upstream"
+	ClientAccess           Kind = "client-access"
+	Network                Kind = "network"
+	ClientGroup            Kind = "client-group"
+	FilteringPolicy        Kind = "filtering-policy"
+	DefaultFilteringPolicy Kind = "default-filtering-policy"
+	AuditRetention         Kind = "audit-retention"
+	APIToken               Kind = "api-token"
+	IdentityProvider       Kind = "identity-provider"
+	Session                Kind = "session"
 )
 
 // Object says which object an entry is about, also once the object is gone.

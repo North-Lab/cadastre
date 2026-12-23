@@ -207,6 +207,19 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	requireStatus(t, "setting client access", http.StatusCreated, "")(admin.CreateClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusCreated, "")(admin.CreateAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}))
 
+	network, err := admin.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"})
+	if err != nil || network.JSON201 == nil {
+		t.Fatalf("creating a network: %v", err)
+	}
+	policy, err := admin.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}})
+	if err != nil || policy.JSON201 == nil {
+		t.Fatalf("creating a filtering policy: %v", err)
+	}
+	group, err := admin.CreateClientGroupWithResponse(ctx, client.ClientGroupSettings{Name: "tv", NetworkIds: &[]string{network.JSON201.Id}, FilteringPolicyId: &policy.JSON201.Id})
+	if err != nil || group.JSON201 == nil {
+		t.Fatalf("creating a client group: %v", err)
+	}
+	requireStatus(t, "setting the default policy", http.StatusCreated, "")(admin.CreateDefaultFilteringPolicyWithResponse(ctx, client.DefaultFilteringPolicySettings{FilteringPolicyId: policy.JSON201.Id}))
 	provider := client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"dns_admins"}}
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, provider))
 
@@ -232,6 +245,10 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))
 	require("client-access")(admin.GetClientAccessWithResponse(ctx))
 	require("audit-retention")(admin.GetAuditRetentionWithResponse(ctx))
+	require(network.JSON201.Id)(admin.GetNetworkWithResponse(ctx, network.JSON201.Id))
+	require(policy.JSON201.Id)(admin.GetFilteringPolicyWithResponse(ctx, policy.JSON201.Id))
+	require(group.JSON201.Id)(admin.GetClientGroupWithResponse(ctx, group.JSON201.Id))
+	require("default-filtering-policy")(admin.GetDefaultFilteringPolicyWithResponse(ctx))
 	require("identity-provider")(admin.GetIdentityProviderWithResponse(ctx))
 }
 
@@ -311,6 +328,13 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "setting client access", http.StatusOK, "")(tofu.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
+	requireStatus(t, "creating a network", http.StatusCreated, "")(tofu.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"}))
+	requireStatus(t, "creating a client group", http.StatusCreated, "")(tofu.CreateClientGroupWithResponse(ctx, client.ClientGroupSettings{Name: "tv"}))
+	policy, err := tofu.CreateFilteringPolicyWithResponse(ctx, client.FilteringPolicySettings{Name: "family"})
+	if err != nil || policy.JSON201 == nil {
+		t.Fatalf("creating a filtering policy: %v", err)
+	}
+	requireStatus(t, "setting the default policy", http.StatusCreated, "")(tofu.CreateDefaultFilteringPolicyWithResponse(ctx, client.DefaultFilteringPolicySettings{FilteringPolicyId: policy.JSON201.Id}))
 	second, err := tofu.CreateApiTokenWithResponse(ctx, client.APITokenSettings{Name: "second", Role: "read-only", ExpiresAt: inAnHour()})
 	if err != nil || second.JSON201 == nil {
 		t.Fatalf("creating a second token: %v", err)
@@ -318,7 +342,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", second.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "default-filtering-policy", second.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {

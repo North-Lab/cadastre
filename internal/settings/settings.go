@@ -5,15 +5,14 @@
 package settings
 
 import (
-	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/addresses"
+	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
-	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -33,6 +32,20 @@ type Upstream struct {
 
 // ClientAccessID is the ID of the only client access there is.
 const ClientAccessID = "client-access"
+
+func (Upstream) Kind() string              { return "upstream" }
+func (u Upstream) Keys() (id, name string) { return u.ID, u.Name }
+func (u Upstream) OwnedBy() owners.Owner   { return u.Owner }
+
+func (u Upstream) SameSettings(o Upstream) bool {
+	o.ID, o.Name, o.Owner = u.ID, u.Name, u.Owner
+	return u == o
+}
+
+func (u Upstream) WithOwner(owner owners.Owner) Upstream {
+	u.Owner = owner
+	return u
+}
 
 // ClientAccess is which clients may ask, as it was written.
 type ClientAccess struct {
@@ -75,7 +88,7 @@ type Reader interface {
 type Store struct {
 	mu sync.RWMutex
 	// upstreams are in the order of their names.
-	upstreams []Upstream
+	upstreams objects.Collection[Upstream]
 	servers   []wire.Server
 	access    singleton[ClientAccess]
 	// allowed are the ranges of access. Only changeAccess changes them.
@@ -103,19 +116,7 @@ func (s *Store) Upstreams() []Upstream {
 func (s *Store) Upstream(id string) (Upstream, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	i, err := s.find(id)
-	if err != nil {
-		return Upstream{}, err
-	}
-	return s.upstreams[i], nil
-}
-
-func (s *Store) find(id string) (int, error) {
-	i := slices.IndexFunc(s.upstreams, func(u Upstream) bool { return u.ID == id })
-	if i < 0 {
-		return 0, problem.New(problem.NotFound, "", fmt.Sprintf("there is no upstream with the ID %q", id))
-	}
-	return i, nil
+	return s.upstreams.Get(id)
 }
 
 func (s *Store) ClientAccess() ClientAccess {
@@ -126,7 +127,7 @@ func (s *Store) ClientAccess() ClientAccess {
 
 // Servers returns the upstreams to ask, in their order. While there is an
 // encrypted one, a plain one is left out unless it says that it may be mixed.
-// The slice changes only when the upstreams do.
+// The slice changes only when the servers in it do.
 func (s *Store) Servers() []wire.Server {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -135,7 +136,7 @@ func (s *Store) Servers() []wire.Server {
 
 // Allows reports whether a client with this address may ask.
 func (s *Store) Allows(client netip.Addr) bool {
-	client = client.Unmap().WithZone("")
+	client = addresses.OfClient(client)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.ContainsFunc(s.allowed, func(p netip.Prefix) bool { return p.Contains(client) })
@@ -158,7 +159,10 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, u := range snapshot.Upstreams {
-		if _, err := restored.createUpstream(u); err != nil {
+		if err := u.Check(); err != nil {
+			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
+		}
+		if _, err := restored.createUpstream(u.Owner, u); err != nil {
 			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
 		}
 	}
@@ -181,11 +185,11 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	}, nil
 }
 
-func (s *Store) setUpstreams(upstreams []Upstream) {
-	slices.SortFunc(upstreams, func(a, b Upstream) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
-	})
-	s.upstreams, s.servers = upstreams, serversToAsk(upstreams)
+func (s *Store) setUpstreams(upstreams objects.Collection[Upstream]) {
+	s.upstreams = upstreams
+	if servers := serversToAsk(upstreams); !slices.Equal(servers, s.servers) {
+		s.servers = servers
+	}
 }
 
 func serversToAsk(upstreams []Upstream) []wire.Server {

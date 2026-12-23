@@ -11,7 +11,7 @@ supersedes: []
 
 # One model for DNS, DHCP and IPAM, with owned objects
 
-DNS, DHCP and IPAM share one model from the start, though DNS ships first. Objects have stable IDs, and networks and client groups are objects of their own.
+DNS, DHCP and IPAM share one model from the start, though DNS ships first. Objects have stable IDs, and networks and client groups are objects of their own. They have a package and a key in the stored state of their own (`networks`), which filtering, and later DHCP, IPAM and views, depend on. A client group stores the ID of its filtering policy, but nothing else about filtering.
 
 Every record set and setting has one owner: OpenTofu, one update key, a person, or later DHCP or an integration. Any other writer is refused until it performs an explicit, audited takeover. Without this, a fix made by hand is silently reverted by the next `tofu apply`, and DHCP could overwrite a record someone wrote on purpose. Adding ownership after several writers exist would mean guessing who wrote what.
 
