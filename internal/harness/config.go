@@ -1,0 +1,129 @@
+package harness
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	AdminUser     = "admin"
+	AdminPassword = "correct horse battery staple"
+)
+
+// Config is a bootstrap file and the files it points to, valid until a test
+// changes it.
+type Config struct {
+	Dir      string
+	settings map[string]any
+}
+
+func NewConfig(t testing.TB) *Config {
+	t.Helper()
+	c := &Config{Dir: t.TempDir(), settings: map[string]any{}}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(AdminPassword), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.WriteFile(t, "admin.hash", string(hash)+"\n")
+	c.WriteFile(t, "encryption.key", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))+"\n")
+	c.WriteCertificate(t, "cadastre.test")
+
+	c.Set("data_dir", c.Path("data"))
+	c.Set("encryption_key_file", c.Path("encryption.key"))
+	c.Set("node.id", "node-1")
+	c.Set("api.listen", []string{"127.0.0.1:0"})
+	c.Set("api.certificate_file", c.Path("tls.crt"))
+	c.Set("api.private_key_file", c.Path("tls.key"))
+	c.Set("emergency_admin.password_hash_file", c.Path("admin.hash"))
+	return c
+}
+
+func (c *Config) Path(name string) string { return filepath.Join(c.Dir, name) }
+
+func (c *Config) WriteFile(t testing.TB, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(c.Path(name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Set gives a setting a value. A dot in the name separates a table from its key.
+func (c *Config) Set(name string, value any) {
+	table, key := c.locate(name)
+	table[key] = value
+}
+
+func (c *Config) Unset(name string) {
+	table, key := c.locate(name)
+	delete(table, key)
+}
+
+func (c *Config) locate(name string) (map[string]any, string) {
+	section, key, nested := strings.Cut(name, ".")
+	if !nested {
+		return c.settings, name
+	}
+	table, ok := c.settings[section].(map[string]any)
+	if !ok {
+		table = map[string]any{}
+		c.settings[section] = table
+	}
+	return table, key
+}
+
+// Write saves the bootstrap file and returns its path.
+func (c *Config) Write(t testing.TB) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(c.settings); err != nil {
+		t.Fatal(err)
+	}
+	c.WriteFile(t, "bootstrap.toml", b.String())
+	return c.Path("bootstrap.toml")
+}
+
+// WriteCertificate replaces the node's certificate and key with a new
+// self-signed pair for 127.0.0.1.
+func (c *Config) WriteCertificate(t testing.TB, commonName string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	certificate, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.WriteFile(t, "tls.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})))
+	c.WriteFile(t, "tls.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes})))
+}

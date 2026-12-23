@@ -20,7 +20,22 @@ checks:
       policy: deny
     cmd: [go, vet, ./...]
   go-test:
-    description: All Go tests.
+    description: All Go tests, including those that start the real binary and use it over the network.
     timeout: 20m
     network: *goproxy
     cmd: [go, test, ./...]
+  generated:
+    description: The committed OpenAPI document and Go client are what the API's code generates.
+    timeout: 10m
+    network: *goproxy
+    shell: bash
+    script: |
+      set -euo pipefail
+      go generate ./...
+      changes=$(git status --porcelain -- api internal/client)
+      if [ -n "$changes" ]; then
+        git --no-pager diff -- api internal/client
+        echo "Out of date; run 'go generate ./...' and commit the result:"
+        echo "$changes"
+        exit 1
+      fi

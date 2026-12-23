@@ -1,0 +1,139 @@
+// Package bootstrap reads the bootstrap file: the settings a node needs before
+// it can serve its API.
+package bootstrap
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/North-Lab/cadastre/internal/password"
+)
+
+const encryptionKeySize = 32
+
+type File struct {
+	DataDir           string `toml:"data_dir"`
+	EncryptionKeyFile string `toml:"encryption_key_file"`
+	Node              struct {
+		ID string `toml:"id"`
+	} `toml:"node"`
+	API struct {
+		Listen          []string `toml:"listen"`
+		CertificateFile string   `toml:"certificate_file"`
+		PrivateKeyFile  string   `toml:"private_key_file"`
+	} `toml:"api"`
+	EmergencyAdmin struct {
+		PasswordHashFile string `toml:"password_hash_file"`
+	} `toml:"emergency_admin"`
+
+	// EmergencyAdminHash is the content of EmergencyAdmin.PasswordHashFile.
+	EmergencyAdminHash string `toml:"-"`
+}
+
+var nodeID = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
+
+// Load reads and checks the file at path. Its error names every setting at
+// fault, and never quotes the content of a file that holds a secret.
+func Load(path string) (*File, error) {
+	var f File
+	metadata, err := toml.DecodeFile(path, &f)
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap file %s: %w", path, err)
+	}
+
+	var problems []error
+	report := func(setting string, err error) {
+		if err != nil {
+			problems = append(problems, fmt.Errorf("bootstrap file %s: %s: %w", path, setting, err))
+		}
+	}
+	for _, key := range metadata.Undecoded() {
+		report(key.String(), errors.New("unknown setting"))
+	}
+	report("data_dir", checkPath(f.DataDir))
+	report("node.id", checkNodeID(f.Node.ID))
+	report("api.listen", checkListen(f.API.Listen))
+	_, err = readFile(f.API.CertificateFile)
+	report("api.certificate_file", err)
+	_, err = readFile(f.API.PrivateKeyFile)
+	report("api.private_key_file", err)
+	report("encryption_key_file", checkEncryptionKey(f.EncryptionKeyFile))
+	f.EmergencyAdminHash, err = readPasswordHash(f.EmergencyAdmin.PasswordHashFile)
+	report("emergency_admin.password_hash_file", err)
+
+	if len(problems) > 0 {
+		return nil, errors.Join(problems...)
+	}
+	return &f, nil
+}
+
+func checkPath(path string) error {
+	if path == "" {
+		return errors.New("required")
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%q is not an absolute path", path)
+	}
+	return nil
+}
+
+func checkNodeID(id string) error {
+	if id == "" {
+		return errors.New("required")
+	}
+	if !nodeID.MatchString(id) {
+		return fmt.Errorf("%q must be 1 to 63 letters, digits, dots, hyphens or underscores, with a letter or digit at each end", id)
+	}
+	return nil
+}
+
+func checkListen(addresses []string) error {
+	if len(addresses) == 0 {
+		return errors.New("required")
+	}
+	for _, address := range addresses {
+		if _, err := netip.ParseAddrPort(address); err != nil {
+			return fmt.Errorf("%q is not an IP address and port, such as 192.0.2.1:8443 or [::]:8443", address)
+		}
+	}
+	return nil
+}
+
+func checkEncryptionKey(path string) error {
+	content, err := readFile(path)
+	if err != nil {
+		return err
+	}
+	key, err := base64.StdEncoding.DecodeString(content)
+	if err != nil || len(key) != encryptionKeySize {
+		return fmt.Errorf("%s must hold %d random bytes in base64, as `openssl rand -base64 %d` prints", path, encryptionKeySize, encryptionKeySize)
+	}
+	return nil
+}
+
+func readPasswordHash(path string) (string, error) {
+	hash, err := readFile(path)
+	if err != nil {
+		return "", err
+	}
+	if err := password.CheckHash(hash); err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return hash, nil
+}
+
+func readFile(path string) (string, error) {
+	if err := checkPath(path); err != nil {
+		return "", err
+	}
+	content, err := os.ReadFile(path)
+	return strings.TrimSpace(string(content)), err
+}
