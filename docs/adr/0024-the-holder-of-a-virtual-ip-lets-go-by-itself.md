@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, networking, vrrp]
-related: ["#26", "cadastre/adr/0021-watchers-follow-an-event-stream-that-never-waits", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0005-virtual-ip-built-in-and-independent-of-quorum", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported"]
+related: ["#26", "cadastre/adr/0021-watchers-follow-an-event-stream-that-never-waits", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0005-virtual-ip-built-in-and-independent-of-quorum", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state", "cadastre/adr/0010-rfcs-are-the-authority-and-gpl-code-is-not-ported", "cadastre/adr/0025-a-snapshot-is-a-file-that-becomes-a-new-cluster"]
 supersedes: []
 ---
 
@@ -19,7 +19,7 @@ supersedes: []
 
 **A node asks its own DNS as a client would**, over UDP, with a name below `invalid` that passes access, zones and filtering, and that no upstream gets. The name is a random one, so that these questions can stay out of the metrics and the query log ([ADR 0021](0021-watchers-follow-an-event-stream-that-never-waits.md)) without a name that clients could use unseen. So the check covers what the node itself does, and an upstream that is down moves nothing. TCP is not checked, because a client that uses up the connections could then move the address.
 
-**A working holder keeps the address.** RFC 9568 lets a node of higher priority take it at once, and has the lower address win between equals. Here only a preferred node takes it back, and only after it has worked without a fault for a time that the operator sets.
+**A working holder keeps the address.** RFC 9568 lets a node of higher priority take it at once. Here only a preferred node takes it back, and only after it has worked without a fault for a time that the operator sets. If two nodes of equal priority both hold it, the one with the higher address wins, as in the RFC.
 
 **Contact with the cluster's leader decides between two holders.** After a split both sides have one, and the one that was cut off should give way, or a bad cable would move the address twice each time. A holder without lasting contact therefore advertises a lower priority. No node needs a leader to take the address or to keep it, so ADR 0005 still holds.
 
@@ -45,4 +45,5 @@ supersedes: []
 - In a cluster of two, a split leaves both nodes without a leader. Either can then keep the address.
 - While the only node whose state works is itself unstable, each of its failures moves the address twice. We prefer that to old answers.
 - A machine that is so busy that the node does not run for about 1.5 seconds loses the address, because another node can have it by then.
+- A cluster restored from a snapshot has the virtual IPs of the old one, and its CA does not keep the two apart here, because VRRP does not use it. Nodes of both that run on one segment take part in the same election, so an old node can hold the address and answer from the state that was discarded. The operator has to stop the old cluster first ([ADR 0025](0025-a-snapshot-is-a-file-that-becomes-a-new-cluster.md)).
 - Everyone on the network segment can claim the address, because VRRP version 3 has no authentication. That is no worse than with ARP.

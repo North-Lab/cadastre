@@ -169,7 +169,10 @@ func (r *runner) takePart(ctx context.Context) error {
 
 	p := &participation{
 		runner: r, port: port, virtualIP: v,
-		elector: newElector(port.source(), priority, takeBackAfter, r.manager.highestPriority, r.manager.stateStopped, r.steadySince, time.Now()),
+		elector: newElector(candidate{
+			self: port.source(), priority: priority, takeBackAfter: takeBackAfter,
+			limit: r.manager.highestPriority, stateStopped: r.manager.stateStopped, steadySince: r.steadySince,
+		}, time.Now()),
 	}
 	defer func() { r.steadySince = p.elector.steadySince }()
 	r.report(nil)
@@ -280,13 +283,21 @@ func (p *participation) handOver(reason string) {
 
 // sayGoodbye repeats itself, because without it the next node waits for three
 // advertisements, on top of the time that a failure of the DNS took to be noticed.
+// One that was sent is enough, so it fails only if none was.
 func (p *participation) sayGoodbye() error {
-	err := p.say(givesUp)
-	for range goodbyes - 1 {
-		time.Sleep(goodbyeInterval)
-		err = p.say(givesUp)
+	var failures []error
+	for i := range goodbyes {
+		if i > 0 {
+			time.Sleep(goodbyeInterval)
+		}
+		if err := p.say(givesUp); err != nil {
+			failures = append(failures, err)
+		}
 	}
-	return err
+	if len(failures) < goodbyes {
+		return nil
+	}
+	return errors.Join(failures...)
 }
 
 // yield gives the address up without a word, because another node has it.
@@ -350,26 +361,39 @@ func (r *runner) listen(ctx context.Context, port electionPort, v virtualips.Vir
 		if err != nil {
 			return fmt.Errorf("listening for VRRP: %w", err)
 		}
-		a, err := decode(packet, source, destination)
-		sameAddress := slices.Equal(a.addresses, []netip.Addr{v.IP()})
-		// The router ID can have changed since this node's replicated state stopped, and
-		// then the node with the address uses the new one.
-		if err == nil && int(a.routerID) != v.RouterID && !(sameAddress && r.manager.stateStopped()) {
-			continue
-		}
-		if err == nil && !sameAddress {
-			err = errors.New("something else on the network uses the same virtual router ID for other addresses")
-		}
-		if err != nil {
+		a, relevant, err := r.examine(packet, source, destination, v)
+		switch {
+		case err != nil:
 			if r.ignored.Allows(time.Now()) {
 				r.log().Warn("ignored a VRRP packet", "from", source, "error", err)
 			}
-			continue
+		case relevant:
+			select {
+			case to <- heard{a, source}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
-		select {
-		case to <- heard{a, source}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	}
+}
+
+// examine reports whether a packet is about this virtual IP. It fails for one that should
+// not be on the network.
+func (r *runner) examine(packet []byte, source, destination netip.Addr, v virtualips.VirtualIP) (a advertisement, relevant bool, err error) {
+	a, err = decode(packet, source, destination)
+	if err != nil {
+		return a, false, err
+	}
+	sameRouterID := int(a.routerID) == v.RouterID
+	sameAddress := slices.Equal(a.addresses, []netip.Addr{v.IP()})
+	switch {
+	case sameRouterID && sameAddress:
+		return a, true, nil
+	case sameRouterID:
+		return a, false, errors.New("something else on the network uses the same virtual router ID for other addresses")
+	default:
+		// The router ID can have changed since this node's replicated state stopped, and
+		// then the node with the address uses the new one.
+		return a, sameAddress && r.manager.stateStopped(), nil
 	}
 }

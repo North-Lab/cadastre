@@ -4,6 +4,14 @@ A node starts as a cluster of one, and [others can join it](#run-three-nodes). I
 
 ## Start a node
 
+[On NixOS](#run-it-on-nixos), a module does most of this. Elsewhere, build the programs with Go 1.27 and copy the one for your machine to `/usr/local/bin/cadastre`:
+
+```sh
+go run ./internal/release
+```
+
+That puts static Linux binaries of the server and the OpenTofu provider for amd64 and arm64 in `dist/`, which need nothing else on the machine. `cadastre version` prints the commit that it was built from.
+
 You supply every secret that a node needs to start. Cadastre never generates or prints one of these, and does not start without them.
 
 1. Put a TLS certificate and its private key, both PEM, where the node can read them.
@@ -70,6 +78,77 @@ Every setting is required except `metrics.listen`, `cluster.address`, `virtual_i
 | `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
+## Run it on NixOS
+
+The repo's flake has a NixOS module that writes the bootstrap file, makes the user `cadastre` and runs the service as it. Add the flake to your own, and the module to the machine:
+
+```nix
+{
+  inputs.cadastre = {
+    url = "github:North-Lab/cadastre";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+  # In nixosSystem: modules = [ cadastre.nixosModules.default ./dns-1.nix ];
+}
+```
+
+```nix
+# dns-1.nix
+{ config, ... }:
+{
+  services.cadastre = {
+    enable = true;
+    openFirewall = true;
+    settings = {
+      node.id = "dns-1";
+      dns.listen = [ "192.0.2.1:53" ];
+      api.listen = [ "192.0.2.1:8443" ];
+      api.certificate_file = "/var/lib/acme/dns-1.example.com/fullchain.pem";
+      api.private_key_file = "/var/lib/acme/dns-1.example.com/key.pem";
+      encryption_key_file = config.sops.secrets."cadastre/encryption-key".path;
+      emergency_admin.password_hash_file = config.sops.secrets."cadastre/admin-hash".path;
+      snapshots.directory = "/var/backups/cadastre";
+    };
+  };
+
+  sops.secrets."cadastre/encryption-key".owner = "cadastre";
+  sops.secrets."cadastre/admin-hash" = {
+    owner = "cadastre";
+    restartUnits = [ "cadastre.service" ];
+  };
+  users.users.cadastre.extraGroups = [ "acme" ];
+}
+```
+
+`settings` has the settings of [the bootstrap file](#the-bootstrap-file) under the same names. `node.id` is the host name at first, and `data_dir` is `/var/lib/cadastre`. The package needs Go 1.27 from your nixpkgs, which NixOS 26.05 has.
+
+**Secrets** are paths of files on the machine, which the user `cadastre` must be able to read, as above with [sops-nix](https://github.com/Mic92/sops-nix). A file in the Nix store is refused, because every user can read it there. The node reads the password hash and the encryption key only when it starts, so `restartUnits` restarts it for a new password. It notices a new certificate by itself.
+
+**Privileges.** The service can use ports below 1024 only if a setting has one. It can change the machine's addresses and send raw packets only if `virtual_ip.interface` is set.
+
+**Firewall.**
+
+| Option | Opens |
+|---|---|
+| `openFirewall` | The ports of `dns.listen`, that of `cluster.address`, and VRRP on `virtual_ip.interface`. |
+| `openFirewallForApi` | The ports of `api.listen`. |
+| `openFirewallForMetrics` | The ports of `metrics.listen`. |
+
+All are off at first. To let only some machines use the API, leave it closed and write a rule of your own.
+
+**A node that joins** needs `createCluster = false`, or it makes a cluster of its own as soon as the machine starts. Its service then ends at once, with `it is in no cluster` in its log, until you have [joined it](#run-three-nodes) or [restored a snapshot](#restore-a-snapshot) there:
+
+```sh
+sudo -u cadastre cadastre join 192.0.2.1:8444
+sudo systemctl start cadastre
+```
+
+Set it on every node once the cluster has others, also on the first. A machine that lost its disk then waits to join again, instead of answering from an empty cluster.
+
+`systemd-resolved` listens on port 53 of `127.0.0.53`, so `dns.listen` cannot be `0.0.0.0:53` or `[::]:53` beside it. Name the machine's addresses, or turn it off with `services.resolved.enable = false`.
+
+The flake also has the [OpenTofu provider](#use-opentofu) as the package `terraform-provider-cadastre`, for `opentofu.withPlugins`. Its version there is `0.0.` and the time of the commit, so run `tofu init -upgrade` after an update of the flake.
+
 ## Run three nodes
 
 Three nodes keep taking changes when one of them is lost. Two are no safer than one for changes, because both are needed. Every node answers DNS and serves the API, and any of them takes a change: it passes it to the leader, and has it itself when the answer comes.
@@ -81,7 +160,7 @@ Three nodes keep taking changes when one of them is lost. Two are no safer than 
    address = "192.0.2.1:8444"
    ```
 
-2. On the new machine, write a [bootstrap file](#the-bootstrap-file) with its own `node.id`, addresses and `cluster.address`. Copy the encryption key from the first node: it must be the same on all of them. The certificate can differ, and so can the emergency admin's password. Do not run `cadastre serve` yet, because that would make a cluster of its own.
+2. On the new machine, write a [bootstrap file](#the-bootstrap-file) with its own `node.id`, addresses and `cluster.address`. Copy the encryption key from the first node: it must be the same on all of them. The certificate can differ, and so can the emergency admin's password. Do not run `cadastre serve` yet, because that would make a cluster of its own. With `-no-new-cluster` it ends with exit code 3 instead, which suits a service that starts at boot.
 3. Check that you have a safe copy of the encryption key. Once the cluster has made its first join token, this key [cannot be changed](#the-encryption-key), and without it no node can start again.
 4. Create a join token on a node of the cluster. It works once, for an hour, or for as many minutes as `valid_minutes` says, up to 1440:
 
@@ -120,7 +199,7 @@ curl --user admin https://dns-1.example.com:8443/v1/nodes
 curl --user admin -X DELETE https://dns-1.example.com:8443/v1/nodes/dns-3
 ```
 
-It then stops, and `cadastre serve` exits with an error each time it is started. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it.
+It then stops, and `cadastre serve` ends with exit code 4 each time it is started. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it.
 
 Removing a node does not protect against someone who has stolen its disk with the encryption key. Build a new cluster with another encryption key then.
 

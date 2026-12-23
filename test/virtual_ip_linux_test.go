@@ -24,6 +24,8 @@ const (
 	// known is a name in the zone of every site, and knownAddress its only address.
 	known        = "www.home.example."
 	knownAddress = "192.0.2.80"
+	held4        = `cadastre_virtual_ip_held{virtual_ip="lan-` + virtual4 + `"}`
+	able4        = `cadastre_virtual_ip_able{virtual_ip="lan-` + virtual4 + `"}`
 	// failover is what the Spec allows.
 	failover = 3 * time.Second
 	// settled is long enough for an election, and to notice that nothing moves.
@@ -300,10 +302,12 @@ func TestNodeWhoseStateStoppedHoldsTheAddressOnlyIfNoOtherCan(t *testing.T) {
 	s.requireStatus(1, client.Ready, "this version of Cadastre cannot read the committed change")
 	s.requireStays(virtual4, 0, "after the state of the preferred node stopped")
 	s.requireAnswers(virtual4, "from the node whose state works", failover)
+	requireMetrics(t, s.nodes[1], map[string]float64{held4: 0, able4: 1})
 
 	s.nodes[0].Kill()
 	s.requireAnswers(virtual4, "from the node whose state stopped", failover)
 	s.requireStatus(1, client.Holding, "this version of Cadastre cannot read the committed change")
+	requireMetrics(t, s.nodes[1], map[string]float64{held4: 1, able4: 1})
 }
 
 // vrrpPacket is an advertisement of the highest priority for IPv4.
@@ -493,8 +497,7 @@ func TestMetricsShowWhichNodeHoldsAVirtualIPAndWhichCould(t *testing.T) {
 	})
 	setQueryLog(t, s.nodes[0], true)
 	created := s.create(virtual4, prefer("node-1"))
-	const held, able = `cadastre_virtual_ip_held{virtual_ip="lan-` + virtual4 + `"}`, `cadastre_virtual_ip_able{virtual_ip="lan-` + virtual4 + `"}`
-	for node, want := range []map[string]float64{{held: 1, able: 1}, {held: 0, able: 1}, {held: 0, able: 0}} {
+	for node, want := range []map[string]float64{{held4: 1, able4: 1}, {held4: 0, able4: 1}, {held4: 0, able4: 0}} {
 		requireMetrics(t, s.nodes[node], want)
 	}
 	time.Sleep(time.Second)
@@ -511,8 +514,8 @@ func TestMetricsShowWhichNodeHoldsAVirtualIPAndWhichCould(t *testing.T) {
 	}
 
 	s.breakDNS(0)
-	requireMetrics(t, s.nodes[0], map[string]float64{held: 0, able: 0})
-	requireMetrics(t, s.nodes[1], map[string]float64{held: 1, able: 1})
+	requireMetrics(t, s.nodes[0], map[string]float64{held4: 0, able4: 0})
+	requireMetrics(t, s.nodes[1], map[string]float64{held4: 1, able4: 1})
 	requireStatus(t, "deleting the virtual IP", 204, "")(s.nodes[1].AdminClient().DeleteVirtualIpWithResponse(t.Context(), created.Id))
 	waitForMetrics(t, s.nodes[1], func(scraped string) string {
 		if strings.Contains(scraped, "cadastre_virtual_ip_") {
@@ -573,6 +576,8 @@ func TestHolderAnnouncesItsNewMACAddress(t *testing.T) {
 	s := newSite(t, 1, nil)
 	s.create(virtual4, nil)
 	s.requireAnswers(virtual4, "at first", 2*failover)
+	// The first announcements, which follow each other closely, would have the new address in any case.
+	s.requireStays(virtual4, 0, "before the change")
 	s.lan.RunAt(s.configs[0], "ip", "link", "set", "lan0", "address", "02:00:00:00:77:01")
 	s.requireAnswers(virtual4, "with another MAC address", failover)
 	s.requireStays(virtual4, 0, "with another MAC address")

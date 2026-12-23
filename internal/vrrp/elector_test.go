@@ -37,7 +37,10 @@ func newSegment(preferred []string, takeBackAfter time.Duration, ids ...string) 
 	for i, id := range ids {
 		self := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
 		n := &simulated{id: id, contact: leaderContact{self: id}}
-		n.elector = newElector(self, priorityOf(id, preferred), takeBackAfter, func() uint8 { return n.contact.limit(s.now) }, func() bool { return n.outdated }, s.now, s.now)
+		n.elector = newElector(candidate{
+			self: self, priority: priorityOf(id, preferred), takeBackAfter: takeBackAfter,
+			limit: func() uint8 { return n.contact.limit(s.now) }, stateStopped: func() bool { return n.outdated }, steadySince: s.now,
+		}, s.now)
 		s.nodes = append(s.nodes, n)
 	}
 	return s
@@ -112,7 +115,9 @@ func (s *segment) leaderOf(n *simulated) string {
 
 // restart is what the caller does after a node was down or unwell.
 func (s *segment) restart(n *simulated) {
-	n.elector = newElector(n.self, n.priority, n.takeBackAfter, n.limit, n.stateStopped, s.now, s.now)
+	restarted := n.candidate
+	restarted.steadySince = s.now
+	n.elector = newElector(restarted, s.now)
 	n.stopped = false
 }
 

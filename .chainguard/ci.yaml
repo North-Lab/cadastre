@@ -6,9 +6,8 @@ environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
   # nsd is the server that ours is compared with. iproute2 splits the network between
   # nodes, and gives those that share a virtual IP a network. nftables breaks the DNS of
-  # the one that holds it.
-  # Java runs TLC, for the check model.
-  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables, nsd, openjdk-25-default-jvm-headless]
+  # the one that holds it. curl and xz fetch and unpack Nix. Java runs TLC, for the check model.
+  packages: [bash, curl, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables, nsd, openjdk-25-default-jvm-headless, xz]
   vars:
     TMPDIR: /var/tmp
     # The tests that split networks and fill disks fail without root instead of being skipped.
@@ -63,6 +62,42 @@ checks:
         echo "$changes"
         exit 1
       fi
+  binaries:
+    description: The static binaries of the server and the provider build for amd64 and arm64, and report their version.
+    timeout: 10m
+    network: *goproxy
+    shell: bash
+    script: |
+      set -euo pipefail
+      built=$(go run ./internal/release)
+      echo "$built"
+      for program in cadastre terraform-provider-cadastre; do
+        binary=dist/${program}_linux_$(go env GOARCH)
+        printed=$("$binary" version)
+        echo "$binary prints: $printed"
+        # The release command prints each binary and the version that it was built with.
+        grep -Fqx "$binary ${printed#"$program "}" <<<"$built"
+      done
+  nixos:
+    description: The flake's packages build, and its NixOS module runs three nodes that share a virtual IP.
+    timeout: 30m
+    # Nix is installed for x86-64. A check has no KVM, so its CPUs emulate those of four machines.
+    resources: medium-amd64
+    network:
+      # Nix, what it has built, and nixpkgs. The others are for the Go modules.
+      egress: [releases.nixos.org, cache.nixos.org, github.com, codeload.github.com, proxy.golang.org, sum.golang.org, storage.googleapis.com]
+      policy: deny
+    shell: bash
+    script: |
+      set -euo pipefail
+      ci/nix-install.sh
+      # As a path, because Nix cannot read a Git clone that lacks some of the history.
+      nix flake check path:. --print-build-logs
+      # That checks only x86-64. Evaluating the packages for arm64 needs no such machine.
+      for program in cadastre terraform-provider-cadastre; do
+        nix eval --raw "path:.#packages.aarch64-linux.$program.drvPath"
+        echo
+      done
   fuzz:
     description: Every fuzzer for a short time. A new one is found by itself.
     timeout: 20m

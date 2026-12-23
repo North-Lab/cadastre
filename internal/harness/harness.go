@@ -190,7 +190,7 @@ func (n *Node) StartUnready() {
 
 func (n *Node) startUntil(message string) {
 	n.t.Helper()
-	n.cmd = n.Config.command("serve", "-bootstrap", n.Config.Write(n.t))
+	n.cmd = n.Config.command(slices.Concat([]string{"serve", "-bootstrap", n.Config.Write(n.t)}, n.Config.ServeFlags)...)
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {

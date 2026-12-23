@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/version"
 )
 
 const (
@@ -32,6 +33,7 @@ func New() provider.Provider { return cadastre{} }
 
 func (cadastre) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
 	resp.TypeName = "cadastre"
+	resp.Version = version.String()
 }
 
 func (cadastre) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {

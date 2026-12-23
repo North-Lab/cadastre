@@ -1,0 +1,14 @@
+[
+  "api.certificate_file",
+  "api.listen",
+  "api.private_key_file",
+  "cluster.address",
+  "data_dir",
+  "dns.listen",
+  "emergency_admin.password_hash_file",
+  "encryption_key_file",
+  "metrics.listen",
+  "node.id",
+  "snapshots.directory",
+  "virtual_ip.interface"
+]
