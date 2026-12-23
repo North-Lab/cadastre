@@ -185,10 +185,14 @@ func TestClientsThatStopReadingGiveTheirPlacesBack(t *testing.T) {
 
 func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 	t.Parallel()
-	const count, queryID = manyRecords / 4, 3
+	const count, queryID = manyRecords, 3
 	address, stop := serveZone(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler))
 	connection := connect(t, address)
-	connection.SetDeadline(time.Now().Add(30 * time.Second))
+	connection.SetDeadline(time.Now().Add(60 * time.Second))
+	// Otherwise most of a transfer can be on its way before the query is sent.
+	if err := connection.SetReadBuffer(64 << 10); err != nil {
+		t.Fatal(err)
+	}
 	requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
 	send(t, connection, requests[1])
 	send(t, connection, requests[2])
@@ -205,6 +209,9 @@ func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 			binary.BigEndian.PutUint16(query, queryID)
 			send(t, connection, query)
 		}
+		if m.ID == queryID && (records[1] == count+2 || records[2] == count+2) {
+			t.Errorf("the query waited for a whole transfer: %v records came before its answer", records)
+		}
 		if len(replies[m.ID]) == 0 {
 			order = append(order, m.ID)
 		} else if other := 3 - m.ID; records[other] > 0 && records[other] < count+2 {
@@ -212,9 +219,6 @@ func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 		}
 		replies[m.ID] = append(replies[m.ID], m.Data[dns.MsgPrefixSize:])
 		records[m.ID] += len(m.Answer)
-	}
-	if order[1] != queryID {
-		t.Errorf("the replies started in the order %v, so the query waited for a whole transfer", order)
 	}
 	for id, request := range requests {
 		if reply, err := ReadReplies(request, replies[id], transferKey); err != nil || reply.Code != Success || !reply.IsSigned || len(reply.Answer) != count+2 {
