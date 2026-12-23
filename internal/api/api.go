@@ -3,10 +3,9 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
+
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -80,6 +79,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	registerZones(api, options.Node)
 	registerSettings(api, options.Node)
 	registerTokens(api, options.Node)
+	registerUpdateKeys(api, options.Node)
 
 	return api, public
 }
@@ -107,7 +107,7 @@ type NodeStatus struct {
 // Owner is a pointer in the objects that have one, because those from before
 // Cadastre recorded owners have none.
 type Owner struct {
-	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin or api-token. Later versions have more kinds."`
+	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token or update-key. Later versions have more kinds."`
 	Name string `json:"name" example:"opentofu" doc:"Which one of its kind, such as the name of the API token."`
 }
 
@@ -142,8 +142,6 @@ func registerProtected[I, O any](api huma.API, operation huma.Operation, handler
 }
 
 const takeoverText = "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `" + string(problem.NotOwner) + "`. Repeating the request changes nothing."
-
-func newID() string { return strings.ToLower(rand.Text()) }
 
 func withType(answer huma.StatusError, t problem.Type) error {
 	if model, ok := answer.(*huma.ErrorModel); ok {

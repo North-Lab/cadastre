@@ -192,6 +192,13 @@ func (n *Node) kill() {
 	<-n.exited
 }
 
+// StopAndReadLog returns the whole log, which only a node that has stopped has written.
+func (n *Node) StopAndReadLog() string {
+	n.t.Helper()
+	n.Stop()
+	return n.log.String()
+}
+
 func (n *Node) URL() string { return "https://" + n.Address }
 
 // HTTPClient trusts the certificate the node's bootstrap file names now, and

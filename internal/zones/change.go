@@ -261,8 +261,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 		return RecordSet{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	set := &recordSet{wanted, parsed}
-	z.sets[set.ID] = set
-	z.apex.add(labels, set)
+	z.put(set)
 	z.changed()
 	return set.RecordSet, nil
 }
@@ -379,9 +378,7 @@ func (s *Store) deleteRecordSet(writer owners.Owner, zoneID, id string) error {
 	if err := set.checkWriter(writer); err != nil {
 		return err
 	}
-	labels, _ := set.parsed.key.LabelsBelow(z.parsed.key)
-	delete(z.sets, id)
-	z.apex.remove(labels, set.parsed.recordType)
+	z.remove(set)
 	z.changed()
 	return nil
 }

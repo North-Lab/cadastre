@@ -94,7 +94,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, creation[Zone](api, operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict)),
 		func(ctx context.Context, in *body[ZoneSettings]) (*created[Zone], error) {
-			id := newID()
+			id := cluster.NewID()
 			zone, err := changeZone(ctx, node, zones.CreateZone, id, in.Body)
 			if err != nil {
 				return nil, err
@@ -163,7 +163,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 			ZonePath
 			Body RecordSetSettings
 		}) (*created[RecordSet], error) {
-			id := newID()
+			id := cluster.NewID()
 			set, err := changeRecordSet(ctx, node, zones.CreateRecordSet, in.ZoneID, id, in.Body)
 			if err != nil {
 				return nil, err

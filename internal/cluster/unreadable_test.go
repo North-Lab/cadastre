@@ -15,23 +15,31 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 	t.Parallel()
 	const zone = `{"zones":{"operation":"create-zone","zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}}}}`
 	for name, unreadable := range map[string]string{
-		"not JSON":                `{`,
-		"unknown kind":            `{"leases":{}}`,
-		"unknown operation":       `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
-		"missing object":          `{"zones":{"operation":"create-zone"}}`,
-		"unknown type":            `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
-		"unknown value":           `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
-		"unknown setting":         `{"settings":{"operation":"set-colour"}}`,
-		"missing upstream":        `{"settings":{"operation":"create-upstream"}}`,
-		"unknown upstream name":   `{"settings":{"operation":"create-upstream","upstream":{"id":"u","name":"a b","address":"192.0.2.1"}}}`,
-		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
-		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
-		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
-		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
-		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
-		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
-		"unknown expiry":          `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
-		"token without a hash":    `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"not JSON":                  `{`,
+		"unknown kind":              `{"leases":{}}`,
+		"unknown operation":         `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
+		"missing object":            `{"zones":{"operation":"create-zone"}}`,
+		"unknown type":              `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
+		"unknown value":             `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["x"]}}}`,
+		"unknown setting":           `{"settings":{"operation":"set-colour"}}`,
+		"missing upstream":          `{"settings":{"operation":"create-upstream"}}`,
+		"unknown upstream name":     `{"settings":{"operation":"create-upstream","upstream":{"id":"u","name":"a b","address":"192.0.2.1"}}}`,
+		"unknown address":           `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
+		"unknown range":             `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
+		"no ranges":                 `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
+		"unknown token operation":   `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
+		"missing token":             `{"api_tokens":{"operation":"delete-token"}}`,
+		"unknown role":              `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
+		"unknown expiry":            `{"api_tokens":{"operation":"replace-token","token":{"id":"t","name":"t","role":"admin","expires_at":"never"}}}`,
+		"token without a hash":      `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"unknown key operation":     `{"update_keys":{"operation":"rename-update-key","key":{"id":"k"}}}`,
+		"missing key":               `{"update_keys":{"operation":"delete-update-key"}}`,
+		"unknown algorithm":         `{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-future","zones":["home.example"],"sealed_secret":"s"}}}`,
+		"key without a secret":      `{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"]}}}`,
+		"update without a key":      `{"update":{"signature":"s","zone":"home.example"}}`,
+		"unknown condition":         `{"update":{"key_id":"k","signature":"s","zone":"home.example","prerequisites":[{"condition":"is-blue","name":"home.example"}]}}`,
+		"unknown action":            `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"rename","name":"home.example"}]}}`,
+		"unknown type in an update": `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"add-value","name":"home.example","type":"FUTURE","value":"x","id":"r"}]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -87,10 +95,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node, err := Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	node = open(t, dataDir, 1)
 	defer node.Close()
 	if err := node.WaitUntilReady(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("waiting gave %v, want the unreadable change", err)

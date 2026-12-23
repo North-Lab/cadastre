@@ -72,7 +72,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 	registerProtected(api, create,
 		func(ctx context.Context, in *body[APITokenSettings]) (*body[CreatedAPIToken], error) {
 			value := tokens.NewValue()
-			wanted := in.Body.toTokens(newID())
+			wanted := in.Body.toTokens(cluster.NewID())
 			wanted.Hash = tokens.Hash(value)
 			applied, err := node.ChangeTokens(writerOf(ctx), tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
 			if err != nil {

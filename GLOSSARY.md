@@ -67,7 +67,7 @@ _Avoid_: split-horizon
 ### Changing things
 
 **Owner**:
-The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** is known by its name, so a new one with the same name is the same Owner.
+The writer that created an object and the only one that may change it, such as one **API token**, one **Update key**, a person, or an **Integration**. An **API token** or **Update key** is known by its name, so a new one with the same name is the same Owner.
 _Avoid_: source, manager, creator
 
 **Takeover**:

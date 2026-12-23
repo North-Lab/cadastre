@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/netip"
 	"time"
@@ -148,11 +147,7 @@ func fromRRs(rrs []dns.RR) []Record {
 		if header.Class != dns.ClassINET {
 			continue
 		}
-		ttl := header.TTL
-		if ttl > math.MaxInt32 {
-			ttl = 0 // RFC 2181, section 8.
-		}
-		records = append(records, Record{Name(header.Name), ttl, Data{rr: rr, target: targetOf(rr)}})
+		records = append(records, Record{Name(header.Name), usableTTL(header.TTL), dataOf(rr)})
 	}
 	return records
 }

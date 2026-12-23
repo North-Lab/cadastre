@@ -145,26 +145,6 @@ func TestOneProblemDoesNotHideAnotherInTheLog(t *testing.T) {
 	}
 }
 
-func TestProblemIsLoggedAgainAfterAWhile(t *testing.T) {
-	t.Parallel()
-	var problem throttle
-	start := time.Now()
-	for _, test := range []struct {
-		after time.Duration
-		want  bool
-	}{
-		{0, true},
-		{logEvery - time.Nanosecond, false},
-		{logEvery, true},
-		{2*logEvery - time.Nanosecond, false},
-		{2 * logEvery, true},
-	} {
-		if got := problem.allows(start.Add(test.after)); got != test.want {
-			t.Errorf("after %s it is logged: %v, want %v", test.after, got, test.want)
-		}
-	}
-}
-
 // paddedUpstream sends as many unrelated records as fit with each answer: with
 // an address for names that start with a, and with an SOA for all others.
 func paddedUpstream(t *testing.T) netip.AddrPort {

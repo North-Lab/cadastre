@@ -21,7 +21,7 @@ func TestNodeWithoutQuorumIsHealthyAndReportsNoLeader(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
 	createClusterOfTwo(t, dataDir, "node-1", "node-2")
-	node, err := cluster.Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
+	node, err := cluster.Open(dataDir, "node-1", nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestTokenCheckOnAnUnreadyNodeTellsStrangersNothing(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
 	createClusterOfTwo(t, dataDir, "node-1", "node-2")
-	node, err := cluster.Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
+	node, err := cluster.Open(dataDir, "node-1", nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

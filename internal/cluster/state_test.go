@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -24,15 +25,25 @@ import (
 var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return newReplicatedState(slog.New(slog.DiscardHandler))
+}
+
+func open(t *testing.T, dataDir string, encryptionKey byte) *Node {
+	t.Helper()
+	secrets, err := sealed.NewBox(bytes.Repeat([]byte{encryptionKey}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := Open(dataDir, "node-1", secrets, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
 	t.Helper()
-	node, err := Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	node := open(t, dataDir, 1)
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -113,43 +124,45 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		badSettings  = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
 		goodTokens   = `[{"id":"new","name":"new","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"2"}]`
 		badTokens    = `[{"id":"new"}]`
+		goodKeys     = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-sha256","zones":["new.example"],"sealed_secret":"2"}]}`
+		badKeys      = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-md5","zones":["new.example"],"sealed_secret":"2"}]}`
 	)
 	state := newState()
 	for i, change := range []string{
 		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
 		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
 		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
+		`{"update_keys":{"operation":"create-update-key","key":{"id":"old","name":"old","algorithm":"hmac-sha256","zones":["old.example"],"sealed_secret":"1"}}}`,
 	} {
 		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings, tokens string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `}`)))
+	restore := func(zones, settings, tokens, updateKeys string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `}`)))
 	}
-	held := func() snapshot {
-		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.tokens.Snapshot()}
-	}
-	before := held()
+	before := state.held()
 	for name, err := range map[string]error{
-		"settings": restore(goodZones, badSettings, goodTokens),
-		"zones":    restore(badZones, goodSettings, goodTokens),
-		"tokens":   restore(goodZones, goodSettings, badTokens),
+		"settings":    restore(goodZones, badSettings, goodTokens, goodKeys),
+		"zones":       restore(badZones, goodSettings, goodTokens, goodKeys),
+		"tokens":      restore(goodZones, goodSettings, badTokens, goodKeys),
+		"update keys": restore(goodZones, goodSettings, goodTokens, badKeys),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
 		}
 	}
-	if after := held(); !reflect.DeepEqual(after, before) {
+	if after := state.held(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings, goodTokens); err != nil {
+	if err := restore(goodZones, goodSettings, goodTokens, goodKeys); err != nil {
 		t.Fatal(err)
 	}
-	after := held()
+	after := state.held()
 	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
-		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" {
+		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" ||
+		len(after.UpdateKeys.Keys) != 1 || after.UpdateKeys.Keys[0].ID != "new" {
 		t.Errorf("a good snapshot left %+v", after)
 	}
 }
@@ -194,6 +207,9 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
 		checkStoredToken(t, from, state.tokens)
+		if got := state.updateKeys.Snapshot(); !reflect.DeepEqual(got, want.UpdateKeys) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.UpdateKeys)
+		}
 	}
 }
 
