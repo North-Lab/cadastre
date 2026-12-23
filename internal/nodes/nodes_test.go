@@ -21,7 +21,7 @@ func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
 	store := nodes.NewStore()
 	must := func(change nodes.Change) nodes.Change {
 		t.Helper()
-		applied, err := store.Apply(change, start)
+		applied, err := store.Apply(change, 1, start)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +34,7 @@ func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
 		must(nodes.Change{Operation: nodes.CreateJoinToken, Token: &nodes.JoinToken{ID: name, Hash: access.Hash(values[name]), ExpiresAt: start.Add(time.Hour)}})
 	}
 	join := func(token, id string, at time.Time) (nodes.Change, error) {
-		return store.Apply(nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id}, Token: &nodes.JoinToken{Hash: access.Hash(values[token])}}, at)
+		return store.Apply(nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id}, Token: &nodes.JoinToken{Hash: access.Hash(values[token])}}, 1, at)
 	}
 	refused := func(what string, err error) {
 		t.Helper()

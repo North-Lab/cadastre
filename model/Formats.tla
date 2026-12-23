@@ -1,5 +1,5 @@
 ------------------------------ MODULE Formats ------------------------------
-(* How a cluster starts a new data format while its nodes are upgraded one at a
+(* How a cluster starts a new format while its nodes are upgraded one at a
    time: ADR 0022. README.md says what is left out and what is assumed.
 
    There are two versions of Cadastre. Version 1 reads and writes format 1.
@@ -21,6 +21,8 @@ CONSTANTS
     CheckInLog,    \* whether all can read a format is decided where its start is in the log
     CutOff,        \* a node talks Raft only with nodes that can read all of its log
     ReadyOnceSaid, \* a node is ready only once what it can read now is committed
+    HeardFirst,    \* who gets nothing over Raft until the cluster knows its version: "nobody", those
+                   \* that went "back", or all that "changed"
     NumberCounts   \* what a node says has no effect once a later number of it is there
 
 Nodes == 1..(Start + Fresh)
@@ -67,8 +69,13 @@ Init ==
 \* The oldest format that reads all that a node has on its disk. An entry in a new format
 \* can be there before the node knows that the format has started.
 Needs(n) == IF known[n].format > log[n].highest THEN known[n].format ELSE log[n].highest
+Unheard(a, b) ==
+    /\ \/ HeardFirst = "changed" /\ turn[b] > 0
+       \/ HeardFirst = "back" /\ turn[b] > 0 /\ version[b] = 1
+    /\ known[a].said[b] # turn[b]
 Connected(a, b) ==
-    a = b \/ (up[a] /\ up[b] /\ (CutOff => version[a] >= Needs(b) /\ version[b] >= Needs(a)))
+    a = b \/ (/\ up[a] /\ up[b] /\ ~Unheard(a, b) /\ ~Unheard(b, a)
+              /\ CutOff => version[a] >= Needs(b) /\ version[b] >= Needs(a))
 
 Leads(l) == leader = l /\ settled
 Current(l) == Leads(l) /\ known[l].length = log[l].length
@@ -224,7 +231,8 @@ Drop(l, n) ==
     /\ UNCHANGED <<known, turn, stage, up, leader, settled, term>>
 
 \* Also for a node that has only joined. Without a limit, one that has no answer yet could
-\* be removed and join again for ever. For the others, Drop has counted.
+\* be removed and join again for ever. Drop has counted the others, except those that were
+\* never in Raft: removing one of them is free.
 Strike(l, n) ==
     /\ Current(l) /\ n # l /\ n \in log[l].roster \ log[l].raft
     /\ Removals > 0
@@ -242,7 +250,8 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-(* Upgrade is fair too: the format starts once somebody has upgraded every node. *)
+(* Upgrade is not fair, because it is up to Joe. Starts is about what follows once he has
+   upgraded every node, and nothing checks that an upgrade in progress gets there. *)
 Fair ==
     /\ \A n \in Nodes :
         /\ WF_vars(\E l \in Nodes : Replicate(l, n)) /\ WF_vars(Boot(n)) /\ WF_vars(Refuse(n))

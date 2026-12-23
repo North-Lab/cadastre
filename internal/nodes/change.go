@@ -29,6 +29,10 @@ type Change struct {
 	Authority *Authority `json:"authority,omitempty"`
 	Node      *Node      `json:"node,omitempty"`
 	Token     *JoinToken `json:"join_token,omitempty"`
+	// Term is the only one in which a removal counts, because the checks before it say
+	// nothing about what another leader did since. It is 0 in entries from before there was
+	// this rule, which always count.
+	Term uint64 `json:"term,omitempty"`
 }
 
 func (a Authority) check() error {
@@ -83,12 +87,15 @@ func (c Change) Check() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a change, or refuses it and changes nothing. The time is that of the
-// change. A refusal is a *problem.Problem, and any other error means that this
-// version cannot read the change.
-func (s *Store) Apply(c Change, now time.Time) (Change, error) {
+// Apply makes a change, or refuses it and changes nothing. The term is that of its entry
+// in the log, and the time is that of the change. A refusal is a *problem.Problem, and any
+// other error means that this version cannot read the change.
+func (s *Store) Apply(c Change, term uint64, now time.Time) (Change, error) {
 	if err := c.Check(); err != nil {
 		return Change{}, err
+	}
+	if c.Term != 0 && c.Term != term {
+		return Change{}, ErrOtherTerm
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,6 +153,14 @@ func (s *Store) Apply(c Change, now time.Time) (Change, error) {
 
 // ErrOnlyNode refuses to remove the last node.
 var ErrOnlyNode = problem.New(problem.Conflict, "", "it is the only node of the cluster")
+
+// ErrOtherTerm refuses a change that is for an earlier term.
+var ErrOtherTerm = problem.New(problem.Conflict, "", "another node has led the cluster since this change was checked")
+
+// JoinedAgain refuses to remove a node that nobody asked to remove.
+func JoinedAgain(id string) error {
+	return problem.New(problem.Conflict, "", fmt.Sprintf("a node %q has joined that this node had not heard of when it was asked to remove the one with that ID; to remove the new one, ask again", id))
+}
 
 func NotFound(id string) error {
 	return problem.New(problem.NotFound, "", fmt.Sprintf("there is no node with the ID %q", id))

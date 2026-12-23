@@ -13,7 +13,7 @@ supersedes: []
 
 Joe upgrades a cluster node by node, and a node stops at an entry that it cannot read (ADR 0002). So nobody may write anything new until every node can read it. This is a proposal for #25. `model/Formats.tla` is a model of it, which TLC has checked (`model/README.md`).
 
-**#74 comes first.** The model joins and removes nodes with the repairs that #74 brings to `internal/cluster`. Without them Raft can have a node that the roster does not, and a start, which counts only the roster, would leave that node behind. So #25 is blocked by #74. The model leaves out a node that joins again with the same ID. The rule for that, the number from the roster, is argued below and not checked.
+**This rests on the rules of ADR 0019 for a change of leader (#74).** The model joins and removes nodes with them. Without them Raft can have a node that the roster does not, and a start, which counts only the roster, would leave that node behind. The model leaves out a node that joins again with the same ID. The rule for that, the number from the roster, is argued below and not checked.
 
 **One number, the format, covers all that nodes share:** the entries of the log, the snapshots, and the requests between nodes. It rises by one when a version adds something that the one before cannot read. Most versions add nothing, and keep the number. The replicated state has the format that the cluster uses. Every node writes that one, however new its version is.
 
@@ -62,7 +62,7 @@ These rules were missing from the first draft, and TLC had a counterexample for 
 - **A command that starts the format.** Joe would have the last word, but could forget it, and the next upgrade would then be refused.
 - **The leader asks every node just before it starts the format.** A node can stop and go back after it answered, so the log has to decide anyway.
 - **Count only the nodes that Raft has.** A node that has joined and not started yet would be left out, and could then not start. The model has this as a case that must fail.
-- **Refuse Raft to a node that went back until the cluster knows of it.** In a cluster of two, that needs the vote of the very node that waits.
+- **Refuse Raft to a node that went back until the cluster knows of it.** In a cluster of two, that needs the vote of the very node that waits. The model has this as a case that must fail.
 - **No number, but skip what is unknown.** ADR 0002 rejects that: the nodes would have different zones.
 
 ## Consequences

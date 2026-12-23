@@ -199,7 +199,7 @@ curl --user admin https://dns-1.example.com:8443/v1/nodes
 curl --user admin -X DELETE https://dns-1.example.com:8443/v1/nodes/dns-3
 ```
 
-It then stops, and `cadastre serve` ends with exit code 4 each time it is started. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it.
+It then stops, and `cadastre serve` ends with exit code 4 each time it is started. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones. A node that was off learns of it at its next start. To bring it back, empty its `data_dir` and join with a new token. The request is refused while too few of the other nodes can be reached to make changes without it. It is also refused if another node joins with the same ID while the request waits for a leader: ask again to remove that one.
 
 Removing a node does not protect against someone who has stolen its disk with the encryption key. Build a new cluster with another encryption key then.
 
