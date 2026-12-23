@@ -55,7 +55,7 @@ func filtered(q wire.Query, rules *filtering.Rules, downloads filtering.Download
 }
 
 func blocked(q wire.Query, rules *filtering.Rules) wire.Response {
-	var response wire.Response
+	response := wire.Response{Reason: wire.Blocked}
 	switch {
 	case rules.Answer == filtering.NXDOMAIN:
 		// A name error would also deny the allowed names below this one (RFC 8020).

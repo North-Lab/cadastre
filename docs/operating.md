@@ -36,6 +36,9 @@ You supply every secret that a node needs to start. Cadastre never generates or 
    [dns]
    listen = ["192.0.2.1:53"]
 
+   [metrics]
+   listen = ["192.0.2.1:9153"]
+
    [emergency_admin]
    password_hash_file = "/etc/cadastre/admin.hash"
    ```
@@ -46,7 +49,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting but `metrics.listen` is required, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -56,11 +59,12 @@ Every setting is required, and every path is absolute. An unknown or invalid set
 | `api.listen` | IP addresses and ports for the API, such as `192.0.2.1:8443` or `[::]:8443`. Names are not accepted, because a node must start without DNS. |
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
+| `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
 ## The encryption key
 
-A node that cannot decrypt the secrets in `data_dir` stops with a message that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
+A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
 
 To change the key while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without update keys has no secrets to decrypt, so it accepts any key.
 
@@ -535,7 +539,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -677,6 +681,14 @@ resource "cadastre_audit_retention" "lab" {
 }
 ```
 
+**The [query log](#log-every-query)** takes `enabled`. There is only one of it too, and deleting its block turns it off:
+
+```hcl
+resource "cadastre_query_log" "lab" {
+  enabled = true
+}
+```
+
 **[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
 ```hcl
@@ -797,6 +809,7 @@ tofu import cadastre_forwarding_rule.tailnet ts.net
 tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
+tofu import cadastre_query_log.lab query-log
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
@@ -811,6 +824,86 @@ An ID works in place of the name of a zone, upstream, network, client group, fil
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
+## Metrics
+
+With `metrics.listen` in [the bootstrap file](#the-bootstrap-file), the node serves metrics for Prometheus or VictoriaMetrics at `/metrics`. They come over HTTP and without a login, so choose an address that only your monitoring can reach. Collect them from every node, because each counts for itself:
+
+```yaml
+scrape_configs:
+  - job_name: cadastre
+    static_configs:
+      - targets: ["192.0.2.1:9153"]
+```
+
+No label has a client's address or a name that a client asked for. Names of upstreams and blocklists come from your settings. Counters start at zero when the node does.
+
+| Metric | Meaning |
+|---|---|
+| `cadastre_queries_total{result,reason}` | Queries by the code of the answer, such as `NOERROR`, and [the reason](#reasons). |
+| `cadastre_query_duration_seconds{reason}` | A histogram of the time until the answer was ready. |
+| `cadastre_cache_entries`, `cadastre_cache_bytes`, `cadastre_cache_limit_bytes` | What is in the cache, and how much may be. |
+| `cadastre_upstream_in_use{upstream}` | 0 while an upstream is out of use. An upstream that is left out because of encrypted ones is not there. |
+| `cadastre_upstream_queries_total{upstream,outcome}` | Questions to each upstream: `answered`, `error-code`, `unusable`, `timeout` or `failed`. Checks do not count. |
+| `cadastre_upstream_query_duration_seconds{upstream}` | A histogram of how long those took. |
+| `cadastre_blocklist_info{blocklist,sha256}` | The version of the last good copy that the node has. Always 1. |
+| `cadastre_blocklist_domains{blocklist}` | How many domains it has, which is 0 until the first download. |
+| `cadastre_blocklist_downloaded_timestamp_seconds{blocklist}` | When it was downloaded. |
+| `cadastre_blocklist_checked_timestamp_seconds{blocklist}`, `cadastre_blocklist_check_failed{blocklist}` | When the list was last checked since the start, and 1 if that failed. |
+| `cadastre_changes_total{object,route,result}` | New entries of the [audit history](#see-who-changed-what), `applied` or `refused`, by the kind of object. Logins of the emergency admin are among them. |
+| `cadastre_node_ready` | 1 once the node has loaded its state. |
+| `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
+| `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
+| `cadastre_raft_has_leader`, `cadastre_cluster_nodes`, `cadastre_raft_term` | Whether the node knows a leader, how many nodes there are, and a number that rises with each election. |
+| `cadastre_raft_commit_index`, `cadastre_raft_applied_index` | The last change that the cluster committed and that the node applied. |
+| `cadastre_events_lost_total{consumer}` | Events that `metrics` or `query-log` was too slow for. While it rises for `metrics`, the counters are too low. |
+| `cadastre_log_lines_lost_total` | Lines missing in the log, because nothing read standard error fast enough. |
+| `cadastre_build_info{version}` | The version that the node runs. Always 1. |
+
+There are also the usual `go_` and `process_` metrics, such as `process_resident_memory_bytes`.
+
+The share of queries that were blocked, and that the cache answered:
+
+```promql
+sum(rate(cadastre_queries_total{reason="blocked"}[5m])) / sum(rate(cadastre_queries_total[5m]))
+sum(rate(cadastre_queries_total{reason="cache"}[5m])) / sum(rate(cadastre_queries_total{reason=~"cache|stale|upstream|upstreams-failed"}[5m]))
+```
+
+### Reasons
+
+| Reason | How the answer came about |
+|---|---|
+| `local` | Your own zones answered. |
+| `cache` | The cache had the answer. |
+| `upstream` | An upstream answered. |
+| `stale` | [A stale answer](#answer-while-every-upstream-is-down) was used. |
+| `blocked` | The client's filtering policy blocks the name, or one that its CNAMEs lead to. |
+| `client-refused` | [Client access](#choose-who-may-ask) does not have the client. |
+| `no-upstream` | There is no upstream for the name. |
+| `upstreams-failed` | No upstream for the name gave an answer. |
+| `overloaded` | Too many questions were waiting for upstreams already. |
+| `recursion-not-requested` | The name was not in the cache, and the client did not want upstreams to be asked. |
+| `unsupported` | The query was of a kind that the node does not answer, such as a transfer. |
+| `malformed` | The query could not be read. |
+| `unpackable` | The answer does not fit in a DNS message. |
+
+When a CNAME in your own zones leads elsewhere, the reason is that of the answer from there.
+
+## Log every query
+
+The query log is off at first, because it shows who looks at what. This turns it on for every node:
+
+```sh
+curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
+```
+
+`DELETE` on the same address turns it off again. Each node then writes a line to its log for each query that it answered, and no node keeps them:
+
+```json
+{"time":"2027-01-01T12:00:00.123Z","level":"INFO","msg":"query","client":"192.168.1.20","name":"www.example.com.","type":"A","result":"NOERROR","reason":"cache","duration_ms":0.045}
+```
+
+`time` is when the query arrived, `result` is the code of the answer, and [the reason](#reasons) says how it came about. The name is spelled as the client sent it. A malformed query can be without `client`, `name` and `type`. If standard error is not read fast enough, lines are lost and no query waits. `cadastre_events_lost_total{consumer="query-log"}` counts them.
+
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

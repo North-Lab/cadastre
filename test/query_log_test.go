@@ -1,0 +1,153 @@
+package test
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+type loggedQuery struct {
+	Time       time.Time
+	Level, Msg string
+	Client     string
+	Name, Type string
+	Result     string
+	Reason     string
+	DurationMS *float64 `json:"duration_ms"`
+}
+
+func loggedQueries(t *testing.T, log string) (logged []loggedQuery) {
+	t.Helper()
+	for line := range strings.Lines(log) {
+		var q loggedQuery
+		if err := json.Unmarshal([]byte(line), &q); err != nil {
+			t.Fatalf("the log has a line that is not JSON: %s", line)
+		}
+		if q.Msg == "query" {
+			logged = append(logged, q)
+		}
+	}
+	return logged
+}
+
+func setQueryLog(t *testing.T, node *harness.Node, enabled bool) {
+	t.Helper()
+	requireStatus(t, "setting the query log", http.StatusOK, "query-log")(node.AdminClient().ReplaceQueryLogWithResponse(t.Context(), client.QueryLogSettings{Enabled: enabled}))
+}
+
+func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(addressRecord(q.Name(), 60, 1))
+	})
+	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "family", Block: &[]string{"ads.example"}}).Id)
+
+	askNode(t, node, clientQuery{name: "before.example."})
+	setQueryLog(t, node, true)
+	askFrom(t, node, "127.0.0.2", "udp", clientQuery{name: "Www.example."})
+	askFrom(t, node, "127.0.0.3", "tcp", clientQuery{name: "www.example."})
+	askNode(t, node, clientQuery{name: "ads.example.", recordType: dnsmessage.TypeAAAA})
+	node.RequireLogged(`"name":"ads.example."`)
+	node.Restart()
+	askNode(t, node, clientQuery{name: "after-a-restart.example."})
+	malformed := clientQuery{name: "www.example."}.pack(t)
+	malformed[11] = 1 // An additional record that is not there.
+	exchange(t, "udp", node.DNSAddresses[0], malformed)
+	setQueryLog(t, node, false)
+	askNode(t, node, clientQuery{name: "after.example."})
+
+	logged := loggedQueries(t, node.StopAndReadLog())
+	var got []string
+	for _, q := range logged {
+		got = append(got, strings.Join([]string{q.Client, q.Name, q.Type, q.Result, q.Reason}, " "))
+		if q.Level != "INFO" || q.Time.Before(start) || q.Time.After(time.Now()) || q.DurationMS == nil || *q.DurationMS < 0 || *q.DurationMS > 30000 {
+			t.Errorf("logged %+v", q)
+		}
+	}
+	want := []string{
+		"127.0.0.2 Www.example. A NOERROR upstream",
+		"127.0.0.3 www.example. A NOERROR cache",
+		"127.0.0.1 ads.example. AAAA NOERROR blocked",
+		"127.0.0.1 after-a-restart.example. A NOERROR upstream",
+		"   FORMERR malformed",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("logged %q, want %q", got, want)
+	}
+}
+
+func TestStuckLogReaderDelaysNoQuery(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
+	createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1"))
+	setQueryLog(t, node, true)
+	resume := node.StopReadingLog()
+	defer resume()
+
+	// More than a pipe and the events that can wait take together.
+	const asked = 20000
+	connection, err := net.Dial("udp", node.DNSAddresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	packet, answer := clientQuery{name: "www.home.example."}.pack(t), make([]byte, 512)
+	for range asked {
+		if _, err := connection.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+		connection.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := connection.Read(answer); err != nil {
+			t.Fatalf("a query was not answered while the log was stuck: %v", err)
+		}
+	}
+	requireMetrics(t, node, map[string]float64{queries("NOERROR", "local"): asked, `cadastre_events_lost_total{consumer="metrics"}`: 0})
+	lost, _ := metric(t, scrape(t, node), `cadastre_events_lost_total{consumer="query-log"}`)
+	if lost == 0 || lost >= asked {
+		t.Errorf("%v events are counted as lost", lost)
+	}
+	resume()
+	if logged := len(loggedQueries(t, node.StopAndReadLog())); logged != asked-int(lost) {
+		t.Errorf("%d queries are in the log and %v were lost, of %d", logged, lost, asked)
+	}
+}
+
+func TestOnlyTheOwnerChangesTheQueryLogUntilATakeover(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, owner, otherToken := t.Context(), writer(t, node, "opentofu"), createToken(t, node, "script", "admin", inAnHour()).Value
+	other := node.Client(harness.WithToken(otherToken))
+	on, off := client.QueryLogSettings{Enabled: true}, client.QueryLogSettings{}
+	require := func(when string, enabled bool, wantOwner *client.Owner) {
+		t.Helper()
+		got, err := node.AdminClient().GetQueryLogWithResponse(ctx)
+		if err != nil || got.JSON200 == nil || got.JSON200.Enabled != enabled {
+			t.Fatalf("%s, the query log is %v, %s", when, err, got.Body)
+		}
+		requireOwner(t, "the query log "+when, got.JSON200.Owner, wantOwner)
+	}
+	require("at first", false, nil)
+	requireStatus(t, "taking the default over", http.StatusNotFound, "default")(owner.TakeOverQueryLogWithResponse(ctx))
+	requireStatus(t, "creating it", http.StatusCreated, "query-log")(owner.CreateQueryLogWithResponse(ctx, on))
+	requireStatus(t, "creating it again", http.StatusConflict, "already set")(owner.CreateQueryLogWithResponse(ctx, on))
+	requireStatus(t, "replacing it", http.StatusConflict, "opentofu")(other.ReplaceQueryLogWithResponse(ctx, off))
+	requireStatus(t, "resetting it", http.StatusConflict, "opentofu")(other.ResetQueryLogWithResponse(ctx))
+	require("after refusals", true, tokenOwner("opentofu"))
+	requireStatus(t, "taking it over", http.StatusOK, `"script"`)(other.TakeOverQueryLogWithResponse(ctx))
+	require("after the takeover", true, tokenOwner("script"))
+	node.Restart()
+	require("after a restart", true, tokenOwner("script"))
+	requireStatus(t, "resetting it after that", http.StatusNoContent, "")(node.Client(harness.WithToken(otherToken)).ResetQueryLogWithResponse(ctx))
+	require("after the reset", false, nil)
+}

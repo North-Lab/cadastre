@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -39,15 +40,20 @@ type replicatedState struct {
 	updateKeys *updatekeys.Store
 	identity   *identity.Store
 	audit      *audit.Store
+	events     *events.Stream
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
+	// replayedUntil is the index of the last change that the node had on disk when
+	// it started. Applying those again is no event (ADR 0021).
+	replayedUntil uint64
 }
 
-func newReplicatedState(log *slog.Logger) *replicatedState {
+func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedState {
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(),
+		events: stream, log: log,
 	}
 }
 
@@ -101,7 +107,7 @@ func (s *replicatedState) Apply(log *raft.Log) any {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
-	change, err := s.apply(log.Data)
+	change, err := s.apply(log.Data, log.Index > s.replayedUntil)
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
@@ -128,12 +134,12 @@ func decode(from io.Reader, into any) error {
 	return nil
 }
 
-func (s *replicatedState) apply(data []byte) (any, error) {
+func (s *replicatedState) apply(data []byte, publish bool) (any, error) {
 	var entry logEntry
 	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
-	return s.applyAndRecord(entry)
+	return s.applyAndRecord(entry, publish)
 }
 
 func (s *replicatedState) applyChange(entry logEntry) (any, error) {

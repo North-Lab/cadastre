@@ -10,6 +10,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/update"
@@ -19,7 +20,7 @@ import (
 
 func TestNodeThatCannotReadItsKeysSaysThatItFailed(t *testing.T) {
 	t.Parallel()
-	node, err := cluster.Open(t.TempDir(), "node-1", nil, slog.New(slog.DiscardHandler))
+	node, err := cluster.Open(t.TempDir(), "node-1", nil, events.NewStream(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestCopiesOfARefusedMessageDoNotFillTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := cluster.Open(t.TempDir(), "node-1", secrets, slog.New(slog.DiscardHandler))
+	node, err := cluster.Open(t.TempDir(), "node-1", secrets, events.NewStream(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

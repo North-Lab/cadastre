@@ -21,6 +21,7 @@ import (
 	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -66,8 +67,9 @@ type Status struct {
 }
 
 // Open starts the node on its data directory. An empty directory becomes a new
-// cluster of one.
-func Open(dataDir, id string, secrets *sealed.Box, log *slog.Logger) (*Node, error) {
+// cluster of one. Each audit entry that a change makes while the node runs goes
+// to the event stream.
+func Open(dataDir, id string, secrets *sealed.Box, stream *events.Stream, log *slog.Logger) (*Node, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -82,7 +84,11 @@ func Open(dataDir, id string, secrets *sealed.Box, log *slog.Logger) (*Node, err
 	if err != nil {
 		return nil, err
 	}
-	state := newReplicatedState(log)
+	state := newReplicatedState(stream, log)
+	if state.replayedUntil, err = store.LastIndex(); err != nil {
+		store.Close()
+		return nil, err
+	}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -385,6 +391,31 @@ func (n *Node) Status() Status {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))
 	}
 	return status
+}
+
+// Health is how well the node takes part in the cluster.
+type Health struct {
+	// State is follower, candidate, leader or shutdown.
+	State     string
+	HasLeader bool
+	NodeCount int
+	Term      uint64
+	// CommitIndex and AppliedIndex are of the last change that the cluster
+	// committed, as far as the node knows, and that the node applied.
+	CommitIndex, AppliedIndex uint64
+	Ready                     bool
+	// Stopped is whether the node met a change that it cannot read.
+	Stopped bool
+}
+
+func (n *Node) Health() Health {
+	status := n.Status()
+	return Health{
+		State:     strings.ToLower(n.raft.State().String()),
+		HasLeader: status.LeaderID != "", NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
+		CommitIndex: n.raft.CommitIndex(), AppliedIndex: n.raft.AppliedIndex(),
+		Ready: n.ready.Load(), Stopped: n.state.unreadable() != nil,
+	}
 }
 
 func (n *Node) Close() error {

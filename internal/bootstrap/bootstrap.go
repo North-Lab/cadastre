@@ -35,6 +35,9 @@ type File struct {
 	DNS struct {
 		Listen []string `toml:"listen"`
 	} `toml:"dns"`
+	Metrics struct {
+		Listen []string `toml:"listen"`
+	} `toml:"metrics"`
 	EmergencyAdmin struct {
 		PasswordHashFile string `toml:"password_hash_file"`
 	} `toml:"emergency_admin"`
@@ -69,6 +72,9 @@ func Load(path string) (*File, error) {
 	report("node.id", checkNodeID(f.Node.ID))
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
+	if metadata.IsDefined("metrics") {
+		report("metrics.listen", checkListen(f.Metrics.Listen))
+	}
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	f.EncryptionKey, err = readEncryptionKey(f.EncryptionKeyFile)
 	report("encryption_key_file", err)

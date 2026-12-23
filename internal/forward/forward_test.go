@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/harness"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -55,7 +56,7 @@ func answererOf(t *testing.T, log io.Writer, servers ...wire.Server) *Answerer {
 
 func answererWith(t *testing.T, log io.Writer, settings testSettings) *Answerer {
 	t.Helper()
-	return New(t.Context(), settings, slog.New(slog.NewTextHandler(log, nil)))
+	return New(t.Context(), settings, events.NewStream(), slog.New(slog.NewTextHandler(log, nil)))
 }
 
 // startFlaky starts an upstream that ignores checks and names that start with
@@ -123,10 +124,10 @@ func TestQuestionsBeyondTheLimitFailAtOnce(t *testing.T) {
 		<-arrived
 	}
 	start := time.Now()
-	if got := a.Answer(question("more.example.")); got.Code != wire.ServerFailure {
+	if got := a.Answer(question("more.example.")); got.Code != wire.ServerFailure || got.Reason != wire.Overloaded {
 		t.Errorf("a question beyond the limit answers %+v", got)
 	}
-	if got := a.Answer(question("cached.example.")); len(got.Answer) != 1 {
+	if got := a.Answer(question("cached.example.")); len(got.Answer) != 1 || got.Reason != wire.FromCache {
 		t.Errorf("a cached name answers %+v", got)
 	}
 	if passed := time.Since(start); passed > attemptTimeout/2 {
@@ -187,7 +188,7 @@ func TestPanicWhileAskingTheUpstreamsFailsOnlyThatQuestion(t *testing.T) {
 	t.Parallel()
 	server := startWorking(t)
 	var log harness.LogBuffer
-	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, slog.New(slog.NewTextHandler(&log, nil)))
+	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, events.NewStream(), slog.New(slog.NewTextHandler(&log, nil)))
 	if got := a.Answer(question("www.example.")); got.Code != wire.ServerFailure {
 		t.Errorf("answered %+v", got)
 	}

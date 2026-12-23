@@ -38,6 +38,28 @@ _Avoid_: backup, dump, export
 An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.
 _Avoid_: VIP, floating IP, failover address
 
+### Watching it
+
+**Event**:
+One thing that happened in a **Node**, such as an answered query or a new **Audit entry**, told to the parts of that Node that watch it.
+_Avoid_: message, notification
+
+**Event stream**:
+All **Events** of one **Node** in their order, inside its process. It never waits for a **Consumer**, and is not kept.
+_Avoid_: event log, event bus, queue
+
+**Consumer**:
+A part of a **Node** that follows the **Event stream**, such as its metrics. One that is too slow loses **Events**.
+_Avoid_: subscriber, listener, handler
+
+**Query log**:
+The lines that a **Node** logs about each query, with who asked for what, while the **Cluster** has that turned on.
+_Avoid_: access log, query history
+
+**Reason**:
+How the answer to a query came about, such as from the cache or because the name is blocked.
+_Avoid_: source, status
+
 ### Names
 
 **Zone**:

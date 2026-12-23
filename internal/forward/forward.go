@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/logs"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -53,6 +54,7 @@ type Answerer struct {
 	ctx            context.Context
 	settings       Settings
 	upstreams      *upstreams
+	events         *events.Stream
 	log            *slog.Logger
 	cache          *cache
 	flights        singleflight.Group
@@ -65,12 +67,13 @@ type Answerer struct {
 	recheckDelay   time.Duration
 }
 
-var failure = wire.Response{Code: wire.ServerFailure}
+var failure = wire.Response{Code: wire.ServerFailure, Reason: wire.UpstreamsFailed}
 
-// New returns an Answerer that asks upstreams until ctx ends.
-func New(ctx context.Context, settings Settings, log *slog.Logger) *Answerer {
+// New returns an Answerer that asks upstreams until ctx ends. It publishes an
+// Asked for each question to one of them.
+func New(ctx context.Context, settings Settings, stream *events.Stream, log *slog.Logger) *Answerer {
 	return &Answerer{
-		ctx: ctx, settings: settings, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
+		ctx: ctx, settings: settings, events: stream, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
 		answerTimeout: answerTimeout, attemptTimeout: attemptTimeout, patience: patience, recheckDelay: recheckDelay,
 		upstreams: &upstreams{ctx: ctx, settings: settings, log: log, checkTimeout: attemptTimeout, known: map[wire.Server]*upstream{}},
 	}
@@ -85,7 +88,7 @@ func (a *Answerer) Enabled() bool { return len(a.settings.Servers()) > 0 }
 func (a *Answerer) Answer(q wire.Query) wire.Response {
 	domain, servers := a.settings.Route(q.Name)
 	if len(servers) == 0 {
-		return wire.Response{Code: wire.Refused}
+		return wire.Response{Code: wire.Refused, Reason: wire.NoUpstream}
 	}
 	r := route{domain, servers}
 	k := keyOf(q, r)
@@ -93,7 +96,7 @@ func (a *Answerer) Answer(q wire.Query) wire.Response {
 		return response
 	}
 	if !q.RecursionDesired {
-		return wire.Response{Code: wire.Refused}
+		return wire.Response{Code: wire.Refused, Reason: wire.RecursionNotRequested}
 	}
 	old, hasOld := a.stale(k)
 	if !hasOld {
@@ -112,6 +115,9 @@ func (a *Answerer) refreshOr(fallback wire.Response, tooLate <-chan time.Time, k
 	case a.waiting <- struct{}{}:
 	default:
 		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
+		if fallback.Code == wire.ServerFailure {
+			fallback.Reason = wire.Overloaded
+		}
 		return fallback
 	}
 	landed := make(chan singleflight.Result, 1)
@@ -166,6 +172,7 @@ func (a *Answerer) refresh(k key, r route, q wire.Query) (response wire.Response
 		}
 		return wire.Response{}, err
 	}
+	response.Reason = wire.FromUpstream
 	a.keep(k, response, seconds)
 	return response, nil
 }
@@ -238,11 +245,15 @@ func (a *Answerer) share(ctx context.Context, upstreams int) time.Duration {
 func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstream, q wire.Query) (wire.Response, uint32, error) {
 	attempt, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	start := time.Now()
 	response, err := u.client.Exchange(attempt, q)
+	if err != nil && attempt.Err() != nil {
+		err = attempt.Err()
+	}
+	if a.ctx.Err() == nil {
+		a.events.Publish(Asked{Server: u.server, Outcome: outcomeOf(response, err), Took: time.Since(start)})
+	}
 	if err != nil {
-		if attempt.Err() != nil {
-			err = attempt.Err()
-		}
 		if !errors.Is(err, wire.ErrUnusable) {
 			a.upstreams.failed(u)
 		}
@@ -250,7 +261,7 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 	}
 	u.ignored.Store(0)
 	u.failing.Store(false)
-	if response.Code != wire.Success && response.Code != wire.NameError {
+	if isErrorCode(response.Code) {
 		return wire.Response{}, 0, fmt.Errorf("it answered %s", response.Code)
 	}
 	return relevant(q, response)

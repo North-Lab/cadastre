@@ -32,13 +32,13 @@ type Answerer interface {
 func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
-			return wire.Response{Code: wire.Refused}
+			return wire.Response{Code: wire.Refused, Reason: wire.ClientRefused}
 		}
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
 		}
 		forwards := elsewhere.Enabled()
-		response := wire.Response{Code: wire.Refused}
+		response := wire.Response{Code: wire.Refused, Reason: wire.Unsupported}
 		if q.Type.IsForOneAnswer() {
 			response = resolve(q, local, filters, elsewhere, forwards)
 		}
@@ -57,13 +57,14 @@ func Unfiltered(local zones.Reader, elsewhere Answerer) wire.Handler {
 
 func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer, forwards bool) wire.Response {
 	found, elsewhereName := local.Lookup(q)
+	found.Reason = wire.FromLocalZone
 	if elsewhereName == "" {
 		return found
 	}
 	q.Name = elsewhereName
 	ask := func(q wire.Query) wire.Response {
 		if !forwards {
-			return wire.Response{Code: wire.Refused}
+			return wire.Response{Code: wire.Refused, Reason: wire.NoUpstream}
 		}
 		return elsewhere.Answer(q)
 	}
@@ -89,6 +90,7 @@ func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wi
 	// The local CNAMEs are not signed, so the AD flag cannot hold (RFC 4035, section 3.2.3).
 	return wire.Response{
 		Code:          response.Code,
+		Reason:        response.Reason,
 		Authoritative: found.Authoritative,
 		Answer:        append(found.Answer, response.Answer...),
 		Authority:     response.Authority,
