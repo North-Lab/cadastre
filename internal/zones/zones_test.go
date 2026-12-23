@@ -33,6 +33,15 @@ func apply(t *testing.T, store *zones.Store, changes ...zones.Change) {
 	}
 }
 
+func restore(t *testing.T, store *zones.Store, snapshot zones.Snapshot) {
+	t.Helper()
+	replace, err := store.PrepareRestore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace()
+}
+
 func TestSnapshotRestoresTheSameZones(t *testing.T) {
 	t.Parallel()
 	store := zones.NewStore()
@@ -52,9 +61,7 @@ func TestSnapshotRestoresTheSameZones(t *testing.T) {
 	}
 	restored := zones.NewStore()
 	apply(t, restored, zone("old", "gone.example"))
-	if err := restored.Restore(decoded); err != nil {
-		t.Fatal(err)
-	}
+	restore(t, restored, decoded)
 	if !reflect.DeepEqual(restored.Snapshot(), store.Snapshot()) {
 		t.Errorf("restored %+v, want %+v", restored.Snapshot(), store.Snapshot())
 	}
@@ -71,9 +78,7 @@ func TestSerialWrapsPastZero(t *testing.T) {
 	apply(t, store, zone("z1", "home.example"))
 	snapshot := store.Snapshot()
 	snapshot[0].Zone.Serial = math.MaxUint32
-	if err := store.Restore(snapshot); err != nil {
-		t.Fatal(err)
-	}
+	restore(t, store, snapshot)
 	apply(t, store, set("z1", "s1", "a.home.example", "A", "192.0.2.1"))
 	if z, _ := store.Zone("z1"); z.Serial != 1 {
 		t.Errorf("serial %d after the largest one, want 1", z.Serial)

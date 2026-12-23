@@ -170,23 +170,25 @@ func (s *Store) Snapshot() Snapshot {
 	return snapshot
 }
 
-// Restore replaces every zone, or none if the snapshot has a fault.
-func (s *Store) Restore(snapshot Snapshot) error {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces every zone and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
 		if _, err := restored.createZone(from.Zone); err != nil {
-			return fmt.Errorf("zone %s: %w", from.Zone.ID, err)
+			return nil, fmt.Errorf("zone %s: %w", from.Zone.ID, err)
 		}
 		z := restored.byID[from.Zone.ID]
 		for _, set := range from.RecordSets {
 			if _, err := restored.createRecordSet(set); err != nil {
-				return fmt.Errorf("record set %s: %w", set.ID, err)
+				return nil, fmt.Errorf("record set %s: %w", set.ID, err)
 			}
 		}
 		z.Serial = from.Zone.Serial
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.byID, s.byName = restored.byID, restored.byName
-	return nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.byID, s.byName = restored.byID, restored.byName
+	}, nil
 }

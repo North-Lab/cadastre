@@ -20,6 +20,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -147,10 +148,14 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 	if err != nil {
 		return err
 	}
-	answer := query.Handler(zones)
+	settings, err := node.Settings()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	answer := query.Handler(settings, zones, forward.New(ctx, settings.Servers, log))
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())
