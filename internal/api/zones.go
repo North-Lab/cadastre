@@ -2,12 +2,9 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"net/http"
 	"reflect"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -80,7 +77,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 	operation := func(id, method, path, summary string, statuses ...int) huma.Operation {
 		return huma.Operation{
 			OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{zonesTag},
-			Errors: append(statuses, http.StatusServiceUnavailable),
+			Errors: statuses,
 		}
 	}
 	creation := func(o huma.Operation, object reflect.Type) huma.Operation {
@@ -244,32 +241,6 @@ func fromZone(z zones.Zone) Zone {
 
 func fromRecordSet(set zones.RecordSet) RecordSet {
 	return RecordSet{set.ID, set.ZoneID, RecordSetSettings{set.Name, set.Type, set.TTL, set.Values}}
-}
-
-func newID() string { return strings.ToLower(rand.Text()) }
-
-func toHTTP(err error) error {
-	var problem *zones.Problem
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, cluster.ErrUnavailable):
-		return huma.Error503ServiceUnavailable(err.Error())
-	case !errors.As(err, &problem):
-		return err
-	}
-	var details []error
-	if problem.Field != "" {
-		details = append(details, &huma.ErrorDetail{Location: "body." + problem.Field, Message: problem.Reason})
-	}
-	switch problem.Kind {
-	case zones.NotFound:
-		return huma.Error404NotFound(problem.Reason, details...)
-	case zones.Conflict:
-		return huma.Error409Conflict(problem.Reason, details...)
-	default:
-		return huma.Error422UnprocessableEntity(problem.Reason, details...)
-	}
 }
 
 func (s SOA) toZones() zones.SOA {

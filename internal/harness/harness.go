@@ -251,3 +251,10 @@ func WithPassword(user, password string) client.ClientOption {
 		return nil
 	})
 }
+
+func WithToken(token string) client.ClientOption {
+	return client.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+token)
+		return nil
+	})
+}
