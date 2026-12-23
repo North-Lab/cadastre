@@ -19,6 +19,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
+// shortly is an expiry to wait for, with time for a slow machine to create the token.
+const shortly = 5 * time.Second
+
 func inAnHour() string { return time.Now().Add(time.Hour).Format(time.RFC3339) }
 
 func createToken(t *testing.T, node *harness.Node, name string, role client.TokenSettingsRole, expiresAt string) client.CreatedToken {
@@ -130,6 +133,8 @@ func TestInvalidTokenIsRefused(t *testing.T) {
 		"unknown role":         {client.TokenSettings{Name: "a", Role: "root", ExpiresAt: inAnHour()}, "body.role"},
 		"no time":              {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "tomorrow"}, "body.expires_at"},
 		"a time in the past":   {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2020-01-01T00:00:00Z"}, "body.expires_at"},
+		"an hour of one digit": {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T1:00:00Z"}, "body.expires_at"},
+		"a comma in a time":    {client.TokenSettings{Name: "a", Role: "admin", ExpiresAt: "2999-01-01T01:00:00,5Z"}, "body.expires_at"},
 	} {
 		response, err := node.AdminClient().CreateTokenWithResponse(t.Context(), test.settings)
 		if err != nil {
@@ -166,7 +171,7 @@ func TestRevokedTokenStopsWorkingAtOnce(t *testing.T) {
 func TestTokenStopsWorkingWhenItExpires(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
-	expiry := time.Now().Add(3 * time.Second)
+	expiry := time.Now().Add(shortly)
 	token := createToken(t, node, "tool", "admin", expiry.Format(time.RFC3339Nano))
 	worked := false
 	for {
@@ -221,9 +226,36 @@ func TestReplacedTokenKeepsItsValueAndGetsTheNewSettings(t *testing.T) {
 		t.Errorf("replacing no token answered %s: %s", got.Status(), got.Body)
 	}
 	settings.Name, settings.ExpiresAt = "dashboard", "2020-01-01T00:00:00Z"
-	replace(token.Id, settings)
-	if code := statusCodeWith(t, node, token.Value); code != http.StatusUnauthorized {
-		t.Errorf("a token whose expiry moved to the past gets %d", code)
+	if got := replace(token.Id, settings); got.StatusCode() != http.StatusUnprocessableEntity || !strings.Contains(string(got.Body), `"body.expires_at"`) {
+		t.Errorf("moving the expiry to the past answered %s: %s", got.Status(), got.Body)
+	}
+	if code := statusCodeWith(t, node, token.Value); code != http.StatusOK {
+		t.Errorf("after that the token gets %d", code)
+	}
+}
+
+func TestExpiredTokenCanBeRenamedAndExtended(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	expiry := time.Now().Add(shortly).Format(time.RFC3339Nano)
+	token := createToken(t, node, "tool", "admin", expiry)
+	for statusCodeWith(t, node, token.Value) != http.StatusUnauthorized {
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, test := range []struct {
+		settings client.TokenSettings
+		code     int
+	}{
+		{client.TokenSettings{Name: "renamed", Role: "admin", ExpiresAt: expiry}, http.StatusUnauthorized},
+		{client.TokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}, http.StatusOK},
+	} {
+		response, err := node.AdminClient().ReplaceTokenWithResponse(t.Context(), token.Id, test.settings)
+		if err != nil || response.JSON200 == nil {
+			t.Fatalf("replacing answered %v, %v", response, err)
+		}
+		if code := statusCodeWith(t, node, token.Value); code != test.code {
+			t.Errorf("with %+v the token gets %d", test.settings, code)
+		}
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -59,6 +61,23 @@ func (r *tokenResource) ValidateConfig(ctx context.Context, req resource.Validat
 	reportInvalid(&resp.Diagnostics, tokens.Token{
 		Name: config.Name.ValueString(), Role: tokens.Role(config.Role.ValueString()), ExpiresAt: config.ExpiresAt.ValueString(),
 	}.Check())
+}
+
+// ModifyPlan finds an expiry that the node would refuse, before a replacement
+// revokes the old token. A token that exists may have expired.
+func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var before, planned types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("expires_at"), &planned)...)
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("expires_at"), &before)...)
+	}
+	if resp.Diagnostics.HasError() || planned.IsUnknown() || planned.Equal(before) {
+		return
+	}
+	reportInvalid(&resp.Diagnostics, tokens.CheckExpiry(planned.ValueString(), time.Now()))
 }
 
 func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

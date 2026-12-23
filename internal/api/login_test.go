@@ -92,20 +92,23 @@ func TestFailedLoginsWaitLongerAndLongerButNeverForGood(t *testing.T) {
 	})
 }
 
-func TestFailedLoginsDelayOnlyTheirOwnNetworkAddress(t *testing.T) {
+func TestFailedLoginsDelayOnlyTheirOwnAddress(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		login := newLogin(t)
 		for range 10 {
 			login(attacker, "guess")
 			login("[2001:db8:0:1::66]:1234", "guess")
+			login("[fe80::66%eth0]:1234", "guess")
 		}
 		for from, want := range map[string]int{
-			"192.0.2.66:999":             http.StatusTooManyRequests,
-			"[::ffff:192.0.2.66]:999":    http.StatusTooManyRequests,
-			"[2001:db8:0:1:ffff::1]:999": http.StatusTooManyRequests,
-			"192.0.2.67:1234":            loggedIn,
-			"[2001:db8:0:2::66]:1234":    loggedIn,
+			"192.0.2.66:999":          http.StatusTooManyRequests,
+			"[::ffff:192.0.2.66]:999": http.StatusTooManyRequests,
+			"[2001:db8:0:1::66]:999":  http.StatusTooManyRequests,
+			"[2001:db8:0:1::67]:999":  loggedIn,
+			"[fe80::66%eth0]:999":     http.StatusTooManyRequests,
+			"[fe80::66%eth1]:999":     loggedIn,
+			"192.0.2.67:1234":         loggedIn,
 		} {
 			if code, _ := login(from, "password"); code != want {
 				t.Errorf("the right password from %s got %d, want %d", from, code, want)

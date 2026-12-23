@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/North-Lab/cadastre/internal/client"
 	"github.com/North-Lab/cadastre/internal/harness"
@@ -95,6 +96,7 @@ func TestTofuFindsMistakesInATokenBeforeItAppliesThem(t *testing.T) {
 		{`"read-only"`, `"root"`, "role "},
 		{`"2999-01-31T00:00:00.0+01:00"`, `"2999-01-31"`, "expires_at "},
 		{`= "dashboard"`, `= ""`, "name "},
+		{"2999", "2020", "expires_at "},
 	} {
 		tofu.Write(strings.Replace(dashboardToken, test.old, test.new, 1))
 		if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), test.code) {
@@ -134,4 +136,20 @@ provider "cadastre" {
 }
 `)
 	tofu.RequireEmptyPlan()
+}
+
+func TestTofuPlansNoReplacementOfATokenWhoseExpiryHasPassed(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, dashboardToken)
+	expiry := time.Now().Add(shortly).Format(time.RFC3339Nano)
+	tofu.Write(strings.Replace(dashboardToken, "2999-01-31T00:00:00.0+01:00", expiry, 1))
+	token := createToken(t, node, "dashboard", "read-only", expiry)
+	for statusCodeWith(t, node, token.Value) != http.StatusUnauthorized {
+		time.Sleep(20 * time.Millisecond)
+	}
+	tofu.MustRun("import", "cadastre_token.dashboard", "dashboard")
+	tofu.Apply()
+	if errs := tofu.Refused("plan", "-replace=cadastre_token.dashboard"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "has passed") {
+		t.Errorf("replacing it: %+v", errs)
+	}
 }

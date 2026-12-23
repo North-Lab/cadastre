@@ -92,7 +92,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 | `admin` | Everything, including creating and revoking tokens. |
 | `read-only` | Read everything in the API. Any change answers 403. |
 
-**Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again.
+**Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
 **Revoke** a token with `DELETE` on `/v1/tokens/TOKEN_ID`. It stops working at once.
 
@@ -104,7 +104,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 After five wrong passwords for the emergency admin from one address, each further one makes that address wait before its next login: 1 second at first, doubling up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. All of an IPv6 /64 counts as one address, and so do all clients behind one proxy. If something at your address keeps sending a wrong password, stop it or log in from elsewhere. API tokens are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. All clients behind one proxy count as one address. If something at your address keeps sending a wrong password, stop it or log in from elsewhere. API tokens are not affected.
 
 ## Create a zone
 

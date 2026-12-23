@@ -543,7 +543,7 @@ type ClientInterface interface {
 
 	// ReplaceTokenWithBody Replace an API token's settings
 	//
-	// The token keeps its value.
+	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -552,7 +552,7 @@ type ClientInterface interface {
 
 	// ReplaceToken Replace an API token's settings
 	//
-	// The token keeps its value.
+	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -780,7 +780,7 @@ func (c *Client) GetToken(ctx context.Context, tokenId string, reqEditors ...Req
 
 // ReplaceTokenWithBody Replace an API token's settings
 //
-// The token keeps its value.
+// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes any type of body and a specified content type.
 //
@@ -799,7 +799,7 @@ func (c *Client) ReplaceTokenWithBody(ctx context.Context, tokenId string, conte
 
 // ReplaceToken Replace an API token's settings
 //
-// The token keeps its value.
+// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1832,7 +1832,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceTokenWithBodyWithResponse Replace an API token's settings
 	//
-	// The token keeps its value.
+	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1841,7 +1841,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceTokenWithResponse Replace an API token's settings
 	//
-	// The token keeps its value.
+	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -3517,7 +3517,7 @@ func (c *ClientWithResponses) GetTokenWithResponse(ctx context.Context, tokenId 
 
 // ReplaceTokenWithBodyWithResponse Replace an API token's settings
 //
-// The token keeps its value.
+// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -3532,7 +3532,7 @@ func (c *ClientWithResponses) ReplaceTokenWithBodyWithResponse(ctx context.Conte
 
 // ReplaceTokenWithResponse Replace an API token's settings
 //
-// The token keeps its value.
+// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

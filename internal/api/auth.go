@@ -99,7 +99,8 @@ func (a *authenticator) authenticate(r *http.Request) (tokens.Role, huma.StatusE
 	if value, ok := bearerToken(r); ok {
 		store, err := a.node.Tokens()
 		if err != nil {
-			return "", huma.Error503ServiceUnavailable(err.Error())
+			// Nobody is logged in yet, so the reason stays in the node's log.
+			return "", huma.Error503ServiceUnavailable("the node cannot check API tokens now")
 		}
 		token, ok := store.Authenticate(value, time.Now())
 		if !ok {

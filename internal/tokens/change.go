@@ -3,6 +3,7 @@ package tokens
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -44,16 +45,29 @@ func (t Token) Check() error {
 	return err
 }
 
-// CheckNotExpired refuses a token that has already expired.
-func (t Token) CheckNotExpired(now time.Time) error {
-	parsed, err := parse(t)
+// CheckExpiry refuses an expiry that has passed. A new or changed expiry must
+// pass it, and an old one need not.
+func CheckExpiry(expiresAt string, now time.Time) error {
+	expiry, err := parseExpiry(expiresAt)
 	if err != nil {
 		return err
 	}
-	if !now.Before(parsed.expiry) {
-		return problem.New(problem.Invalid, "expires_at", fmt.Sprintf("%s has passed", t.ExpiresAt))
+	if !now.Before(expiry) {
+		return problem.New(problem.Invalid, "expires_at", fmt.Sprintf("%s has passed", expiresAt))
 	}
 	return nil
+}
+
+// time.Parse takes more than RFC 3339 allows, and a later Go might not. A node
+// must always be able to load what it accepted before.
+var rfc3339 = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$`)
+
+func parseExpiry(text string) (time.Time, error) {
+	expiry, err := time.Parse(time.RFC3339, text)
+	if err != nil || !rfc3339.MatchString(text) {
+		return time.Time{}, problem.New(problem.Invalid, "expires_at", fmt.Sprintf("%q is not a time in RFC 3339 form, such as 2027-01-31T00:00:00Z", text))
+	}
+	return expiry, nil
 }
 
 func parse(t Token) (*token, error) {
@@ -72,9 +86,9 @@ func parse(t Token) (*token, error) {
 	case t.Role != Admin && t.Role != ReadOnly:
 		return invalid("role", fmt.Sprintf("the role is %q, and must be %s or %s", t.Role, Admin, ReadOnly))
 	}
-	expiry, err := time.Parse(time.RFC3339, t.ExpiresAt)
+	expiry, err := parseExpiry(t.ExpiresAt)
 	if err != nil {
-		return invalid("expires_at", fmt.Sprintf("%q is not a time in RFC 3339 form, such as 2027-01-31T00:00:00Z", t.ExpiresAt))
+		return nil, err
 	}
 	return &token{t, expiry}, nil
 }

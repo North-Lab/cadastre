@@ -680,7 +680,7 @@ paths:
       tags:
         - API tokens
     put:
-      description: The token keeps its value.
+      description: The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
       operationId: replace-token
       parameters:
         - in: path

@@ -73,7 +73,7 @@ func registerTokens(api huma.API, node *cluster.Node) {
 			value := tokens.NewValue()
 			wanted := in.Body.toTokens(newID())
 			wanted.Hash = tokens.Hash(value)
-			if err := wanted.CheckNotExpired(time.Now()); err != nil {
+			if err := tokens.CheckExpiry(wanted.ExpiresAt, time.Now()); err != nil {
 				return nil, toHTTP(err)
 			}
 			applied, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &wanted})
@@ -97,11 +97,24 @@ func registerTokens(api huma.API, node *cluster.Node) {
 		})
 
 	registerProtected(api, operation("replace-token", http.MethodPut, tokenURL, "Replace an API token's settings",
-		"The token keeps its value.", http.StatusNotFound, http.StatusConflict),
+		"The token keeps its value. A new expiry must be in the future; delete the token to revoke it.", http.StatusNotFound, http.StatusConflict),
 		func(_ context.Context, in *struct {
 			TokenPath
 			Body TokenSettings
 		}) (*body[Token], error) {
+			store, err := node.Tokens()
+			if err != nil {
+				return nil, toHTTP(err)
+			}
+			existing, err := store.Token(in.TokenID)
+			if err != nil {
+				return nil, toHTTP(err)
+			}
+			if in.Body.ExpiresAt != existing.ExpiresAt {
+				if err := tokens.CheckExpiry(in.Body.ExpiresAt, time.Now()); err != nil {
+					return nil, toHTTP(err)
+				}
+			}
 			wanted := in.Body.toTokens(in.TokenID)
 			applied, err := node.ChangeTokens(tokens.Change{Operation: tokens.ReplaceToken, Token: &wanted})
 			if err != nil {

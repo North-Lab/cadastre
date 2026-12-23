@@ -11,15 +11,13 @@ const (
 	firstDelay   = time.Second
 	longestDelay = time.Minute
 	forgetAfter  = 15 * time.Minute
-	// Anyone with an IPv6 address can usually take others in the same /64.
-	clientBitsIPv6 = 64
 )
 
 // throttle delays the logins of a client that keeps failing. It counts each
 // client by itself, so a stranger's guesses do not keep the emergency admin
 // out, and the delay has a limit, so the admin's own mistakes do not either.
 // It is not safe for concurrent use.
-type throttle map[netip.Prefix]failures
+type throttle map[netip.Addr]failures
 
 type failures struct {
 	count int
@@ -27,7 +25,7 @@ type failures struct {
 }
 
 // wait returns how long the client's next login must wait.
-func (t throttle) wait(client netip.Prefix) time.Duration {
+func (t throttle) wait(client netip.Addr) time.Duration {
 	failed := t[client]
 	if failed.count < freeFailures {
 		return 0
@@ -39,7 +37,7 @@ func (t throttle) wait(client netip.Prefix) time.Duration {
 	return max(0, min(delay, longestDelay)-time.Since(failed.last))
 }
 
-func (t throttle) failed(client netip.Prefix) {
+func (t throttle) failed(client netip.Addr) {
 	for other, failed := range t {
 		if time.Since(failed.last) > forgetAfter {
 			delete(t, other)
@@ -48,18 +46,13 @@ func (t throttle) failed(client netip.Prefix) {
 	t[client] = failures{t[client].count + 1, time.Now()}
 }
 
-func (t throttle) succeeded(client netip.Prefix) { delete(t, client) }
+func (t throttle) succeeded(client netip.Addr) { delete(t, client) }
 
-func clientOf(r *http.Request) netip.Prefix {
-	from, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return netip.Prefix{}
-	}
-	address := from.Addr().Unmap().WithZone("")
-	bits := address.BitLen()
-	if address.Is6() {
-		bits = clientBitsIPv6
-	}
-	client, _ := address.Prefix(bits)
-	return client
+// clientOf keeps every IPv6 address apart, although one device can have many in
+// its /64. A whole network is often one /64, and counting it as one client
+// would let any device in it keep the emergency admin out. Checking one
+// password at a time still limits a device that changes its address.
+func clientOf(r *http.Request) netip.Addr {
+	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return from.Addr().Unmap()
 }
