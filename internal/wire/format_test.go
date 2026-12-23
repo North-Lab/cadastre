@@ -94,8 +94,8 @@ func TestValuesThatMeanTheSameAreWrittenTheSame(t *testing.T) {
 		data Data
 		want string
 	}{
-		{overTheWire(t, must(ParseData(TypeMX, "10 Mail.Example."))), "10 mail.example."},
-		{overTheWire(t, must(ParseData(TypeTXT, `"Two words"`))), `"Two words"`},
+		{overTheWire(t, Must(ParseData(TypeMX, "10 Mail.Example."))), "10 mail.example."},
+		{overTheWire(t, Must(ParseData(TypeTXT, `"Two words"`))), `"Two words"`},
 		{Data{rr: &dns.RFC3597{RFC3597: rdata.RFC3597{RRType: 64999, Data: "00ff"}}}, `\# 2 00ff`},
 		{Data{rr: &dns.NSEC{NSEC: rdata.NSEC{NextDomain: "A.", TypeBitMap: []uint16{dns.TypeA}}}}, `\# 6 016100000140`},
 	} {
@@ -105,17 +105,10 @@ func TestValuesThatMeanTheSameAreWrittenTheSame(t *testing.T) {
 	}
 }
 
-func must(data Data, err error) Data {
-	if err != nil {
-		panic(err)
-	}
-	return data
-}
-
 // Any server can send any bytes, so writing them must not fail in a new way.
 func FuzzCanonicalText(f *testing.F) {
 	for recordType, help := range storedTypes {
-		message := must(ParseData(recordType, help.example)).canonical
+		message := Must(ParseData(recordType, help.example)).canonical
 		f.Add(uint16(recordType), []byte(message[dns.MsgPrefixSize+dns.MsgHeaderSize+11:]))
 	}
 	f.Add(uint16(64999), []byte{0, 0xff})

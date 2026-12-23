@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,7 +51,7 @@ func Run(ctx context.Context, servers Servers, questions []Question) (*Report, e
 		timeout: servers.Timeout,
 		turns:   turns.C,
 	}
-	old, new := r.ask(ctx, Question{".", wire.TypeNS})
+	old, new := r.askBoth(ctx, Question{".", wire.TypeNS})
 	if old.err != nil {
 		return nil, fmt.Errorf("the old server %s does not answer: %w", servers.Old, old.err)
 	}
@@ -95,7 +96,7 @@ func (r *replayer) compare(ctx context.Context, q Question) difference {
 }
 
 func (r *replayer) compareOnce(ctx context.Context, q Question) difference {
-	old, new := r.ask(ctx, q)
+	old, new := r.askBoth(ctx, q)
 	d := difference{q, compare(old, new), old, new}
 	if d.cause == rotatingAddresses || d.cause.isAboutValues() {
 		// Behind a CNAME in a zone of the server, only the target's own answer says
@@ -119,7 +120,7 @@ func (r *replayer) withTargets(ctx context.Context, server wire.Client, a answer
 		if i >= len(a.ownAliases) && i < last {
 			continue
 		}
-		target := r.askTarget(ctx, server, Question{alias, recordType})
+		target := r.ask(ctx, Question{alias, recordType}, server)[0]
 		switch {
 		case target.err != nil || target.isError():
 			target.target = alias
@@ -133,24 +134,6 @@ func (r *replayer) withTargets(ctx context.Context, server wire.Client, a answer
 	return a
 }
 
-// askTarget asks one server, and once more if it does not answer.
-func (r *replayer) askTarget(ctx context.Context, server wire.Client, q Question) answer {
-	var target answer
-	for range attempts {
-		if target = r.askInTurn(ctx, server, q); target.err == nil {
-			break
-		}
-	}
-	return target
-}
-
-func (r *replayer) askInTurn(ctx context.Context, server wire.Client, q Question) answer {
-	if err := r.waitForTurn(ctx); err != nil {
-		return answer{err: err}
-	}
-	return r.askOne(ctx, server, q)
-}
-
 func (r *replayer) waitForTurn(ctx context.Context) error {
 	select {
 	case <-r.turns:
@@ -160,26 +143,33 @@ func (r *replayer) waitForTurn(ctx context.Context) error {
 	}
 }
 
-// ask asks both servers at the same time. One that does not answer is asked
-// again.
-func (r *replayer) ask(ctx context.Context, q Question) (old, new answer) {
-	var asking sync.WaitGroup
-	for attempt := range attempts {
-		if err := r.waitForTurn(ctx); err != nil {
-			return answer{err: err}, answer{err: err}
-		}
-		if attempt == 0 || old.err != nil {
-			asking.Go(func() { old = r.askOne(ctx, r.old, q) })
-		}
-		if attempt == 0 || new.err != nil {
-			asking.Go(func() { new = r.askOne(ctx, r.new, q) })
+// ask asks the servers at the same time, and returns their answers in the same
+// order. One that does not answer is asked again.
+func (r *replayer) ask(ctx context.Context, q Question, servers ...wire.Client) []answer {
+	answers := make([]answer, len(servers))
+	unanswered := make([]int, len(servers))
+	for i := range servers {
+		unanswered[i] = i
+	}
+	for attempt := 0; attempt < attempts && len(unanswered) > 0; attempt++ {
+		err := r.waitForTurn(ctx)
+		var asking sync.WaitGroup
+		for _, i := range unanswered {
+			if err != nil {
+				answers[i] = answer{err: err}
+				continue
+			}
+			asking.Go(func() { answers[i] = r.askOne(ctx, servers[i], q) })
 		}
 		asking.Wait()
-		if old.err == nil && new.err == nil {
-			break
-		}
+		unanswered = slices.DeleteFunc(unanswered, func(i int) bool { return answers[i].err == nil })
 	}
-	return old, new
+	return answers
+}
+
+func (r *replayer) askBoth(ctx context.Context, q Question) (old, new answer) {
+	answers := r.ask(ctx, q, r.old, r.new)
+	return answers[0], answers[1]
 }
 
 func (r *replayer) askOne(ctx context.Context, server wire.Client, q Question) answer {

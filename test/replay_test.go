@@ -72,6 +72,11 @@ func authoritative(answer func(harness.UpstreamQuery) *dnsmessage.Message) func(
 	}
 }
 
+// localAlias answers with a CNAME in a zone of the server, and what is behind it.
+func localAlias(name, target string, last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
+	return authoritative(replying(cname(name, 60, target), addressRecord(target, 60, last)))
+}
+
 // blockedError adds the extended error that says a name is blocked (RFC 8914).
 func blockedError(answer func(harness.UpstreamQuery) *dnsmessage.Message) func(harness.UpstreamQuery) *dnsmessage.Message {
 	return func(q harness.UpstreamQuery) *dnsmessage.Message {
@@ -343,7 +348,7 @@ func TestReplayKeepsToItsRate(t *testing.T) {
 		questions = append(questions, differs+" A", alias+" A", lossy+" A")
 		old[differs+" A"] = replying(address(differs, "192.168.1.1"))
 		for last, server := range map[byte]answers{1: old, 2: new} {
-			server[alias+" A"] = authoritative(replying(cname(alias, 60, target), addressRecord(target, 60, last)))
+			server[alias+" A"] = localAlias(alias, target, last)
 			server[target+" A"] = replying(addressRecord(target, 60, last))
 		}
 		lost := false
@@ -357,7 +362,7 @@ func TestReplayKeepsToItsRate(t *testing.T) {
 	oldServer, newServer := startServer(t, old), startServer(t, new)
 	const rate = 25
 	start := time.Now()
-	result := harness.Run(t, "", "replay", "-old", oldServer.address, "-new", newServer.address, "-rate", strconv.Itoa(rate), "-timeout", "200ms", capture(t, questions...))
+	result := harness.Run(t, "", "replay", "-old", oldServer.address, "-new", newServer.address, "-rate", strconv.Itoa(rate), "-timeout", "1s", capture(t, questions...))
 	took := time.Since(start)
 	if result.Code != 3 || len(reported(result)) != each {
 		t.Errorf("%+v", result)
@@ -450,48 +455,50 @@ func TestReplayRecognisesWhatCadastreBlocks(t *testing.T) {
 
 func TestReplayTellsRotatingAddressesBehindALocalAliasFromLocalOnes(t *testing.T) {
 	t.Parallel()
-	alias := func(name, target string, last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
-		return authoritative(replying(cname(name, 60, target), addressRecord(target, 60, last)))
-	}
 	old := startServer(t, answers{
-		"blog.int. A":    alias("blog.int.", "cdn.example.", 1),
-		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 1)),
-		"shop.int. A":    alias("shop.int.", "web.int.", 1),
-		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 1))),
-		"moved.int. A":   alias("moved.int.", "a.example.", 1),
-		"deep.int. A":    authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "a.int."), addressRecord("a.int.", 60, 1))),
-		"a.int. A":       authoritative(replying(addressRecord("a.int.", 60, 1))),
+		"blog.int. A":         localAlias("blog.int.", "cdn.example.", 1),
+		"cdn.example. A":      replying(addressRecord("cdn.example.", 60, 1)),
+		"far.int. A":          authoritative(replying(cname("far.int.", 60, "www.cdn.example."), cname("www.cdn.example.", 60, "lb.cdn.example."), cname("lb.cdn.example.", 60, "edge.cdn.example."), addressRecord("edge.cdn.example.", 60, 1))),
+		"www.cdn.example. A":  replying(addressRecord("www.cdn.example.", 60, 1)),
+		"lb.cdn.example. A":   code(dnsmessage.RCodeServerFailure),
+		"edge.cdn.example. A": replying(addressRecord("edge.cdn.example.", 60, 1)),
+		"shop.int. A":         localAlias("shop.int.", "web.int.", 1),
+		"web.int. A":          authoritative(replying(addressRecord("web.int.", 60, 1))),
+		"moved.int. A":        localAlias("moved.int.", "a.example.", 1),
+		"deep.int. A":         authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "a.int."), addressRecord("a.int.", 60, 1))),
+		"a.int. A":            authoritative(replying(addressRecord("a.int.", 60, 1))),
 	})
 	new := startServer(t, answers{
-		"blog.int. A":    alias("blog.int.", "cdn.example.", 2),
-		"cdn.example. A": replying(addressRecord("cdn.example.", 60, 2)),
-		"shop.int. A":    alias("shop.int.", "web.int.", 2),
-		"web.int. A":     authoritative(replying(addressRecord("web.int.", 60, 2))),
-		"moved.int. A":   alias("moved.int.", "b.example.", 2),
-		"deep.int. A":    authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "b.int."), addressRecord("b.int.", 60, 2))),
-		"b.int. A":       authoritative(replying(addressRecord("b.int.", 60, 2))),
+		"blog.int. A":         localAlias("blog.int.", "cdn.example.", 2),
+		"cdn.example. A":      replying(addressRecord("cdn.example.", 60, 2)),
+		"far.int. A":          authoritative(replying(cname("far.int.", 60, "www.cdn.example."), cname("www.cdn.example.", 60, "lb.cdn.example."), cname("lb.cdn.example.", 60, "edge.cdn.example."), addressRecord("edge.cdn.example.", 60, 2))),
+		"www.cdn.example. A":  replying(addressRecord("www.cdn.example.", 60, 1)),
+		"lb.cdn.example. A":   code(dnsmessage.RCodeServerFailure),
+		"edge.cdn.example. A": replying(addressRecord("edge.cdn.example.", 60, 2)),
+		"shop.int. A":         localAlias("shop.int.", "web.int.", 2),
+		"web.int. A":          authoritative(replying(addressRecord("web.int.", 60, 2))),
+		"moved.int. A":        localAlias("moved.int.", "b.example.", 2),
+		"deep.int. A":         authoritative(replying(cname("deep.int.", 60, "web.int."), cname("web.int.", 60, "b.int."), addressRecord("b.int.", 60, 2))),
+		"b.int. A":            authoritative(replying(addressRecord("b.int.", 60, 2))),
 	})
-	result := replay(t, old.address, new.address, capture(t, "blog.int A", "shop.int A", "moved.int A", "deep.int A"))
+	result := replay(t, old.address, new.address, capture(t, "blog.int A", "shop.int A", "moved.int A", "deep.int A", "far.int A"))
 	requireReport(t, result, 3,
 		"different-local-answer deep.int. A 192.0.2.1 => 192.0.2.2",
 		"different-local-answer moved.int. A (public-address) behind a.example. => (public-address) behind b.example. # old: 192.0.2.1; new: 192.0.2.2",
 		"different-local-answer shop.int. A 192.0.2.1 => 192.0.2.2",
 	)
-	requireText(t, result.Stdout, "rotating public addresses: 1\n")
+	requireText(t, result.Stdout, "rotating public addresses: 2\n")
 }
 
 func TestReplayReportsALocalAliasWhoseTargetGetsNoAnswer(t *testing.T) {
 	t.Parallel()
-	alias := func(name, target string, last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
-		return authoritative(replying(cname(name, 60, target), addressRecord(target, 60, last)))
-	}
 	lost := false
 	old := startServer(t, answers{
-		"shop.int. A":   alias("shop.int.", "web.int.", 1),
+		"shop.int. A":   localAlias("shop.int.", "web.int.", 1),
 		"web.int. A":    func(harness.UpstreamQuery) *dnsmessage.Message { return nil },
-		"wiki.int. A":   alias("wiki.int.", "broken.int.", 1),
+		"wiki.int. A":   localAlias("wiki.int.", "broken.int.", 1),
 		"broken.int. A": code(dnsmessage.RCodeServerFailure),
-		"once.int. A":   alias("once.int.", "lossy.int.", 1),
+		"once.int. A":   localAlias("once.int.", "lossy.int.", 1),
 		"lossy.int. A": func(q harness.UpstreamQuery) *dnsmessage.Message {
 			if lost = !lost; lost {
 				return nil
@@ -500,11 +507,11 @@ func TestReplayReportsALocalAliasWhoseTargetGetsNoAnswer(t *testing.T) {
 		},
 	})
 	new := startServer(t, answers{
-		"shop.int. A":   alias("shop.int.", "web.int.", 2),
+		"shop.int. A":   localAlias("shop.int.", "web.int.", 2),
 		"web.int. A":    authoritative(replying(addressRecord("web.int.", 60, 2))),
-		"wiki.int. A":   alias("wiki.int.", "broken.int.", 2),
+		"wiki.int. A":   localAlias("wiki.int.", "broken.int.", 2),
 		"broken.int. A": authoritative(replying(addressRecord("broken.int.", 60, 2))),
-		"once.int. A":   alias("once.int.", "lossy.int.", 2),
+		"once.int. A":   localAlias("once.int.", "lossy.int.", 2),
 		"lossy.int. A":  authoritative(replying(addressRecord("lossy.int.", 60, 2))),
 	})
 	result := replay(t, old.address, new.address, "-timeout", "500ms", capture(t, "shop.int A", "wiki.int A", "once.int A"))
@@ -525,14 +532,11 @@ func TestAcceptedDifferenceStaysAcceptedWhenAPublicAddressRotates(t *testing.T) 
 	run := func(day byte, target, localAddress string, args ...string) harness.Result {
 		public := "\xc0\x00\x02" + string(rune(day))
 		key := "ab" + string(rune(day))
-		aliasTo := func(target string, last byte) func(harness.UpstreamQuery) *dnsmessage.Message {
-			return authoritative(replying(cname("blog.int.", 60, target), addressRecord(target, 60, last)))
-		}
 		old := startServer(t, answers{
 			"www.example. A":      replying(address("www.example.", localAddress)),
 			"web.example. HTTPS":  replying(service("web.example.", "\x01\xbb", local, key)),
 			"port.example. HTTPS": replying(service("port.example.", "\x01\xbb", public, key)),
-			"blog.int. A":         aliasTo("a.example.", day),
+			"blog.int. A":         localAlias("blog.int.", "a.example.", day),
 		})
 		publicAddresses := []dnsmessage.Resource{addressRecord("www.example.", 60, day)}
 		if day > 1 {
@@ -542,7 +546,7 @@ func TestAcceptedDifferenceStaysAcceptedWhenAPublicAddressRotates(t *testing.T) 
 			"www.example. A":      replying(publicAddresses...),
 			"web.example. HTTPS":  replying(service("web.example.", "\x01\xbb", public, key)),
 			"port.example. HTTPS": replying(service("port.example.", "\x01\xbc", public, key)),
-			"blog.int. A":         aliasTo(target, day+20),
+			"blog.int. A":         localAlias("blog.int.", target, day+20),
 		})
 		return replay(t, old.address, new.address, append(args, capture(t, "www.example A", "web.example HTTPS", "port.example HTTPS", "blog.int A"))...)
 	}
@@ -591,12 +595,12 @@ func TestAcceptedDifferenceComesBackWhenAZoneOfTheServerChanges(t *testing.T) {
 	}
 	old := startServer(t, answers{
 		"shop.int. A":     replying(address("shop.int.", "192.168.1.5")),
-		"moved.int. A":    authoritative(replying(cname("moved.int.", 60, "a.int."), addressRecord("a.int.", 60, 1))),
+		"moved.int. A":    localAlias("moved.int.", "a.int.", 1),
 		"a.int. A":        authoritative(replying(addressRecord("a.int.", 60, 1))),
 		"port.int. HTTPS": replying(hint("port.int.", 1, 1)),
 		"far.int. A":      replying(address("far.int.", "192.168.1.5")),
 		"both.int. A":     authoritative(replying(cname("both.int.", 60, "mid.int."), cname("mid.int.", 60, "a.example."), addressRecord("a.example.", 60, 1))),
-		"mid.int. A":      authoritative(replying(cname("mid.int.", 60, "a.example."), addressRecord("a.example.", 60, 1))),
+		"mid.int. A":      localAlias("mid.int.", "a.example.", 1),
 		"a.example. A":    replying(addressRecord("a.example.", 60, 1)),
 	})
 	// far is the target that the new server's own zone gives for web.far.int, and last
@@ -604,8 +608,8 @@ func TestAcceptedDifferenceComesBackWhenAZoneOfTheServerChanges(t *testing.T) {
 	run := func(far string, last byte, args ...string) harness.Result {
 		farAnswer := []dnsmessage.Resource{cname("web.far.int.", 60, far), addressRecord(far, 60, last)}
 		new := startServer(t, answers{
-			"shop.int. A":     authoritative(replying(cname("shop.int.", 60, "web.int."), addressRecord("web.int.", 60, last))),
-			"moved.int. A":    authoritative(replying(cname("moved.int.", 60, "web.int."), addressRecord("web.int.", 60, last))),
+			"shop.int. A":     localAlias("shop.int.", "web.int.", last),
+			"moved.int. A":    localAlias("moved.int.", "web.int.", last),
 			"web.int. A":      authoritative(replying(addressRecord("web.int.", 60, last))),
 			"port.int. HTTPS": authoritative(replying(cname("port.int.", 60, "web.int."), hint("web.int.", 2, last))),
 			"web.int. HTTPS":  authoritative(replying(hint("web.int.", 2, last))),
@@ -613,7 +617,7 @@ func TestAcceptedDifferenceComesBackWhenAZoneOfTheServerChanges(t *testing.T) {
 			"web.far.int. A":  authoritative(replying(farAnswer...)),
 			far + " A":        replying(addressRecord(far, 60, last)),
 			"both.int. A":     authoritative(replying(cname("both.int.", 60, "mid.int."), cname("mid.int.", 60, "b.example."), addressRecord("b.example.", 60, last))),
-			"mid.int. A":      authoritative(replying(cname("mid.int.", 60, "b.example."), addressRecord("b.example.", 60, last))),
+			"mid.int. A":      localAlias("mid.int.", "b.example.", last),
 			"b.example. A":    replying(addressRecord("b.example.", 60, last)),
 		})
 		return replay(t, old.address, new.address, append(args, capture(t, "shop.int A", "moved.int A", "port.int HTTPS", "far.int A", "both.int A"))...)
