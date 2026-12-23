@@ -414,9 +414,11 @@ extraArgs:
   - --rfc2136-min-ttl=5m
 ```
 
-**`--rfc2136-min-ttl`** is the TTL of every record whose source sets none or a lower one. Without it, such a record has the TTL 0, and no client caches it.
+**`--rfc2136-min-ttl`** is the TTL of every record set whose source sets none or a lower one. Without it, a source that sets none gets the TTL 0, and no client caches the answer. If a source sets a lower one, ExternalDNS sends its record set again at each interval, which changes nothing on the node.
 
-**Records of others.** ExternalDNS leaves alone what its TXT records do not say is its own, and the node refuses the rest. It sends up to 50 changes in one update, so one refused change stops the others with it, and it tries again at each interval. The node's log says which record set it was and who owns it. Give the route another name, or [take the record set over](#owners) and delete it, so that ExternalDNS can create its own.
+**Record sets of others.** ExternalDNS skips a name that has a record set which, going by its TXT records, is not its own. Neither its log at the normal level nor the node's says so. If a route's name keeps another address, look at the `owner` of its record set. To give the name to ExternalDNS, [take the record set over](#owners) and delete it.
+
+If ExternalDNS does try to change another owner's record set, for example without its registry, the node refuses that and logs whose it is. ExternalDNS sends up to 50 changes in one update, so one refused change stops the others with it, and it tries again at each interval.
 
 **A new key** must have the name of the old one, or ExternalDNS can no longer change what it made.
 
@@ -455,6 +457,7 @@ The server and the key come from the environment:
 
 ```sh
 export DNS_UPDATE_SERVER=192.0.2.1
+export DNS_UPDATE_TRANSPORT=tcp
 export DNS_UPDATE_KEYNAME=tofu.
 export DNS_UPDATE_KEYALGORITHM=hmac-sha256
 export DNS_UPDATE_KEYSECRET="$secret"
@@ -465,7 +468,7 @@ The key's name needs the dot at its end here. The provider knows `hmac-sha256` a
 
 **A state from another server** still fits. The first plan finds none of the record sets in an empty zone, and creates them all.
 
-**Large record sets.** The provider sends updates over UDP, where one can have at most 1232 bytes, about 25 addresses. A larger one fails with `FORMERR`. Set `DNS_UPDATE_TRANSPORT=tcp` to avoid that.
+**Use TCP.** The provider sends updates over UDP unless you set `DNS_UPDATE_TRANSPORT=tcp`. Over UDP an update can have at most 1232 bytes, about 25 addresses, and a larger one fails with `FORMERR`. If an answer is lost, the provider repeats the update without a signature and reports `REFUSED`, although the first one may have worked.
 
 **Another TTL** makes the provider delete the record set and create it again, so the name does not exist for a moment.
 

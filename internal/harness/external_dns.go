@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"net"
 	"os/exec"
 	"testing"
 	"time"
@@ -24,10 +23,7 @@ func NewExternalDNS(t testing.TB, node *Node, kubernetes *Kubernetes, keyName, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, port, err := net.SplitHostPort(node.DNSAddresses[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	host, port := node.dnsHostAndPort()
 	return &ExternalDNS{t: t, path: path,
 		env: []string{
 			"HOME=" + t.TempDir(),
@@ -48,10 +44,12 @@ func (e *ExternalDNS) Sync() Result {
 	return run(e.t, externalDNSDeadline, func(cmd *exec.Cmd) { cmd.Env = e.env }, e.path, e.args...)
 }
 
-func (e *ExternalDNS) MustSync() {
+// MustSync returns the log of the run.
+func (e *ExternalDNS) MustSync() string {
 	e.t.Helper()
 	result := e.Sync()
 	if result.Code != 0 {
 		e.t.Fatalf("external-dns exited with %d\n%s", result.Code, result.Stderr)
 	}
+	return result.Stderr
 }

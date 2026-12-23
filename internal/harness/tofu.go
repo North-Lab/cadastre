@@ -3,7 +3,6 @@ package harness
 import (
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,14 +19,14 @@ const (
 	providerPackage = "github.com/North-Lab/cadastre/cmd/terraform-provider-cadastre"
 )
 
-// pluginDir is where docs/operating.md tells people to install a provider,
-// relative to their home directory.
+// pluginDir is where OpenTofu looks for a local provider, relative to the home
+// directory. docs/operating.md tells people to install ours there.
 func pluginDir(namespace, name, version string) string {
 	return filepath.Join(".terraform.d", "plugins", "registry.opentofu.org", namespace, name, version, runtime.GOOS+"_"+runtime.GOARCH)
 }
 
-// providerHome is a home directory with only the provider installed in it.
-var providerHome = sync.OnceValues(func() (string, error) {
+// cadastreHome is a home directory with only the provider installed in it.
+var cadastreHome = sync.OnceValues(func() (string, error) {
 	home := filepath.Join(filepath.Dir(binaryPath), "home")
 	target := filepath.Join(home, pluginDir("north-lab", "cadastre", "0.1.0"), "terraform-provider-cadastre")
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", target, providerPackage).CombinedOutput(); err != nil {
@@ -57,7 +56,7 @@ const requiredProviders = `terraform {
 // emergency admin.
 func NewTofu(t testing.TB, node *Node) *Tofu {
 	t.Helper()
-	home, err := providerHome()
+	home, err := cadastreHome()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,18 +98,14 @@ provider "dns" {
 
 // SendUpdatesTo changes the server of the hashicorp/dns provider.
 func (w *Tofu) SendUpdatesTo(node *Node) {
-	w.t.Helper()
-	host, port, err := net.SplitHostPort(node.DNSAddresses[0])
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	host, port := node.dnsHostAndPort()
 	w.Setenv("DNS_UPDATE_SERVER", host)
 	w.Setenv("DNS_UPDATE_PORT", port)
 }
 
 // newTofu prepares a directory for the providers in the home directory. Any
 // request to a provider registry fails.
-func newTofu(t testing.TB, home, versions string, env ...string) *Tofu {
+func newTofu(t testing.TB, home, settings string, env ...string) *Tofu {
 	t.Helper()
 	const nothingListens = "http://127.0.0.1:1"
 	w := &Tofu{Dir: t.TempDir(), t: t, env: append([]string{
@@ -121,7 +116,7 @@ func newTofu(t testing.TB, home, versions string, env ...string) *Tofu {
 		"HTTP_PROXY=" + nothingListens,
 		"TF_IN_AUTOMATION=1",
 	}, env...)}
-	w.WriteFile("versions.tf", versions)
+	w.WriteFile("providers.tf", settings)
 	w.MustRun("init")
 	return w
 }

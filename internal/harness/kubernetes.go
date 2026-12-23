@@ -15,10 +15,10 @@ type Kubernetes struct {
 
 	mu      sync.Mutex
 	address string
-	routes  []Route
+	routes  []HTTPRoute
 }
 
-type Route struct {
+type HTTPRoute struct {
 	Host string
 	// TTL is the annotation for external-dns, if it is not empty.
 	TTL string
@@ -42,7 +42,7 @@ func NewKubernetes(t testing.TB) *Kubernetes {
 }
 
 // Set replaces the address of the Gateway and all routes.
-func (k *Kubernetes) Set(address string, routes ...Route) {
+func (k *Kubernetes) Set(address string, routes ...HTTPRoute) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.address, k.routes = address, routes

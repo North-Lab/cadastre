@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -205,6 +206,15 @@ func (n *Node) StopAndReadLog() string {
 	n.t.Helper()
 	n.Stop()
 	return n.log.String()
+}
+
+func (n *Node) dnsHostAndPort() (host, port string) {
+	n.t.Helper()
+	host, port, err := net.SplitHostPort(n.DNSAddresses[0])
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return host, port
 }
 
 func (n *Node) URL() string { return "https://" + n.Address }

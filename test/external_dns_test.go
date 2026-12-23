@@ -2,6 +2,7 @@ package test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,8 +10,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
-// startWithExternalDNS gives the zone home.example to an external-dns.
-func startWithExternalDNS(t *testing.T, node *harness.Node) (*harness.Kubernetes, *harness.ExternalDNS) {
+// newKubernetesAndExternalDNS gives the zone home.example to an external-dns.
+func newKubernetesAndExternalDNS(t *testing.T, node *harness.Node) (*harness.Kubernetes, *harness.ExternalDNS) {
 	t.Helper()
 	createUpdateKey(t, node, client.NewUpdateKey{
 		Name: "external-dns", Zones: []string{"home.example"}, Secret: testSecret(3),
@@ -40,71 +41,86 @@ func ownedByExternalDNS(host string, ttl int, address string) []string {
 	}
 }
 
-func TestExternalDNSKeepsRecordsInStepWithRoutes(t *testing.T) {
+// requireNothingToSync runs external-dns again, which must not even send an
+// update that changes nothing.
+func requireNothingToSync(t *testing.T, what string, externalDNS *harness.ExternalDNS) {
+	t.Helper()
+	if log := externalDNS.MustSync(); !strings.Contains(log, "All records are already up to date") {
+		t.Errorf("%s another run made changes: %s", what, log)
+	}
+}
+
+func TestExternalDNSKeepsRecordSetsInStepWithRoutes(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
-	kubernetes, externalDNS := startWithExternalDNS(t, node)
-	roms, photos, books := "roms.home.example", "photos.home.example", "books.home.example"
-	requireUnchangedBySync := func(what string) {
-		t.Helper()
-		before := serial(t, node, zone.Id)
-		externalDNS.MustSync()
-		if after := serial(t, node, zone.Id); after != before {
-			t.Errorf("%s a second run raised the serial number from %d to %d", what, before, after)
-		}
-	}
+	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	const roms, books = "roms.home.example", "books.home.example"
 
-	kubernetes.Set("192.0.2.100", harness.Route{Host: roms}, harness.Route{Host: photos, TTL: "60"}, harness.Route{Host: books, TTL: "600"},
-		harness.Route{Host: "excluded.int.home.example"})
+	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms}, harness.HTTPRoute{Host: books, TTL: "600"},
+		harness.HTTPRoute{Host: "photos.home.example"}, harness.HTTPRoute{Host: "excluded.int.home.example"})
 	externalDNS.MustSync()
-	want := append(ownedByExternalDNS(roms, 300, "192.0.2.100"), ownedByExternalDNS(photos, 300, "192.0.2.100")...)
-	requireRecordSets(t, "after the first run", node, zone.Id, append(want, ownedByExternalDNS(books, 600, "192.0.2.100")...)...)
+	requireRecordSets(t, "after the first run", node, zone.Id, slices.Concat(
+		ownedByExternalDNS(roms, 300, "192.0.2.100"), ownedByExternalDNS(books, 600, "192.0.2.100"),
+		ownedByExternalDNS("photos.home.example", 300, "192.0.2.100"))...)
 	requireResolves(t, node, roms+".", roms+". 300 A 192.0.2.100")
-	requireUnchangedBySync("after the first run")
+	requireNothingToSync(t, "after the first run", externalDNS)
 
-	kubernetes.Set("192.0.2.101", harness.Route{Host: roms}, harness.Route{Host: books, TTL: "900"})
+	kubernetes.Set("192.0.2.101", harness.HTTPRoute{Host: roms}, harness.HTTPRoute{Host: books, TTL: "900"})
 	externalDNS.MustSync()
-	requireRecordSets(t, "after another address and TTL and without a route", node, zone.Id,
-		append(ownedByExternalDNS(roms, 300, "192.0.2.101"), ownedByExternalDNS(books, 900, "192.0.2.101")...)...)
-	requireUnchangedBySync("after the changes")
+	requireRecordSets(t, "after another address and TTL and without a route", node, zone.Id, slices.Concat(
+		ownedByExternalDNS(roms, 300, "192.0.2.101"), ownedByExternalDNS(books, 900, "192.0.2.101"))...)
+	requireNothingToSync(t, "after the changes", externalDNS)
 
 	kubernetes.Set("192.0.2.101")
 	externalDNS.MustSync()
 	requireRecordSets(t, "without routes", node, zone.Id)
 }
 
-func TestExternalDNSCreatesMoreRecordsThanOneUpdateHas(t *testing.T) {
+// external-dns compares the TTL that the route wants with the one that it raised
+// to the minimum, so each run sends the record set again.
+func TestExternalDNSRepeatsATTLBelowItsMinimumWithoutAChange(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
-	kubernetes, externalDNS := startWithExternalDNS(t, node)
-	var routes []harness.Route
+	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: "roms.home.example", TTL: "60"})
+	externalDNS.MustSync()
+	before := serial(t, node, zone.Id)
+	externalDNS.MustSync()
+	requireRecordSets(t, "after two runs", node, zone.Id, ownedByExternalDNS("roms.home.example", 300, "192.0.2.100")...)
+	if after := serial(t, node, zone.Id); after != before {
+		t.Errorf("the second run raised the serial number from %d to %d", before, after)
+	}
+}
+
+func TestExternalDNSNeedsSeveralUpdatesForManyRoutes(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	var routes []harness.HTTPRoute
 	var want []string
 	for i := range 60 {
 		host := fmt.Sprintf("app-%d.home.example", i)
-		routes = append(routes, harness.Route{Host: host})
+		routes = append(routes, harness.HTTPRoute{Host: host})
 		want = append(want, ownedByExternalDNS(host, 300, "192.0.2.100")...)
 	}
 	kubernetes.Set("192.0.2.100", routes...)
 	externalDNS.MustSync()
 	requireRecordSets(t, "after the first run", node, zone.Id, want...)
-	before := serial(t, node, zone.Id)
-	externalDNS.MustSync()
-	if after := serial(t, node, zone.Id); after != before {
-		t.Errorf("a second run raised the serial number from %d to %d", before, after)
-	}
+	requireNothingToSync(t, "after the first run", externalDNS)
 }
 
 func TestExternalDNSAndHashicorpDNSShareAZone(t *testing.T) {
 	t.Parallel()
 	node, zone, tofu := startWithHashicorpDNS(t)
-	kubernetes, externalDNS := startWithExternalDNS(t, node)
+	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
 	const roms = "roms.home.example"
 
 	tofu.Write(labRecords)
 	tofu.Apply()
-	kubernetes.Set("192.0.2.100", harness.Route{Host: roms}, harness.Route{Host: "id.home.example"})
+	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms}, harness.HTTPRoute{Host: "id.home.example"})
 	externalDNS.MustSync()
 	both := append(ownedByExternalDNS(roms, 300, "192.0.2.100"),
 		"id.home.example 3600 A 192.0.2.30 by tofu",
@@ -114,13 +130,20 @@ func TestExternalDNSAndHashicorpDNSShareAZone(t *testing.T) {
 	requireRecordSets(t, "after both tools", node, zone.Id, both...)
 	tofu.RequireEmptyPlan()
 
-	// Without its registry, external-dns takes every record in the zone for its own.
-	refused := newExternalDNS(t, node, kubernetes, "noop").Sync()
-	if !strings.Contains(refused.Stderr, "REFUSED") {
-		t.Errorf("external-dns without a registry was not refused: %s", refused.Stderr)
+	// Without its registry, external-dns takes every record set for its own.
+	unregistered := newExternalDNS(t, node, kubernetes, "noop")
+	requireRefused := func(attempt, removed string) {
+		t.Helper()
+		log := unregistered.Sync().Stderr
+		if !strings.Contains(log, removed) || !strings.Contains(log, "REFUSED") {
+			t.Errorf("external-dns did not try %s, or was not refused: %s", attempt, log)
+		}
+		requireRecordSets(t, "after external-dns tried "+attempt, node, zone.Id, both...)
 	}
+	requireRefused("to change a record set of tofu", "Adding RR: id.home.example 300 A 192.0.2.100")
+	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms})
+	requireRefused("to delete a record set of tofu", "Removing RR: id.home.example 3600 A 192.0.2.30")
 	node.RequireLogged(`belongs to the update key \"tofu\"`)
-	requireRecordSets(t, "after external-dns tried to delete the records of tofu", node, zone.Id, both...)
 
 	tofu.Write(labRecords + `
 resource "dns_a_record_set" "roms" {
@@ -139,5 +162,5 @@ resource "dns_a_record_set" "roms" {
 	if errs := tofu.Refused("apply", "-auto-approve"); !strings.Contains(errs[0].Summary, "REFUSED") {
 		t.Errorf("the error for a deletion is %+v", errs)
 	}
-	requireRecordSets(t, "after tofu tried to change and delete a record of external-dns", node, zone.Id, both...)
+	requireRecordSets(t, "after tofu tried to change and delete a record set of external-dns", node, zone.Id, both...)
 }
