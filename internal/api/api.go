@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/vrrp"
 )
 
@@ -25,6 +26,7 @@ type Options struct {
 	EmergencyAdminHash string
 	Blocklists         *blocklists.Keeper
 	VirtualIPs         *vrrp.Manager
+	Snapshots          *snapshots.Keeper
 	// Transport carries the requests to the identity provider.
 	Transport http.RoundTripper
 }
@@ -104,6 +106,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerUpdateKeys(api, options.Node)
 	registerNodes(api, options.Node)
 	registerAudit(api, options.Node)
+	registerSnapshots(api, options.Node, options.Snapshots)
 
 	return api, exempt
 }

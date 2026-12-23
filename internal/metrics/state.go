@@ -10,6 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/logs"
+	"github.com/North-Lab/cadastre/internal/snapshots"
 	"github.com/North-Lab/cadastre/internal/vrrp"
 )
 
@@ -17,6 +18,7 @@ import (
 type Sources struct {
 	Node       *cluster.Node
 	Blocklists *blocklists.Keeper
+	Snapshots  *snapshots.Keeper
 	Events     *events.Stream
 	Log        *logs.Writer
 	Version    string
@@ -57,8 +59,10 @@ var (
 	listChecked    = describe("blocklist_checked_timestamp_seconds", "When a blocklist was last checked since the node started.", "blocklist")
 	listFailed     = describe("blocklist_check_failed", "Whether the last check of a blocklist failed.", "blocklist")
 
-	virtualIPHeld = describe("virtual_ip_held", "Whether this node holds a virtual IP.", "virtual_ip")
-	virtualIPAble = describe("virtual_ip_able", "Whether this node holds a virtual IP or could take it if its holder stopped.", "virtual_ip")
+	virtualIPHeld  = describe("virtual_ip_held", "Whether this node holds a virtual IP.", "virtual_ip")
+	virtualIPAble  = describe("virtual_ip_able", "Whether this node holds a virtual IP or could take it if its holder stopped.", "virtual_ip")
+	snapshotFailed = describe("snapshot_failed", "Whether the last scheduled snapshot of this node failed. Absent without a snapshots.directory.")
+	snapshotTaken  = describe("snapshot_scheduled_timestamp_seconds", "When this node took its latest scheduled snapshot. Absent while it has none.")
 
 	eventsLost = describe("events_lost_total", "Events that a consumer lost because it was too slow.", "consumer")
 	linesLost  = describe("log_lines_lost_total", "Lines that are missing in the log because nothing read standard error fast enough. Lost lines of the query log are lost events.")
@@ -99,6 +103,13 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 	}
 	s.collectBlocklists(gauge)
 	s.collectVirtualIPs(gauge)
+	if s.sources.Snapshots.Directory != "" {
+		status := s.sources.Snapshots.Status()
+		gauge(snapshotFailed, truth(status.LastError != ""))
+		if !status.LatestScheduled.IsZero() {
+			gauge(snapshotTaken, float64(status.LatestScheduled.Unix()))
+		}
+	}
 
 	for consumer, lost := range s.sources.Events.Lost() {
 		counter(eventsLost, lost, consumer)

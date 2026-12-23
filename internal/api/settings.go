@@ -48,11 +48,9 @@ type ClientAccess struct {
 
 func registerSettings(api huma.API, node *cluster.Node) {
 	const (
-		upstreamsURL            = "/v1/upstreams"
-		upstreamURL             = upstreamsURL + "/{upstream_id}"
-		upstreamTakeoverURL     = upstreamURL + "/takeover"
-		clientAccessURL         = "/v1/client-access"
-		clientAccessTakeoverURL = clientAccessURL + "/takeover"
+		upstreamsURL        = "/v1/upstreams"
+		upstreamURL         = upstreamsURL + "/{upstream_id}"
+		upstreamTakeoverURL = upstreamURL + "/takeover"
 	)
 
 	registerProtected(api, newOperation("list-upstreams", http.MethodGet, upstreamsURL, "Every upstream, in the order of their names", "Upstreams"),
@@ -99,37 +97,24 @@ func registerSettings(api huma.API, node *cluster.Node) {
 			return changeUpstream(ctx, node, settings.TakeOverUpstream, in.UpstreamID, UpstreamSettings{})
 		})
 
-	registerProtected(api, newOperation("get-client-access", http.MethodGet, clientAccessURL, "Which clients may ask", "Client access"),
-		func(context.Context, *struct{}) (*body[ClientAccess], error) {
-			return readFrom(node.Settings, func(store settings.Reader) (ClientAccess, error) {
-				return fromClientAccess(store.ClientAccess()), nil
-			})
-		})
-
-	create := newOperation("create-client-access", http.MethodPost, clientAccessURL, "Set which clients may ask, unless it is already set", "Client access", http.StatusConflict)
-	create.DefaultStatus = http.StatusCreated
-	create.Description = "Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges."
-	registerProtected(api, create,
-		func(ctx context.Context, in *body[ClientAccessSettings]) (*body[ClientAccess], error) {
-			return changeClientAccess(ctx, node, settings.CreateClientAccess, in.Body)
-		})
-
-	registerProtected(api, newOperation("replace-client-access", http.MethodPut, clientAccessURL, "Replace which clients may ask", "Client access", http.StatusConflict),
-		func(ctx context.Context, in *body[ClientAccessSettings]) (*body[ClientAccess], error) {
-			return changeClientAccess(ctx, node, settings.ReplaceClientAccess, in.Body)
-		})
-
-	reset := newOperation("reset-client-access", http.MethodDelete, clientAccessURL, "Allow the default clients again", "Client access", http.StatusConflict)
-	reset.Description = "By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask."
-	registerProtected(api, reset,
-		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			return deleteWith(ctx, node.ChangeSettings, settings.Change{Operation: settings.ResetClientAccess})
-		})
-
-	registerProtected(api, described(newOperation("take-over-client-access", http.MethodPost, clientAccessTakeoverURL, "Become the owner of client access", "Client access", http.StatusNotFound), takeoverText+" It is not found while the defaults apply, because they have no owner."),
-		func(ctx context.Context, _ *struct{}) (*body[ClientAccess], error) {
-			return applyToClientAccess(ctx, node, settings.Change{Operation: settings.TakeOverClientAccess})
-		})
+	registerSetting(api, node, setting[ClientAccessSettings, ClientAccess]{
+		name: "client-access", tag: "Client access",
+		get:       "Which clients may ask",
+		create:    "Set which clients may ask, unless it is already set",
+		replace:   "Replace which clients may ask",
+		reset:     "Allow the default clients again",
+		takeOver:  "Become the owner of client access",
+		sameAgain: "ranges",
+		byDefault: "By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.",
+		operations: settingOperations{
+			create: settings.CreateClientAccess, replace: settings.ReplaceClientAccess, reset: settings.ResetClientAccess, takeOver: settings.TakeOverClientAccess,
+		},
+		read: func(store settings.Reader) ClientAccess { return fromClientAccess(store.ClientAccess()) },
+		changeTo: func(wanted ClientAccessSettings) settings.Change {
+			return settings.Change{ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges}}
+		},
+		changed: func(c settings.Change) ClientAccess { return fromClientAccess(*c.ClientAccess) },
+	})
 }
 
 func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted UpstreamSettings) (*body[Upstream], error) {
@@ -137,14 +122,6 @@ func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.
 		ID: id, Name: wanted.Name, Address: wanted.Address,
 		Protocol: wanted.Protocol, TLSName: wanted.TLSName, Path: wanted.Path, MixWithEncrypted: wanted.MixWithEncrypted, OnlyForRules: wanted.OnlyForRules,
 	}}, func(c settings.Change) Upstream { return fromUpstream(*c.Upstream) })
-}
-
-func changeClientAccess(ctx context.Context, node *cluster.Node, operation settings.Operation, wanted ClientAccessSettings) (*body[ClientAccess], error) {
-	return applyToClientAccess(ctx, node, settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges}})
-}
-
-func applyToClientAccess(ctx context.Context, node *cluster.Node, change settings.Change) (*body[ClientAccess], error) {
-	return changeWith(ctx, node.ChangeSettings, change, func(c settings.Change) ClientAccess { return fromClientAccess(*c.ClientAccess) })
 }
 
 func fromUpstream(u settings.Upstream) Upstream {

@@ -57,6 +57,7 @@ const (
 	Blocklist              Kind = "blocklist"
 	AuditRetention         Kind = "audit-retention"
 	QueryLog               Kind = "query-log"
+	SnapshotSchedule       Kind = "snapshot-schedule"
 	APIToken               Kind = "api-token"
 	UpdateKey              Kind = "update-key"
 	VirtualIP              Kind = "virtual-ip"

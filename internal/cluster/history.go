@@ -223,6 +223,8 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		return []audit.Object{clientAccessObject}, nil
 	case settings.CreateAuditRetention, settings.ReplaceAuditRetention, settings.ResetAuditRetention, settings.TakeOverAuditRetention:
 		return []audit.Object{auditRetentionObject}, nil
+	case settings.CreateSnapshotSchedule, settings.ReplaceSnapshotSchedule, settings.ResetSnapshotSchedule, settings.TakeOverSnapshotSchedule:
+		return []audit.Object{snapshotScheduleObject}, nil
 	case settings.CreateUpstream, settings.ReplaceUpstream, settings.DeleteUpstream, settings.TakeOverUpstream:
 		if change.Upstream != nil {
 			return []audit.Object{upstreamObject(*change.Upstream)}, nil
@@ -393,17 +395,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, rule := range ownedSettings.ForwardingRules {
 		owned = append(owned, ruleObject(rule))
 	}
-	if ownedSettings.ClientAccess {
-		owned = append(owned, clientAccessObject)
-	}
-	if ownedSettings.StaleAnswers {
-		owned = append(owned, staleAnswersObject)
-	}
-	if ownedSettings.AuditRetention {
-		owned = append(owned, auditRetentionObject)
-	}
-	if ownedSettings.QueryLog {
-		owned = append(owned, queryLogObject)
+	for _, id := range ownedSettings.Singletons {
+		// Such a setting has its kind as its ID.
+		owned = append(owned, audit.Object{Kind: audit.Kind(id), ID: id})
 	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
 	for _, network := range ownedNetworks {
@@ -496,6 +490,7 @@ var (
 	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
 	queryLogObject         = audit.Object{Kind: audit.QueryLog, ID: settings.QueryLogID}
+	snapshotScheduleObject = audit.Object{Kind: audit.SnapshotSchedule, ID: settings.SnapshotScheduleID}
 	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
 
@@ -536,6 +531,8 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
 	case audit.QueryLog:
 		value = queryLogValue{object.ID, s.settings.QueryLog()}
+	case audit.SnapshotSchedule:
+		value = snapshotScheduleValue{object.ID, s.settings.SnapshotSchedule()}
 	case audit.Network:
 		var network networks.Network
 		network, err = s.networks.Network(object.ID)
@@ -715,6 +712,11 @@ type queryLogValue struct {
 type auditRetentionValue struct {
 	ID string `json:"id"`
 	settings.AuditRetention
+}
+
+type snapshotScheduleValue struct {
+	ID string `json:"id"`
+	settings.SnapshotSchedule
 }
 
 type nodeValue struct {

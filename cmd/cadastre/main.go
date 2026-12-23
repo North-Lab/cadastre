@@ -13,6 +13,11 @@ const usage = `usage: cadastre COMMAND
   join [-bootstrap FILE] ADDRESS
                            make this machine a new node of the cluster that the
                            node at ADDRESS belongs to; reads the join token
+  snapshot                 take a snapshot on the node that you are logged in to
+  restore [-bootstrap FILE] SNAPSHOT
+                           make this machine the first node of a new cluster
+                           with everything in the snapshot, a file; needs an
+                           empty data_dir and the old encryption key
   hash-password            read the emergency admin's password and print its hash
   login [-url ADDRESS] [-ca-certificate-file FILE]
                            log in with the identity provider
@@ -35,6 +40,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "join" {
 		return joinCommand(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "restore" {
+		return restoreCommand(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "login" {
 		return loginCommand(args[1:], stdout, stderr)
 	}
@@ -47,6 +55,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return hashPasswordCommand(stdin, stdout, stderr)
 		case "status":
 			return statusCommand(stdout, stderr)
+		case "snapshot":
+			return snapshotCommand(stdout, stderr)
 		case "logout":
 			return logoutCommand(stdout, stderr)
 		case "version":
