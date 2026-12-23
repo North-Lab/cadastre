@@ -209,6 +209,19 @@ type appliedUpdate struct {
 	changed []zones.ChangedSet
 }
 
+// signingKey returns the key as it is now, or a refusal if it is no longer the
+// one that a signature was checked with.
+func signingKey(keys updatekeys.Reader, id string, secretVersion int64) (updatekeys.Key, updatekeys.Limits, *zones.Outcome) {
+	key, limits, err := keys.Limits(id)
+	switch {
+	case err != nil:
+		return key, limits, &zones.Outcome{Code: wire.BadKey, Reason: err.Error()}
+	case secretVersion != key.SecretVersion:
+		return key, limits, &zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}
+	}
+	return key, limits, nil
+}
+
 // applyUpdate returns a refusal as an outcome and not as an error. It remembers
 // the signature of a refused update too, because the same message could succeed
 // later.
@@ -219,12 +232,9 @@ func (s *replicatedState) applyUpdate(u signedUpdate) (appliedUpdate, error) {
 	if !s.updateKeys.Use(u.Signature, u.Received, u.ValidUntil) {
 		return appliedUpdate{outcome: replayed}, nil
 	}
-	key, limits, err := s.updateKeys.Limits(u.KeyID)
-	if err != nil {
-		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadKey, Reason: err.Error()}}, nil
-	}
-	if u.SecretVersion != key.SecretVersion {
-		return appliedUpdate{outcome: zones.Outcome{Code: wire.BadSignature, Reason: "the key has a new secret"}}, nil
+	key, limits, refusal := signingKey(s.updateKeys, u.KeyID, u.SecretVersion)
+	if refusal != nil {
+		return appliedUpdate{outcome: *refusal}, nil
 	}
 	outcome, changed, err := s.zones.ApplyUpdate(key.Identity(), limits, u.Update)
 	return appliedUpdate{outcome, key.Identity(), changed}, err

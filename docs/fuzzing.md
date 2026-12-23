@@ -21,6 +21,8 @@ To run one failed input again, use the command that the output gives, such as `g
 |---|---|---|
 | `FuzzMessageOverUDP` | A packet | A node with zones, a filter and update keys answers, or leaves it for a known reason. The answer can be decoded, belongs to the question and is not too large. |
 | `FuzzStreamOverTCP` | All that a client sends over one connection | The same, for every message in it. |
+| `FuzzSignedMessage` | A message, which gets a good signature | Every signature in the replies is good. A refused message changes nothing, a transfer is what the zone holds, and a changed zone is the same after a restart. |
+| `FuzzSignature` | A message with any signature | It changes nothing, and gets no records. |
 | `FuzzDotInsideALabel` | A message | No name that the DNS library decodes comes from other labels than its text says ([ADR 0001](adr/0001-go-with-miekg-dns-v2-behind-our-own-types.md)). |
 | `FuzzRecordValue` | A type and a value, as in an API request | It is refused with a reason, or served as an equal value, also after a restart. |
 | `FuzzAnswerFromUpstream` | An upstream's answer | The client and the cache get only records that belong to the question, and the cache counts about the memory that they take. |

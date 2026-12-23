@@ -201,10 +201,13 @@ func FitInMessage(records []Record) bool {
 	const questionAndOPT = maxNameLength + 4 + 11
 	size := dns.MsgHeaderSize + questionAndOPT
 	for _, r := range records {
-		size += r.Data.record(r.Name, r.TTL).Len()
+		size += r.size()
 	}
 	return size <= dns.MaxMsgSize
 }
+
+// size is what the record takes in a message without compression.
+func (r Record) size() int { return r.Data.record(r.Name, r.TTL).Len() }
 
 // Alias is the data of a CNAME that points to the target.
 func Alias(target Name) Data {

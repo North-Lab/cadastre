@@ -589,6 +589,9 @@ type ChangedUpdateKey struct {
 	// Examples: ["A","TXT"]
 	Types *[]string `json:"types,omitempty"`
 
+	// ZoneTransfers Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+	ZoneTransfers *bool `json:"zone_transfers,omitempty"`
+
 	// Zones The names of the zones that the key may change. They need not exist yet.
 	//
 	// Examples: ["home.example"]
@@ -1005,6 +1008,9 @@ type NewUpdateKey struct {
 	// Examples: ["A","TXT"]
 	Types *[]string `json:"types,omitempty"`
 
+	// ZoneTransfers Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+	ZoneTransfers *bool `json:"zone_transfers,omitempty"`
+
 	// Zones The names of the zones that the key may change. They need not exist yet.
 	//
 	// Examples: ["home.example"]
@@ -1209,6 +1215,9 @@ type UpdateKey struct {
 	//
 	// Examples: ["A","TXT"]
 	Types *[]string `json:"types,omitempty"`
+
+	// ZoneTransfers Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change.
+	ZoneTransfers *bool `json:"zone_transfers,omitempty"`
 
 	// Zones The names of the zones that the key may change. They need not exist yet.
 	//

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"golang.org/x/net/netutil"
+
+	"github.com/North-Lab/cadastre/internal/logs"
 )
 
 const (
@@ -81,6 +83,8 @@ type Handlers struct {
 	Query Handler
 	// Updates is nil for a server that takes none.
 	Updates Updater
+	// Transfers is nil for a server that gives none.
+	Transfers Transferrer
 }
 
 // Listener holds one address for DNS over UDP and TCP.
@@ -130,7 +134,7 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 // Serve answers messages until the context ends, and then releases the address.
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
-	s := &server{handlers.Query, handlers.Updates, log}
+	s := newServer(handlers, log)
 	udp, tcp := s.overUDP(l.udp), s.overTCP(l.tcp)
 
 	stopped := make(chan error, 2)
@@ -165,24 +169,36 @@ func start(ctx context.Context, network string, server *dns.Server, stopped chan
 }
 
 type server struct {
-	handler Handler
-	updates Updater
-	log     *slog.Logger
+	handler   Handler
+	updates   Updater
+	transfers Transferrer
+	log       *slog.Logger
+	// sending has a place for each zone transfer that is under way.
+	sending chan struct{}
+	// A client with a key can cause these at will.
+	tooMany, brokeOff logs.Throttle
+}
+
+func newServer(handlers Handlers, log *slog.Logger) *server {
+	return &server{
+		handler: handlers.Query, updates: handlers.Updates, transfers: handlers.Transfers, log: log,
+		sending: make(chan struct{}, maxTransfers),
+	}
 }
 
 func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
-	server := s.newServer()
+	server := s.forLibrary()
 	server.PacketConn = connection
 	return server
 }
 
 func (s *server) overTCP(listener net.Listener) *dns.Server {
-	server := s.newServer()
+	server := s.forLibrary()
 	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
 	return server
 }
 
-func (s *server) newServer() *dns.Server {
+func (s *server) forLibrary() *dns.Server {
 	server := dns.NewServer()
 	server.UDPSize = udpQuerySize
 	server.ReadTimeout = tcpReadTimeout
@@ -215,7 +231,7 @@ func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 	return dns.MsgAccept
 }
 
-func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
+func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	defer func() {
 		if problem := recover(); problem != nil {
 			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
@@ -235,7 +251,11 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 		m.UDPSize = udpQuerySize
 	}
 	if m.Opcode == dns.OpcodeUpdate && m.Version == 0 {
-		s.serveUpdate(w, m)
+		s.serveUpdate(w, m, limit)
+		return
+	}
+	if s.transfers != nil && m.Version == 0 && asksForTransfer(m) {
+		s.serveTransfer(ctx, w, m, limit)
 		return
 	}
 	s.reply(w, m, s.answer(w, m), limit)
