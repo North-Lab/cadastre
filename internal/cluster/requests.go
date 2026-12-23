@@ -133,6 +133,12 @@ type committed struct {
 type nodeKey struct{}
 
 func (n *Node) serveRequests() *http.Server {
+	server := n.requestServer()
+	go server.Serve(n.link.Requests())
+	return server
+}
+
+func (n *Node) requestServer() *http.Server {
 	cluster, strangers := http.NewServeMux(), http.NewServeMux()
 	handle(cluster, changePath, maxRequest, func(r *http.Request, change proposal) (committed, error) {
 		return n.changeForAnother(change)
@@ -151,7 +157,7 @@ func (n *Node) serveRequests() *http.Server {
 	})
 	handle(strangers, joinPath, maxJoinRequest, n.admit)
 
-	server := &http.Server{
+	return &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			node, ok := r.Context().Value(nodeKey{}).(link.Identity)
 			switch {
@@ -174,8 +180,6 @@ func (n *Node) serveRequests() *http.Server {
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(n.log.Handler(), slog.LevelInfo),
 	}
-	go server.Serve(n.link.Requests())
-	return server
 }
 
 func handle[In, Out any](mux *http.ServeMux, path string, limit int64, do func(*http.Request, In) (Out, error)) {

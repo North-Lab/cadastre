@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,7 +40,64 @@ type joinTarget struct {
 	errors       *fuzztest.Errors
 	fingerprint  string
 	token, proof string
+	// inMemory gives connections to the node's own server.
+	inMemory memoryListener
 }
+
+// memoryListener hands over connections that no network and no TLS slow down.
+type memoryListener chan net.Conn
+
+func (l memoryListener) Accept() (net.Conn, error) {
+	if connection, ok := <-l; ok {
+		return connection, nil
+	}
+	return nil, net.ErrClosed
+}
+
+func (memoryListener) Close() error   { return nil }
+func (memoryListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
+
+// strangerConn is the node's end of a connection whose other end has sent everything
+// and closed its half.
+type strangerConn struct {
+	from    *bytes.Reader
+	mu      sync.Mutex
+	answers bytes.Buffer
+	ended   bool
+	// done is closed once the node has said that it sends nothing more.
+	done chan struct{}
+}
+
+func (c *strangerConn) Read(p []byte) (int, error) { return c.from.Read(p) }
+
+func (c *strangerConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return 0, net.ErrClosed
+	}
+	return c.answers.Write(p)
+}
+
+// CloseWrite is what Go's server calls before it waits half a second for the other
+// end to read an answer to a request that is too large.
+func (c *strangerConn) CloseWrite() error { return c.Close() }
+
+func (c *strangerConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.ended {
+		c.ended = true
+		close(c.done)
+	}
+	return nil
+}
+
+func (*strangerConn) LocalAddr() net.Addr              { return memoryListener(nil).Addr() }
+func (*strangerConn) RemoteAddr() net.Addr             { return memoryListener(nil).Addr() }
+func (*strangerConn) SetDeadline(time.Time) error      { return nil }
+func (*strangerConn) SetReadDeadline(time.Time) error  { return nil }
+func (*strangerConn) SetWriteDeadline(time.Time) error { return nil }
 
 func startJoinTarget(f *testing.F) *joinTarget {
 	f.Helper()
@@ -51,7 +109,7 @@ func startJoinTarget(f *testing.F) *joinTarget {
 	if err != nil {
 		f.Fatal(err)
 	}
-	target := &joinTarget{secrets: secrets, errors: fuzztest.NewErrors()}
+	target := &joinTarget{secrets: secrets, errors: fuzztest.NewErrors(), inMemory: make(memoryListener)}
 	target.node, err = Open(Options{DataDir: f.TempDir(), ID: "node-1", Secrets: secrets, Events: events.NewStream(), Log: target.errors.Log(), Listener: listener})
 	if err != nil {
 		f.Fatal(err)
@@ -60,6 +118,9 @@ func startJoinTarget(f *testing.F) *joinTarget {
 	if err := target.node.WaitUntilReady(f.Context()); err != nil {
 		f.Fatal(err)
 	}
+	server := target.node.requestServer()
+	go server.Serve(target.inMemory)
+	f.Cleanup(func() { close(target.inMemory) })
 	target.newToken(f)
 	target.fingerprint, err = nodes.FingerprintIn(target.token)
 	if err != nil {
@@ -95,7 +156,16 @@ func (j *joinTarget) undoJoin(t testing.TB, id string) {
 }
 
 // send returns all that the node answers to what a stranger sends on one connection.
-func (j *joinTarget) send(t testing.TB, stream []byte) []byte {
+// The handshake of a real one would take most of the time of an input.
+func (j *joinTarget) send(stream []byte) []byte {
+	connection := &strangerConn{from: bytes.NewReader(stream), done: make(chan struct{})}
+	j.inMemory <- connection
+	<-connection.done
+	return connection.answers.Bytes()
+}
+
+// sendOverTheLink does the same on a real connection.
+func (j *joinTarget) sendOverTheLink(t testing.TB, stream []byte) []byte {
 	t.Helper()
 	connection, err := link.DialToJoin(t.Context(), j.node.link.Address(), j.fingerprint)
 	if err != nil {
@@ -141,8 +211,9 @@ func FuzzJoinRequest(f *testing.F) {
 	} {
 		f.Add([]byte(joinMessage(joinPath, body)))
 	}
-	for _, path := range []string{changePath, attendPath, removePath, pingPath, "/", "*", "http://x/join"} {
+	for _, path := range []string{changePath, attendPath, removePath, committedPath, pingPath, "/", "*", "http://x/join"} {
 		f.Add([]byte(joinMessage(path, good)))
+		f.Add([]byte(joinMessage(path, "{}")))
 	}
 	f.Add([]byte(joinMessage(joinPath, good) + joinMessage(joinPath, strings.Replace(good, "node-2", "node-3", 1))))
 	f.Add([]byte("POST /join HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(good), good)))
@@ -151,15 +222,17 @@ func FuzzJoinRequest(f *testing.F) {
 	f.Add([]byte("GET /join HTTP/1.0\r\n\r\n"))
 
 	target := startJoinTarget(f)
-	if answers := joinAnswersIn(f, target.send(f, target.withSecrets([]byte(joinMessage(joinPath, good))))); len(answers) != 1 {
-		f.Fatal("the good request does not work, so the fuzzer would check little")
+	for _, send := range []func([]byte) []byte{target.send, func(stream []byte) []byte { return target.sendOverTheLink(f, stream) }} {
+		if answers := joinAnswersIn(f, send(target.withSecrets([]byte(joinMessage(joinPath, good))))); len(answers) != 1 {
+			f.Fatal("the good request does not work, so the fuzzer would check little")
+		}
+		target.undoJoin(f, "node-2")
 	}
-	target.undoJoin(f, "node-2")
 	f.Fuzz(func(t *testing.T, input []byte) {
 		fuzztest.EndIfHung(t)
 		node := target.node
 		rosterBefore, tokensBefore, indexBefore := node.state.nodes.Roster(), node.state.nodes.JoinTokens(time.Now()), node.raft.LastIndex()
-		answers := target.send(t, target.withSecrets(input))
+		answers := target.send(target.withSecrets(input))
 		target.errors.Check(t)
 
 		joined := joinAnswersIn(t, answers)
