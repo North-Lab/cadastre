@@ -19,40 +19,19 @@ type Update struct {
 	Steps         []Step         `json:"steps,omitempty"`
 }
 
-type Condition string
-
-const (
-	NameExists   Condition = "name-exists"
-	NameIsAbsent Condition = "name-is-absent"
-	SetExists    Condition = "record-set-exists"
-	SetIsAbsent  Condition = "record-set-is-absent"
-	// SetHolds is about one value. Together, those of one name and type must be
-	// the whole record set.
-	SetHolds Condition = "record-set-holds"
-)
-
 type Prerequisite struct {
-	Condition Condition `json:"condition"`
-	Name      string    `json:"name"`
-	Type      string    `json:"type,omitempty"`
-	Value     string    `json:"value,omitempty"`
+	Condition wire.Condition `json:"condition"`
+	Name      string         `json:"name"`
+	Type      string         `json:"type,omitempty"`
+	Value     string         `json:"value,omitempty"`
 }
 
-type Action string
-
-const (
-	AddValue    Action = "add-value"
-	DeleteValue Action = "delete-value"
-	DeleteSet   Action = "delete-record-set"
-	DeleteName  Action = "delete-name"
-)
-
 type Step struct {
-	Action Action `json:"action"`
-	Name   string `json:"name"`
-	Type   string `json:"type,omitempty"`
-	TTL    uint32 `json:"ttl,omitempty"`
-	Value  string `json:"value,omitempty"`
+	Action wire.Action `json:"action"`
+	Name   string      `json:"name"`
+	Type   string      `json:"type,omitempty"`
+	TTL    uint32      `json:"ttl,omitempty"`
+	Value  string      `json:"value,omitempty"`
 	// ID is for the record set that a step creates, because every node must give
 	// it the same one.
 	ID string `json:"id,omitempty"`
@@ -62,79 +41,93 @@ type Step struct {
 type Outcome struct {
 	Code   wire.Code
 	Reason string
+	// IsRepeatable means that the same message gives this outcome every time,
+	// because its signature was not stored. Anyone who saw it can send it again.
+	IsRepeatable bool
 }
 
 func refuse(code wire.Code, reason string, about ...any) *Outcome {
-	return &Outcome{code, fmt.Sprintf(reason, about...)}
+	return &Outcome{Code: code, Reason: fmt.Sprintf(reason, about...)}
 }
-
-var (
-	conditions = map[wire.Condition]Condition{
-		wire.NameExists: NameExists, wire.NameIsAbsent: NameIsAbsent,
-		wire.SetExists: SetExists, wire.SetIsAbsent: SetIsAbsent, wire.SetHolds: SetHolds,
-	}
-	actions = map[wire.Action]Action{
-		wire.AddValue: AddValue, wire.DeleteValue: DeleteValue, wire.DeleteSet: DeleteSet, wire.DeleteName: DeleteName,
-	}
-)
 
 // NewUpdate returns an update in the form that is stored, or why it cannot be
 // made in any state of the zones.
 func NewUpdate(from wire.Update, newID func() string) (Update, *Outcome) {
 	u := Update{Zone: from.Zone.Format()}
 	for _, p := range from.Prerequisites {
-		wanted := Prerequisite{Condition: conditions[p.Condition], Name: p.Name.Format()}
-		if p.Type != wire.TypeANY {
-			wanted.Type = p.Type.String()
-		}
-		if p.Condition == wire.SetHolds {
-			if !p.Type.IsStored() && p.Type != wire.TypeSOA {
-				// No zone has such a set, with this value or any other.
-				wanted.Condition = SetExists
-			} else if text, err := p.Value.Format(); err != nil {
-				return Update{}, refuse(wire.Refused, "%s", err)
-			} else {
-				wanted.Value = text
-			}
+		wanted, refusal := newPrerequisite(p)
+		if refusal != nil {
+			return Update{}, refusal
 		}
 		u.Prerequisites = append(u.Prerequisites, wanted)
 	}
-	type set struct {
-		name       wire.Name
-		recordType wire.Type
-	}
-	ids := map[set]string{}
+	ids := map[place]string{}
 	for _, s := range from.Steps {
-		wanted := Step{Action: actions[s.Action], Name: s.Name.Format(), TTL: s.TTL}
-		if s.Type != wire.TypeANY {
-			wanted.Type = s.Type.String()
-		}
-		switch {
-		case s.Action == wire.DeleteValue && !s.Type.IsStored():
-			// There is none to delete, and the SOA is never deleted.
-			wanted.Action = DeleteSet
-		case s.Action == wire.AddValue && !s.Type.IsStored():
-			return Update{}, refuse(wire.Refused, "%s: a zone cannot hold records of type %s", wanted.Name, wanted.Type)
-		case s.Action == wire.AddValue || s.Action == wire.DeleteValue:
-			text, err := s.Value.Format()
-			if err != nil {
-				return Update{}, refuse(wire.Refused, "%s", err)
-			}
-			wanted.Value = text
+		wanted, refusal := newStep(s)
+		if refusal != nil {
+			return Update{}, refusal
 		}
 		if s.Action == wire.AddValue {
-			key := set{s.Name.Key(), s.Type}
-			if ids[key] == "" {
-				ids[key] = newID()
+			at := place{s.Name.Key(), s.Type}
+			if ids[at] == "" {
+				ids[at] = newID()
 			}
-			wanted.ID = ids[key]
-			if err := (RecordSet{Name: wanted.Name, Type: wanted.Type, TTL: wanted.TTL, Values: []string{wanted.Value}}).Check(); err != nil {
-				return Update{}, refuse(wire.Refused, "%s %s: %s", wanted.Name, wanted.Type, err)
-			}
+			wanted.ID = ids[at]
 		}
 		u.Steps = append(u.Steps, wanted)
 	}
 	return u, nil
+}
+
+func newPrerequisite(from wire.Prerequisite) (Prerequisite, *Outcome) {
+	p := Prerequisite{Condition: from.Condition, Name: from.Name.Format()}
+	if from.Type != wire.TypeANY {
+		p.Type = from.Type.String()
+	}
+	if from.Condition != wire.SetHolds {
+		return p, nil
+	}
+	if !from.Type.IsStored() && from.Type != wire.TypeSOA {
+		// No zone has such a set, with this value or any other.
+		p.Condition = wire.SetExists
+		return p, nil
+	}
+	text, err := from.Value.Format()
+	if err != nil {
+		return Prerequisite{}, refuse(wire.Refused, "%s", err)
+	}
+	p.Value = text
+	return p, nil
+}
+
+// newStep leaves out the ID, which the steps for one record set share.
+func newStep(from wire.Step) (Step, *Outcome) {
+	s := Step{Action: from.Action, Name: from.Name.Format(), TTL: from.TTL}
+	if from.Type != wire.TypeANY {
+		s.Type = from.Type.String()
+	}
+	if from.Action != wire.AddValue && from.Action != wire.DeleteValue {
+		return s, nil
+	}
+	if !from.Type.IsStored() {
+		if from.Action == wire.AddValue {
+			return Step{}, refuse(wire.Refused, "%s: a zone cannot hold records of type %s", s.Name, s.Type)
+		}
+		// There is none to delete, and the SOA is never deleted.
+		s.Action = wire.DeleteSet
+		return s, nil
+	}
+	text, err := from.Value.Format()
+	if err != nil {
+		return Step{}, refuse(wire.Refused, "%s", err)
+	}
+	s.Value = text
+	if from.Action == wire.AddValue {
+		if err := (RecordSet{Name: s.Name, Type: s.Type, TTL: s.TTL, Values: []string{s.Value}}).Check(); err != nil {
+			return Step{}, refuse(wire.Refused, "%s %s: %s", s.Name, s.Type, err)
+		}
+	}
+	return s, nil
 }
 
 type parsedUpdate struct {
@@ -144,7 +137,7 @@ type parsedUpdate struct {
 }
 
 type parsedPrerequisite struct {
-	condition  Condition
+	condition  wire.Condition
 	name       wire.Name
 	recordType wire.Type
 	value      wire.Data
@@ -186,10 +179,10 @@ func parseUpdate(u Update) (parsedUpdate, error) {
 		}
 		wanted := parsedPrerequisite{condition: p.Condition, name: name.Key()}
 		switch p.Condition {
-		case NameExists, NameIsAbsent:
-		case SetExists, SetIsAbsent:
+		case wire.NameExists, wire.NameIsAbsent:
+		case wire.SetExists, wire.SetIsAbsent:
 			wanted.recordType, err = wire.ParseAnyType(p.Type)
-		case SetHolds:
+		case wire.SetHolds:
 			if wanted.recordType, err = wire.ParseAnyType(p.Type); err == nil {
 				wanted.value, err = wire.ParseData(wanted.recordType, p.Value)
 			}
@@ -208,11 +201,11 @@ func parseUpdate(u Update) (parsedUpdate, error) {
 		}
 		wanted := parsedStep{Step: s, name: name, key: name.Key()}
 		switch s.Action {
-		case DeleteName:
-		case DeleteSet:
+		case wire.DeleteName:
+		case wire.DeleteSet:
 			wanted.recordType, err = wire.ParseAnyType(s.Type)
-		case AddValue, DeleteValue:
-			if s.Action == AddValue && s.ID == "" {
+		case wire.AddValue, wire.DeleteValue:
+			if s.Action == wire.AddValue && s.ID == "" {
 				err = errors.New("a step that adds a value has no ID")
 			} else if wanted.recordType, err = wire.ParseType(s.Type); err == nil {
 				wanted.value, err = wire.ParseData(wanted.recordType, s.Value)
@@ -266,7 +259,8 @@ func (s *Store) ApplyUpdate(writer owners.Owner, limits Limits, u Update) (Outco
 		e.undo()
 		return *refusal, nil
 	}
-	if e.settle() {
+	e.restoreUnchanged()
+	if e.hasChanges() {
 		z.changed()
 	}
 	return Outcome{Code: wire.Success}, nil
@@ -277,23 +271,23 @@ func (z *zone) checkPrerequisites(prerequisites []parsedPrerequisite) *Outcome {
 	for _, p := range prerequisites {
 		at := place{p.name, p.recordType}
 		switch p.condition {
-		case NameExists:
+		case wire.NameExists:
 			if !z.isInUse(p.name) {
 				return refuse(wire.NameError, "a prerequisite failed: %q has no records", p.name)
 			}
-		case NameIsAbsent:
+		case wire.NameIsAbsent:
 			if z.isInUse(p.name) {
 				return refuse(wire.NameInUse, "a prerequisite failed: %q has records", p.name)
 			}
-		case SetExists:
+		case wire.SetExists:
 			if len(z.values(at)) == 0 {
 				return refuse(wire.SetNotInUse, "a prerequisite failed: %q has no %s record set", p.name, p.recordType)
 			}
-		case SetIsAbsent:
+		case wire.SetIsAbsent:
 			if len(z.values(at)) > 0 {
 				return refuse(wire.SetInUse, "a prerequisite failed: %q has a %s record set", p.name, p.recordType)
 			}
-		case SetHolds:
+		case wire.SetHolds:
 			if !slices.ContainsFunc(wanted[at], p.value.Equal) {
 				wanted[at] = append(wanted[at], p.value)
 			}
@@ -313,9 +307,15 @@ func (z *zone) checkPrerequisites(prerequisites []parsedPrerequisite) *Outcome {
 
 // isInUse reports whether the name has records. An empty non-terminal has none.
 func (z *zone) isInUse(name wire.Name) bool {
+	held := z.heldAt(name)
+	return name == z.parsed.key || held != nil && len(held.sets) > 0
+}
+
+// heldAt finds a name of the zone, which is a Key, or returns nil if the zone
+// holds nothing at or below it.
+func (z *zone) heldAt(name wire.Name) *heldName {
 	labels, _ := name.LabelsBelow(z.parsed.key)
-	held := z.apex.find(labels)
-	return len(labels) == 0 || held != nil && len(held.sets) > 0
+	return z.apex.find(labels)
 }
 
 func (z *zone) values(at place) []wire.Data {
@@ -329,8 +329,7 @@ func (z *zone) values(at place) []wire.Data {
 }
 
 func (z *zone) at(at place) *recordSet {
-	labels, _ := at.name.LabelsBelow(z.parsed.key)
-	held := z.apex.find(labels)
+	held := z.heldAt(at.name)
 	if held == nil {
 		return nil
 	}
@@ -365,16 +364,16 @@ func (e *edit) make(step parsedStep) *Outcome {
 	if !e.limits.AllowsName(at.name) {
 		return refuse(wire.Refused, "the key may not change the name %q", step.Name)
 	}
-	if step.Action == DeleteName {
+	if step.Action == wire.DeleteName {
 		return e.deleteName(at.name)
 	}
 	if !e.limits.AllowsType(at.recordType) {
 		return refuse(wire.Refused, "the key may not change records of type %s, such as at %q", at.recordType, step.Name)
 	}
 	switch step.Action {
-	case AddValue:
+	case wire.AddValue:
 		return e.add(at, step)
-	case DeleteValue:
+	case wire.DeleteValue:
 		return e.deleteValue(at, step.value)
 	default:
 		return e.deleteSet(at)
@@ -406,12 +405,11 @@ func (e *edit) add(at place, step parsedStep) *Outcome {
 // isIgnored reports whether adding a value has no effect, because a CNAME would
 // be beside other records (RFC 2136, section 3.4.2.2).
 func (e *edit) isIgnored(at place) bool {
-	labels, _ := at.name.LabelsBelow(e.zone.parsed.key)
-	held := e.zone.apex.find(labels)
+	held := e.zone.heldAt(at.name)
 	if at.recordType != wire.TypeCNAME {
 		return held != nil && held.sets[wire.TypeCNAME] != nil
 	}
-	return len(labels) == 0 || held != nil && len(held.sets) > 0 && held.sets[wire.TypeCNAME] == nil
+	return at.name == e.zone.parsed.key || held != nil && len(held.sets) > 0 && held.sets[wire.TypeCNAME] == nil
 }
 
 func (e *edit) create(at place, step parsedStep) *Outcome {
@@ -467,8 +465,7 @@ func (e *edit) deleteSet(at place) *Outcome {
 }
 
 func (e *edit) deleteName(name wire.Name) *Outcome {
-	labels, _ := name.LabelsBelow(e.zone.parsed.key)
-	held := e.zone.apex.find(labels)
+	held := e.zone.heldAt(name)
 	if held == nil {
 		return nil
 	}
@@ -538,21 +535,32 @@ func (e *edit) checkSizes() *Outcome {
 	return nil
 }
 
-// settle reports whether the update changed anything. A record set with the same
-// values as before keeps the spelling it had.
-func (e *edit) settle() bool {
-	changed := false
+// restoreUnchanged gives a record set that has the same values as before the
+// spelling that it had.
+func (e *edit) restoreUnchanged() {
 	for at, before := range e.before {
-		after := e.zone.at(at)
-		switch {
-		case before == nil && after == nil:
-		case before != nil && after != nil && before.TTL == after.TTL && sameData(before.parsed.values, after.parsed.values):
+		if before != nil && sameContent(before, e.zone.at(at)) {
 			e.zone.put(before)
-		default:
-			changed = true
 		}
 	}
-	return changed
+}
+
+func (e *edit) hasChanges() bool {
+	for at, before := range e.before {
+		if !sameContent(before, e.zone.at(at)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameContent compares what one place had at two times. It had nothing if a set
+// is nil.
+func sameContent(a, b *recordSet) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.TTL == b.TTL && sameData(a.parsed.values, b.parsed.values)
 }
 
 func (z *zone) put(set *recordSet) {

@@ -280,7 +280,7 @@ func (n *Node) ChangeIdentity(writer owners.Owner, change identity.Change) (iden
 // that the entry sets.
 func apply[C any](n *Node, entry logEntry) (C, error) {
 	var none C
-	if entry.Writer == (owners.Owner{}) {
+	if entry.Writer == (owners.Owner{}) && entry.Update == nil {
 		return none, errors.New("the change has no writer")
 	}
 	if err := n.state.unreadable(); err != nil {

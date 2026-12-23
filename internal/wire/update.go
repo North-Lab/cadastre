@@ -16,9 +16,9 @@ type Updater interface {
 	Key(name Name) (Key, Code)
 	// Update makes an update with a good signature, and returns what to answer.
 	Update(Update) Code
-	// Refused is called for an update that does not get as far as Update. The
+	// LogRefusal is called for an update that does not get as far as Update. The
 	// name of the key is empty for one without a signature.
-	Refused(client netip.Addr, key Name, code Code)
+	LogRefusal(client netip.Addr, key Name, code Code)
 }
 
 type Update struct {
@@ -35,17 +35,18 @@ type Update struct {
 	Steps         []Step
 }
 
-// Condition is one of those in RFC 2136, section 2.4.
-type Condition int
+// Condition is one of those in RFC 2136, section 2.4. The Raft log has these
+// texts, so they never change.
+type Condition string
 
 const (
-	NameExists Condition = iota
-	NameIsAbsent
-	SetExists
-	SetIsAbsent
+	NameExists   Condition = "name-exists"
+	NameIsAbsent Condition = "name-is-absent"
+	SetExists    Condition = "record-set-exists"
+	SetIsAbsent  Condition = "record-set-is-absent"
 	// SetHolds is about one value. Together, those of one name and type must be
 	// the whole record set.
-	SetHolds
+	SetHolds Condition = "record-set-holds"
 )
 
 type Prerequisite struct {
@@ -55,14 +56,15 @@ type Prerequisite struct {
 	Value     Data
 }
 
-// Action is one of those in RFC 2136, section 2.5.
-type Action int
+// Action is one of those in RFC 2136, section 2.5. The Raft log has these texts,
+// so they never change.
+type Action string
 
 const (
-	AddValue Action = iota
-	DeleteValue
-	DeleteSet
-	DeleteName
+	AddValue    Action = "add-value"
+	DeleteValue Action = "delete-value"
+	DeleteSet   Action = "delete-record-set"
+	DeleteName  Action = "delete-name"
 )
 
 type Step struct {
@@ -81,14 +83,14 @@ func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg) {
 	}
 	t := signatureOf(m)
 	if t == nil {
-		s.updates.Refused(client, "", Refused)
+		s.updates.LogRefusal(client, "", Refused)
 		s.replyToUpdate(w, m, Refused, nil, nil)
 		return
 	}
 	layout := inspectUpdate(m.Data[dns.MsgPrefixSize:])
 	name := Name(t.Hdr.Name).Key()
 	refuse := func(code Code, key *Key) {
-		s.updates.Refused(client, name, code)
+		s.updates.LogRefusal(client, name, code)
 		s.replyToUpdate(w, m, code, t, key)
 	}
 	if !layout.signatureIsLast || t.Hdr.Class != dns.ClassANY {

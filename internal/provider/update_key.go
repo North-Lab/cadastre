@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -185,14 +183,7 @@ func findUpdateKeyByIDOrName(ctx context.Context, api *client.Client, text strin
 	if err != nil {
 		return client.UpdateKey{}, err
 	}
-	i := slices.IndexFunc(list.UpdateKeys, func(k client.UpdateKey) bool { return k.Id == text })
-	if i < 0 {
-		i = slices.IndexFunc(list.UpdateKeys, func(k client.UpdateKey) bool { return sameName(k.Name, text) })
-	}
-	if i < 0 {
-		return client.UpdateKey{}, fmt.Errorf("there is no update key with the name or ID %q", text)
-	}
-	return list.UpdateKeys[i], nil
+	return findByIDOrName(list.UpdateKeys, "update key", text, func(k client.UpdateKey) (id, name string) { return k.Id, k.Name }, sameName)
 }
 
 func (m updateKeyModel) settings(ctx context.Context, diags *diag.Diagnostics) client.NewUpdateKey {

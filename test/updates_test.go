@@ -30,7 +30,7 @@ func zoneContent(t *testing.T, node *harness.Node, zoneID string) []string {
 	t.Helper()
 	content := []string{}
 	for _, set := range listRecordSets(t, node, zoneID) {
-		content = append(content, set.Name+" "+set.Type+" "+strings.Join(set.Values, ","))
+		content = append(content, fmt.Sprintf("%s %d %s %s", set.Name, set.Ttl, set.Type, strings.Join(set.Values, ",")))
 	}
 	slices.Sort(content)
 	return content
@@ -162,7 +162,7 @@ func TestReplayedUpdateIsRefusedAlsoAfterARestart(t *testing.T) {
 	for _, when := range []string{"at once", "after a restart"} {
 		send("a replay "+when, packet, mac, codeNotAuth, codeBadTime)
 		send("a replay of a refused update "+when, refusedPacket, refusedMAC, codeNotAuth, codeBadTime)
-		requireContent(t, "after a replay "+when, node, zone.Id, "later.home.example. A 192.0.2.1")
+		requireContent(t, "after a replay "+when, node, zone.Id, "later.home.example. 300 A 192.0.2.1")
 		node.Restart()
 	}
 }
@@ -208,7 +208,7 @@ func TestUpdateOutsideTheKeysLimitsIsRefusedAsAWhole(t *testing.T) {
 	// A delete of a whole name includes its record sets of every type.
 	createRecordSet(t, node, home.Id, recordSet("web.apps.home.example", "MX", 60, "10 mail.home.example."))
 	key.update(t, node, "deleting a name with another type", updateOf("home.example", deleteName("web.apps.home.example")), codeRefused)
-	requireContent(t, "after that", node, home.Id, append(content, "web.apps.home.example MX 10 mail.home.example.")...)
+	requireContent(t, "after that", node, home.Id, append(content, "web.apps.home.example 60 MX 10 mail.home.example.")...)
 	key.update(t, node, "a prerequisite outside the limits",
 		updateOf("home.example", good).after(nameIsAbsent("www.home.example")), codeSuccess)
 }
@@ -268,6 +268,13 @@ func TestStepsOfAnUpdateFollowRFC2136(t *testing.T) {
 		return rawRR{apex, dnsmessage.TypeNS, class, 0, string(rawName(target))}
 	}
 	soa := string(rawName("ns.home.example")) + string(rawName("nobody.invalid")) + strings.Repeat("\x00\x00\x00\x05", 5)
+	ids := func() map[string]string {
+		byPlace := map[string]string{}
+		for _, set := range listRecordSets(t, node, zone.Id) {
+			byPlace[set.Name+" "+set.Type] = set.Id
+		}
+		return byPlace
+	}
 	// Each update sees what those before it left.
 	for _, test := range []struct {
 		name    string
@@ -275,35 +282,42 @@ func TestStepsOfAnUpdateFollowRFC2136(t *testing.T) {
 		changes bool
 		want    []string
 	}{
-		{"add two values", []rawRR{addA(www, 1), addA(www, 2)}, true, []string{"www.home.example. A 192.0.2.1,192.0.2.2"}},
-		{"add a value again", []rawRR{addA(www, 2)}, false, []string{"www.home.example. A 192.0.2.1,192.0.2.2"}},
-		{"delete a value that is not there", []rawRR{deleteA(www, 9)}, false, []string{"www.home.example. A 192.0.2.1,192.0.2.2"}},
+		{"add two values", []rawRR{addA(www, 1), addA(www, 2)}, true, []string{"www.home.example. 300 A 192.0.2.1,192.0.2.2"}},
+		{"add a value again", []rawRR{addA(www, 2)}, false, []string{"www.home.example. 300 A 192.0.2.1,192.0.2.2"}},
+		{"add a value again with another TTL", []rawRR{{www, dnsmessage.TypeA, 1, 60, ipv4(2)}}, true, []string{"www.home.example. 60 A 192.0.2.1,192.0.2.2"}},
+		{"and with the first one", []rawRR{addA(www, 1)}, true, []string{"www.home.example. 300 A 192.0.2.1,192.0.2.2"}},
+		{"delete a value that is not there", []rawRR{deleteA(www, 9)}, false, []string{"www.home.example. 300 A 192.0.2.1,192.0.2.2"}},
 		{"delete what does not exist", []rawRR{deleteName("x.home.example"), deleteSet(www, dnsmessage.TypeTXT)}, false,
-			[]string{"www.home.example. A 192.0.2.1,192.0.2.2"}},
-		{"delete a value", []rawRR{deleteA("WWW.home.example", 1)}, true, []string{"www.home.example. A 192.0.2.2"}},
-		{"a CNAME beside another set is ignored", []rawRR{addCNAME(www, "x.home.example")}, false, []string{"www.home.example. A 192.0.2.2"}},
-		{"replace a set", []rawRR{deleteSet(www, dnsmessage.TypeA), addA(www, 3)}, true, []string{"www.home.example. A 192.0.2.3"}},
-		{"replace a set with the same", []rawRR{deleteSet(www, dnsmessage.TypeA), addA(www, 3)}, false, []string{"www.home.example. A 192.0.2.3"}},
-		{"add and delete", []rawRR{addTXT(www, "x"), deleteSet(www, dnsmessage.TypeTXT)}, false, []string{"www.home.example. A 192.0.2.3"}},
+			[]string{"www.home.example. 300 A 192.0.2.1,192.0.2.2"}},
+		{"delete a value", []rawRR{deleteA("WWW.home.example", 1)}, true, []string{"www.home.example. 300 A 192.0.2.2"}},
+		{"a CNAME beside another set is ignored", []rawRR{addCNAME(www, "x.home.example")}, false, []string{"www.home.example. 300 A 192.0.2.2"}},
+		{"replace a set", []rawRR{deleteSet(www, dnsmessage.TypeA), addA(www, 3)}, true, []string{"www.home.example. 300 A 192.0.2.3"}},
+		{"replace a set with the same", []rawRR{deleteSet(www, dnsmessage.TypeA), addA(www, 3)}, false, []string{"www.home.example. 300 A 192.0.2.3"}},
+		{"add and delete", []rawRR{addTXT(www, "x"), deleteSet(www, dnsmessage.TypeTXT)}, false, []string{"www.home.example. 300 A 192.0.2.3"}},
 		{"delete the last value", []rawRR{deleteA(www, 3)}, true, nil},
-		{"add a CNAME", []rawRR{addCNAME(www, "a.home.example")}, true, []string{"www.home.example. CNAME a.home.example."}},
-		{"another CNAME replaces it", []rawRR{addCNAME(www, "b.home.example")}, true, []string{"www.home.example. CNAME b.home.example."}},
-		{"a set beside a CNAME is ignored", []rawRR{addA(www, 1)}, false, []string{"www.home.example. CNAME b.home.example."}},
+		{"add a CNAME", []rawRR{addCNAME(www, "a.home.example")}, true, []string{"www.home.example. 300 CNAME a.home.example."}},
+		{"another CNAME replaces it", []rawRR{addCNAME(www, "b.home.example")}, true, []string{"www.home.example. 300 CNAME b.home.example."}},
+		{"a set beside a CNAME is ignored", []rawRR{addA(www, 1)}, false, []string{"www.home.example. 300 CNAME b.home.example."}},
 		{"replace a CNAME", []rawRR{deleteName(www), addA(www, 1), addTXT(www, `a "b" \; é`)}, true,
-			[]string{"www.home.example. A 192.0.2.1", `www.home.example. TXT "a \"b\" \\; \195\169"`}},
+			[]string{"www.home.example. 300 A 192.0.2.1", `www.home.example. 300 TXT "a \"b\" \\; \195\169"`}},
 		{"delete a name", []rawRR{deleteName(www)}, true, nil},
 		{"the zone's NS records", []rawRR{ns(1, "ns1.home.example"), ns(1, "ns2.home.example")}, true,
-			[]string{"home.example. NS ns1.home.example.,ns2.home.example."}},
+			[]string{"home.example. 0 NS ns1.home.example.,ns2.home.example."}},
 		{"the zone's NS records stay", []rawRR{deleteName(apex), deleteSet(apex, dnsmessage.TypeNS), deleteSet(apex, dnsmessage.TypeSOA)}, false,
-			[]string{"home.example. NS ns1.home.example.,ns2.home.example."}},
+			[]string{"home.example. 0 NS ns1.home.example.,ns2.home.example."}},
 		{"the zone's last NS record stays", []rawRR{ns(classNONE, "ns1.home.example"), ns(classNONE, "ns2.home.example")}, true,
-			[]string{"home.example. NS ns2.home.example."}},
-		{"deleting the SOA is ignored", []rawRR{{apex, dnsmessage.TypeSOA, classNONE, 0, soa}}, false, []string{"home.example. NS ns2.home.example."}},
-		{"nothing", nil, false, []string{"home.example. NS ns2.home.example."}},
+			[]string{"home.example. 0 NS ns2.home.example."}},
+		{"deleting the SOA is ignored", []rawRR{{apex, dnsmessage.TypeSOA, classNONE, 0, soa}}, false, []string{"home.example. 0 NS ns2.home.example."}},
+		{"nothing", nil, false, []string{"home.example. 0 NS ns2.home.example."}},
 	} {
-		before := serial(t, node, zone.Id)
+		before, idsBefore := serial(t, node, zone.Id), ids()
 		key.update(t, node, test.name, updateOf(apex, test.steps...), codeSuccess)
 		requireContent(t, test.name, node, zone.Id, test.want...)
+		for place, id := range ids() {
+			if was, existed := idsBefore[place]; existed && id != was {
+				t.Errorf("%s: the ID of %s went from %s to %s", test.name, place, was, id)
+			}
+		}
 		want := before
 		if test.changes {
 			want++

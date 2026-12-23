@@ -3,8 +3,11 @@ package cluster
 import (
 	"bytes"
 	"encoding/base64"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/updatekeys"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -74,4 +77,36 @@ func TestUpdateCheckedWithAnOlderSecretIsRefused(t *testing.T) {
 	changeKey(t, node, updatekeys.CreateKey, "k2", secret(3))
 	update.Signature = "bb"
 	requireOutcome(t, "an update signed with a deleted key", node, update, wire.BadKey)
+}
+
+// Two copies of a message can both pass WasUsed before either is applied.
+func TestSecondCopyOfAnUpdateInTheLogChangesNothing(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	apply := func(entry string) any {
+		t.Helper()
+		applied := state.Apply(&raft.Log{Index: 1, Data: []byte(entry)}).(result)
+		if applied.err != nil {
+			t.Fatal(applied.err)
+		}
+		return applied.change
+	}
+	update := func(signature, step string) string {
+		return `{"update":{"key_id":"k","secret_version":1,"signature":"` + signature + `","received":1,"valid_until":301,"zone":"home.example","steps":[` + step + `]}}`
+	}
+	apply(`{"zones":{"operation":"create-zone","zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"}}}}`)
+	apply(`{"update_keys":{"operation":"create-update-key","key":{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s"}}}`)
+	add := update("aa", `{"action":"add-value","name":"a.home.example","type":"A","ttl":60,"value":"192.0.2.1","id":"r"}`)
+	for _, entry := range []string{add, update("bb", `{"action":"delete-name","name":"a.home.example"}`)} {
+		if got := apply(entry).(zones.Outcome); got.Code != wire.Success {
+			t.Fatalf("%s gave %+v", entry, got)
+		}
+	}
+	before := state.zones.Snapshot()
+	if got := apply(add).(zones.Outcome); got.Code != wire.BadTime {
+		t.Errorf("the second copy gave %+v", got)
+	}
+	if after := state.zones.Snapshot(); !reflect.DeepEqual(after, before) {
+		t.Errorf("the second copy left %+v, want %+v", after, before)
+	}
 }

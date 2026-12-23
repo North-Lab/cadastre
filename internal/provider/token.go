@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -168,14 +166,7 @@ func findTokenByIDOrName(ctx context.Context, api *client.Client, text string) (
 	if err != nil {
 		return client.APIToken{}, err
 	}
-	i := slices.IndexFunc(list.Tokens, func(t client.APIToken) bool { return t.Id == text })
-	if i < 0 {
-		i = slices.IndexFunc(list.Tokens, func(t client.APIToken) bool { return t.Name == text })
-	}
-	if i < 0 {
-		return client.APIToken{}, fmt.Errorf("there is no token with the name or ID %q", text)
-	}
-	return list.Tokens[i], nil
+	return findByIDOrName(list.Tokens, "token", text, func(t client.APIToken) (id, name string) { return t.Id, t.Name }, isEqual)
 }
 
 func (m tokenModel) settings() client.APITokenSettings {

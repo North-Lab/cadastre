@@ -26,6 +26,8 @@ type Updater struct {
 	// refused is for updates that any client can send, such as those without a
 	// good signature.
 	refused, failed logs.Throttle
+	// repeatable is for refusals that anyone who saw a signed message can cause.
+	repeatable logs.Throttle
 }
 
 func New(access Access, node *cluster.Node, log *slog.Logger) *Updater {
@@ -50,10 +52,7 @@ func (u *Updater) Update(wanted wire.Update) wire.Code {
 	switch {
 	case err != nil:
 		return u.fail(wanted.KeyName, err)
-	case outcome.Code.IsAboutSignature():
-		// Such as a replay, for which nobody needs the key.
-		u.Refused(wanted.Client, wanted.KeyName, outcome.Code)
-	case outcome.Code != wire.Success:
+	case outcome.Code != wire.Success && (!outcome.IsRepeatable || u.repeatable.Allows(time.Now())):
 		u.log.Warn("a DNS update was refused", "client", wanted.Client.Unmap().String(), "key", string(wanted.KeyName),
 			"zone", string(wanted.Zone), "code", outcome.Code.String(), "reason", outcome.Reason)
 	}
@@ -67,7 +66,7 @@ func (u *Updater) fail(key wire.Name, err error) wire.Code {
 	return wire.ServerFailure
 }
 
-func (u *Updater) Refused(client netip.Addr, key wire.Name, code wire.Code) {
+func (u *Updater) LogRefusal(client netip.Addr, key wire.Name, code wire.Code) {
 	if u.refused.Allows(time.Now()) {
 		u.log.Warn("a DNS update was refused for its signature or form",
 			"client", client.Unmap().String(), "key", string(key), "code", code.String())

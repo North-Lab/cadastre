@@ -52,3 +52,19 @@ func findRecordSet(ctx context.Context, api *client.Client, zoneID, name, record
 	}
 	return list.RecordSets[i], nil
 }
+
+// findByIDOrName looks for an ID first. kind names the objects in the error, and
+// same says whether two names are one.
+func findByIDOrName[T any](all []T, kind, text string, keys func(T) (id, name string), same func(a, b string) bool) (T, error) {
+	i := slices.IndexFunc(all, func(one T) bool { id, _ := keys(one); return id == text })
+	if i < 0 {
+		i = slices.IndexFunc(all, func(one T) bool { _, name := keys(one); return same(name, text) })
+	}
+	if i < 0 {
+		var none T
+		return none, fmt.Errorf("there is no %s with the name or ID %q", kind, text)
+	}
+	return all[i], nil
+}
+
+func isEqual(a, b string) bool { return a == b }

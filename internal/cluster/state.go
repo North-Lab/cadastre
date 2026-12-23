@@ -51,7 +51,9 @@ func (s *replicatedState) unreadable() error {
 
 // logEntry is one change to the replicated state, and who makes it. Exactly one
 // of the other fields is set. An entry from before there were owners has no
-// writer, and so changes only objects without an owner.
+// writer, and so changes only objects without an owner. A DNS update has none
+// either: its writer is the key that it names, by the name that key has when the
+// entry is applied.
 type logEntry struct {
 	Writer     owners.Owner       `json:"writer,omitzero"`
 	Zones      *zones.Change      `json:"zones,omitempty"`

@@ -120,7 +120,7 @@ func (n *Node) checkSecrets() error {
 	return nil
 }
 
-var replayed = zones.Outcome{Code: wire.BadTime, Reason: "the same message came before"}
+var replayed = zones.Outcome{Code: wire.BadTime, Reason: "the same message came before", IsRepeatable: true}
 
 // Update makes a DNS update that has a good signature. The outcome says whether
 // it was refused. An error means that the cluster cannot take it now.
@@ -135,10 +135,12 @@ func (n *Node) Update(from wire.Update) (zones.Outcome, error) {
 	}
 	key, err := store.Key(from.Key.ID)
 	if err != nil {
-		return zones.Outcome{Code: wire.BadKey, Reason: err.Error()}, nil
+		return zones.Outcome{Code: wire.BadKey, Reason: err.Error(), IsRepeatable: true}, nil
 	}
 	update, refusal := zones.NewUpdate(from, NewID)
 	if refusal != nil {
+		// A replay can never succeed, so its signature need not be stored.
+		refusal.IsRepeatable = true
 		return *refusal, nil
 	}
 	signed := signedUpdate{
@@ -148,5 +150,5 @@ func (n *Node) Update(from wire.Update) (zones.Outcome, error) {
 	if err := signed.check(); err != nil {
 		return zones.Outcome{}, err
 	}
-	return apply[zones.Outcome](n, logEntry{Writer: key.Identity(), Update: &signed})
+	return apply[zones.Outcome](n, logEntry{Update: &signed})
 }

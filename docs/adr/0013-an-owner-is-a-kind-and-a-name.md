@@ -5,13 +5,13 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [data-model, ownership, api, opentofu]
-related: ["#13", "#19", "#20", "#22", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0006-iac-native"]
+related: ["#13", "#14", "#19", "#20", "#22", "cadastre/adr/0004-one-model-with-owned-objects", "cadastre/adr/0006-iac-native", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state"]
 supersedes: []
 ---
 
 # An owner is a kind and a name
 
-ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, and the object is changed only if the two are equal. Zones, record sets, upstreams, client access, API tokens and the identity provider all have owners. Where ADRs 0004 and 0006 name OpenTofu as an owner, the owner is the token that it logs in with.
+ADR 0004 gives every object one owner. An owner is stored as a kind and a name, such as `api-token` and `opentofu`. Every change in the Raft log carries its writer in the same form, except a DNS update, which names its update key instead (ADR 0017), and the object is changed only if the two are equal. Zones, record sets, upstreams, client access, API tokens, update keys and the identity provider all have owners. Where ADRs 0004 and 0006 name OpenTofu as an owner, the owner is the token that it logs in with.
 
 **A token is known by its name, not its ID.** A new token with the name of a deleted one owns what the old one made, so replacing an expired token orphans nothing. No two tokens have the same name at one time. A token that is renamed keeps what it owns: the same change in the log renames the owner of its objects.
 

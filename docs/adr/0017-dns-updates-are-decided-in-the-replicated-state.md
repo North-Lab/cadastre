@@ -1,6 +1,6 @@
 ---
 type: adr
-id: cadastre/adr/0015-dns-updates-are-decided-in-the-replicated-state
+id: cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state
 project: cadastre
 date: 2026-12-23
 status: accepted
@@ -13,15 +13,17 @@ supersedes: []
 
 A DNS update (RFC 2136) is one entry in the Raft log. The node that gets it checks its signature and its form. Everything that depends on the state is decided when the entry is applied: the key's limits, prerequisites, ownership, and whether the message came before. So nothing can change between a check and the change it allows, and the update is made completely or not at all. A refusal is a result and not an error, so it does not stop the state (ADR 0002).
 
+**An update that no state could allow never reaches the log.** Examples are one with a wrong form, one that adds an SOA record and one with a value that a record set cannot have. The node that gets it refuses it.
+
 **Secrets are encrypted before they reach the log.** The operator's encryption key seals each secret with AES-256-GCM, so the log, the snapshots and any copy of them hold only sealed text. The replicated state never decrypts. Every node needs the same key, and one that cannot decrypt a stored secret does not start. Without any stored secret there is nothing to compare, so a wrong key is found only once there is one.
 
 **A counter shows that a secret changed.** The API never returns a secret, but `secret_version` increases with each new one. OpenTofu compares it with its state and plans a change if something else set the secret. A node that is given the secret that a key already has stores nothing new, so repeating a request changes nothing.
 
-**Used signatures are part of the state**, until they would be too old anyway and 5 minutes more, for clocks that differ. A message is then refused with BADTIME when it comes again, at another node or after a restart too. That includes one that was refused at first, because it could succeed later.
+**Used signatures are part of the state**, until they would be too old anyway and 5 minutes more, for clocks that differ. A message is then refused with BADTIME when it comes again, at another node or after a restart too. That includes one that was refused when it was applied, because it could succeed later. An update that never reached the log is not remembered, because it cannot succeed: a copy of it gets the same refusal again and not BADTIME. Anyone who saw such a message can send it, so the node logs these refusals, and those of replays, at most once a minute.
 
 **A key is limited by zone, and optionally by name and type.** Zones are given by name, so that a key can exist before its zone. A missing list has no limit, and an empty one is refused, because it could mean nothing or everything. Prerequisites are not limited: they show no more than a query does.
 
-**An update key is an owner like an API token** (ADR 0013), with the kind `update-key` and its name in lower case.
+**An update key is an owner like an API token** (ADR 0013), with the kind `update-key` and its name in lower case. The entry of an update has the key's ID and no writer. The writer is the key, by the name that it has when the entry is applied, so a rename in between cannot make the two differ. The audit history (#19) must take the writer from there too.
 
 ## Where we choose within or beside the RFCs
 
@@ -39,7 +41,7 @@ A DNS update (RFC 2136) is one entry in the Raft log. The node that gets it chec
 
 ## Consequences
 
-- Each update with a good signature writes to the log, even if it is refused. Only holders of a key can cause that.
+- Each new update that has a good signature, and that some state could allow, writes to the Raft log, even if it is refused. Only holders of a key can cause that.
 - A client that repeats a message over UDP, because the answer was lost, gets BADTIME although the update was made.
 - Changing the encryption key means deleting and creating the update keys again. A command for it can come later.
 - Joining nodes (#22) must check that the new node has the same encryption key.

@@ -25,8 +25,8 @@ func TestUpdateWithManyValuesIsMadeQuickly(t *testing.T) {
 	add.Zone, check.Zone = "home.example", "home.example"
 	for i := range 1800 {
 		value := fmt.Sprintf("10.0.%d.%d", i/256, i%256)
-		add.Steps = append(add.Steps, zones.Step{Action: zones.AddValue, Name: "a.home.example", Type: "A", TTL: 60, Value: value, ID: "a"})
-		check.Prerequisites = append(check.Prerequisites, zones.Prerequisite{Condition: zones.SetHolds, Name: "a.home.example", Type: "A", Value: value})
+		add.Steps = append(add.Steps, zones.Step{Action: wire.AddValue, Name: "a.home.example", Type: "A", TTL: 60, Value: value, ID: "a"})
+		check.Prerequisites = append(check.Prerequisites, zones.Prerequisite{Condition: wire.SetHolds, Name: "a.home.example", Type: "A", Value: value})
 	}
 	start := time.Now()
 	for what, update := range []zones.Update{add, check} {
