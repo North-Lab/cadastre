@@ -12,15 +12,19 @@ import (
 	"net/http"
 	"net/netip"
 	"os/signal"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/api"
+	"github.com/North-Lab/cadastre/internal/blocklists"
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/forward"
+	"github.com/North-Lab/cadastre/internal/lookup"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/update"
@@ -102,8 +106,14 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	}
 	defer func() { err = errors.Join(err, node.Close()) }()
 
+	var own ownResolver
+	transport := lookup.Transport(own.answer)
+	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
+
 	server := &http.Server{
-		Handler:           api.New(api.Options{Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
+		Handler: api.New(api.Options{
+			Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash, Blocklists: lists, Transport: transport,
+		}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -122,7 +132,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, log); err != nil {
+		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, &own, lists, log); err != nil {
 			stopped <- err
 		}
 	})
@@ -144,7 +154,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 // serveDNS answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, log *slog.Logger) error {
+func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if errors.Is(err, cluster.ErrWrongKey) {
@@ -165,10 +175,17 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		return err
 	}
 
+	defer lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	elsewhere := forward.New(ctx, settings, log)
+	own.start(query.Unfiltered(zones, elsewhere))
+	// Queries wait for this too, or blocked names would be answered at first.
+	if err := lists.Start(ctx, filter); err != nil {
+		return fmt.Errorf("data_dir: %w", err)
+	}
 	handlers := wire.Handlers{
-		Query:   query.Handler(settings, zones, filter, forward.New(ctx, settings, log)),
+		Query:   query.Handler(settings, zones, filter, lists, elsewhere),
 		Updates: update.New(settings, node, log),
 	}
 	stopped := make(chan error, len(listeners))
@@ -182,4 +199,18 @@ func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners 
 		stop()
 	}
 	return err
+}
+
+// ownResolver answers the node's own questions. It keeps working from the last known
+// state when a node stops at a change that it cannot read (ADR 0002).
+type ownResolver struct{ handler atomic.Pointer[wire.Handler] }
+
+func (r *ownResolver) start(handler wire.Handler) { r.handler.Store(&handler) }
+
+// answer fails until the node has loaded its state.
+func (r *ownResolver) answer(q wire.Query) wire.Response {
+	if handler := r.handler.Load(); handler != nil {
+		return (*handler)(q)
+	}
+	return wire.Response{Code: wire.ServerFailure}
 }

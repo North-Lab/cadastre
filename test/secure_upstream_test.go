@@ -390,6 +390,7 @@ func TestFailingUpstreamIsOutOfUseUntilItRecovers(t *testing.T) {
 			}
 			first.requireQueries(t, "while it was silent", asked)
 
+			node.RequireLogged("an upstream is out of use")
 			silent.Store(false)
 			start = time.Now()
 			for i := 0; len(first.queries()) == asked; i++ {

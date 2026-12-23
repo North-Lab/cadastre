@@ -77,7 +77,7 @@ func (s stores) requirePolicies(t *testing.T, want map[string]string) {
 	for client, wanted := range want {
 		got := ""
 		for _, p := range s.Policies() {
-			if s.RulesFor(netip.MustParseAddr(client)).Judge(wire.Name(p.ID+".example.")) == filtering.Blocked {
+			if s.RulesFor(netip.MustParseAddr(client)).Judge(wire.Name(p.ID+".example."), nil) == filtering.Blocked {
 				got += p.ID
 			}
 		}
@@ -134,7 +134,7 @@ func TestEntriesCoverADomainAndEverythingBelowItAndAllowWins(t *testing.T) {
 		s := newStores()
 		s.apply(t, policy(filtering.CreatePolicy, filtering.Policy{ID: "p", Block: test.block, Allow: test.allow}), defaultPolicy(filtering.CreateDefaultPolicy, "p"))
 		for name, want := range test.want {
-			if got := s.RulesFor(netip.MustParseAddr(client)).Judge(name); got != want {
+			if got := s.RulesFor(netip.MustParseAddr(client)).Judge(name, nil); got != want {
 				t.Errorf("block %q, allow %q: %s is %v, want %v", test.block, test.allow, name, got, want)
 			}
 		}
@@ -239,7 +239,7 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 			t.Errorf("restored %+v, want %+v", got, snapshot)
 		}
 		filters := len(snapshot.Policies) > 0
-		if got := restored.RulesFor(netip.MustParseAddr("192.168.0.1")).Judge("q.example.") == filtering.Blocked; got != filters {
+		if got := restored.RulesFor(netip.MustParseAddr("192.168.0.1")).Judge("q.example.", nil) == filtering.Blocked; got != filters {
 			t.Errorf("after restoring %+v, filtering is %v", snapshot, got)
 		}
 	}

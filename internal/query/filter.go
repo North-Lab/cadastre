@@ -25,8 +25,8 @@ func must[T any](value T, err error) T {
 // the answer lead to. An allow entry for the name asked for covers what it leads to.
 // One for a target covers only that target, or allowing a shared name would allow
 // everything that any name reaches through it.
-func filtered(q wire.Query, rules *filtering.Rules, elsewhere func(wire.Query) wire.Response) wire.Response {
-	switch rules.Judge(q.Name) {
+func filtered(q wire.Query, rules *filtering.Rules, downloads filtering.Downloads, elsewhere wire.Handler) wire.Response {
+	switch rules.Judge(q.Name, downloads) {
 	case filtering.Blocked:
 		return blocked(q, rules)
 	case filtering.Allowed:
@@ -46,7 +46,7 @@ func filtered(q wire.Query, rules *filtering.Rules, elsewhere func(wire.Query) w
 		if !ok {
 			break
 		}
-		if rules.Judge(target) == filtering.Blocked {
+		if rules.Judge(target, downloads) == filtering.Blocked {
 			return blocked(q, rules)
 		}
 		name = target

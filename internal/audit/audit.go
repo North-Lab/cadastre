@@ -52,6 +52,7 @@ const (
 	ClientGroup            Kind = "client-group"
 	FilteringPolicy        Kind = "filtering-policy"
 	DefaultFilteringPolicy Kind = "default-filtering-policy"
+	Blocklist              Kind = "blocklist"
 	AuditRetention         Kind = "audit-retention"
 	APIToken               Kind = "api-token"
 	UpdateKey              Kind = "update-key"

@@ -43,7 +43,7 @@ type object interface {
 	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken | client.Upstream | client.ClientAccess | client.AuditRetention |
 		client.ForwardingRule | client.ForwardingRuleList | client.StaleAnswers |
 		client.Network | client.ClientGroup | client.FilteringPolicy | client.DefaultFilteringPolicy |
-		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList |
+		client.NetworkList | client.ClientGroupList | client.FilteringPolicyList | client.Blocklist | client.BlocklistList |
 		client.ZoneList | client.RecordSetList | client.APITokenList | client.UpstreamList |
 		client.UpdateKey | client.UpdateKeyList |
 		client.IdentityProvider
@@ -82,6 +82,10 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.FilteringPolicyList:
 		return result.FilteringPolicies != nil
+	case client.Blocklist:
+		return result.Id != ""
+	case client.BlocklistList:
+		return result.Blocklists != nil
 	case client.DefaultFilteringPolicy:
 		return result.Id != ""
 	case client.APIToken:

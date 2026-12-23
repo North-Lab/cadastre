@@ -60,7 +60,7 @@ func TestTofuManagesFiltering(t *testing.T) {
 		Groups: []client.ClientGroup{{Id: created.Groups[0].Id, Name: "all", NetworkIds: &[]string{created.Networks[0].Id},
 			AddressRanges: &[]string{"10.0.0.0/8"}, FilteringPolicyId: &created.Policies[0].Id, Owner: emergencyAdmin}},
 		Policies: []client.FilteringPolicy{{Id: created.Policies[0].Id, Name: "family", Block: &[]string{"ads.example"},
-			Allow: &[]string{"good.ads.example"}, BlockedAnswer: &nxdomain, Owner: emergencyAdmin}},
+			Allow: &[]string{"good.ads.example"}, BlocklistIds: &[]string{}, BlockedAnswer: &nxdomain, Owner: emergencyAdmin}},
 		Default: created.Default,
 	}
 	if !reflect.DeepEqual(got, want) {

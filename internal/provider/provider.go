@@ -158,6 +158,7 @@ func (cadastre) Resources(context.Context) []func() resource.Resource {
 		newNetworkResource,
 		newClientGroupResource,
 		newFilteringPolicyResource,
+		newBlocklistResource,
 		func() resource.Resource { return &defaultFilteringPolicyResource{} },
 		func() resource.Resource { return &tokenResource{} },
 		newUpdateKeyResource,

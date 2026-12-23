@@ -77,7 +77,7 @@ func handlers(t testing.TB) wire.Handlers {
 			t.Fatal(err)
 		}
 	}
-	return wire.Handlers{Query: query.Handler(settings.NewStore(), local, filter, resolver{}), Updates: updater{}}
+	return wire.Handlers{Query: query.Handler(settings.NewStore(), local, filter, nil, resolver{}), Updates: updater{}}
 }
 
 // resolver stands in for the upstreams. What it says depends only on the name.
