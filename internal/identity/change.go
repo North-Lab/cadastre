@@ -296,7 +296,7 @@ func (s *Store) dropOldest(wanted Session) {
 		}
 	}
 	slices.SortFunc(theirs, func(a, b Session) int {
-		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), byID(a, b))
 	})
 	for len(theirs) >= sessionsPerPerson {
 		delete(s.sessions, theirs[0].Hash)

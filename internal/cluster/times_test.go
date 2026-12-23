@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/raft"
@@ -40,31 +42,37 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 				state := replay(t, saved)
 				apply := func(change string) {
 					index, _ := state.progress.now()
-					state.Apply(&raft.Log{Index: index + 1, Data: []byte(change)})
+					applied := state.Apply(&raft.Log{Index: index + 1, Data: []byte(change)}).(result)
 					if err := state.unreadable(); err != nil {
 						t.Fatalf("%s: %v", change, err)
 					}
+					// A join token that is over lets nobody in, and one without its session or
+					// token would compare less than this test is for.
+					if applied.err != nil && !strings.Contains(change, `"join-node"`) {
+						t.Fatalf("%s: %v", change, applied.err)
+					}
 				}
-				apply(fmt.Sprintf(`{"time":%q,"nodes":{"operation":"create-cluster-ca","node":{"id":"node-1","number":0,"joined_at":%[1]q},"authority":{"certificate":%q,"sealed_key":"b25l"}}}`,
-					now.text, base64.StdEncoding.EncodeToString(certificate)))
 				// A join token without an end is no change that a node can read.
 				tokenEnd := end.text
 				if tokenEnd == "0001-01-01T00:00:00Z" {
 					tokenEnd = "0001-01-01T00:00:02Z"
 				}
+				apply(strings.NewReplacer("NOW", now.text, "CERTIFICATE", base64.StdEncoding.EncodeToString(certificate)).Replace(
+					`{"time":"NOW","nodes":{"operation":"create-cluster-ca","node":{"id":"node-1","number":0,"joined_at":"NOW"},"authority":{"certificate":"CERTIFICATE","sealed_key":"b25l"}}}`))
 				for _, id := range []string{"0-first", "zz-last"} {
+					filled := strings.NewReplacer("NOW", now.text, "TOKEN_END", tokenEnd, "END", end.text, "ID", id,
+						"RECEIVED", strconv.FormatInt(now.unix, 10), "VALID_UNTIL", strconv.FormatInt(end.unix, 10))
 					for _, change := range []string{
-						`"identity":{"operation":"create-session","at":%[1]q,"session":{"id":%[3]q,"issuer":"https://id.example.com/","subject":%[3]q,"client_id":"cadastre","groups":["family"],"expires_at":%[2]q,"hash":%[3]q}}`,
-						`"api_tokens":{"operation":"create-token","token":{"id":%[3]q,"name":%[3]q,"role":"admin","expires_at":%[2]q,"hash":%[3]q}}`,
-						`"nodes":{"operation":"create-join-token","join_token":{"id":%[3]q,"hash":%[3]q,"expires_at":%[4]q}}`,
-						`"nodes":{"operation":"create-join-token","join_token":{"id":"used","hash":"used","expires_at":%[4]q}}`,
-						`"nodes":{"operation":"join-node","node":{"id":%[3]q,"number":0,"joined_at":%[1]q},"join_token":{"id":"","hash":"used","expires_at":%[4]q}}`,
+						`"identity":{"operation":"create-session","at":"NOW","session":{"id":"ID","issuer":"https://id.example.com/","subject":"ID","client_id":"cadastre","groups":["family"],"expires_at":"END","hash":"ID"}}`,
+						`"api_tokens":{"operation":"create-token","token":{"id":"ID","name":"ID","role":"admin","expires_at":"END","hash":"ID"}}`,
+						`"nodes":{"operation":"create-join-token","join_token":{"id":"ID","hash":"ID","expires_at":"TOKEN_END"}}`,
+						`"nodes":{"operation":"create-join-token","join_token":{"id":"used","hash":"used","expires_at":"TOKEN_END"}}`,
+						`"nodes":{"operation":"join-node","node":{"id":"ID","number":0,"joined_at":"NOW"},"join_token":{"id":"","hash":"used","expires_at":"TOKEN_END"}}`,
 						`"login":{}`,
 					} {
-						apply(fmt.Sprintf(`{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","time":%[1]q,`+change+`}`, now.text, end.text, id, tokenEnd))
+						apply(filled.Replace(`{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","time":"NOW",` + change + `}`))
 					}
-					apply(fmt.Sprintf(`{"route":"dns-update","time":%q,"update":{"key_id":"k3","secret_version":2,"signature":%q,"received":%d,"valid_until":%d,"zone":"home.example.","steps":[]}}`,
-						now.text, id, now.unix, end.unix))
+					apply(filled.Replace(`{"route":"dns-update","time":"NOW","update":{"key_id":"k3","secret_version":2,"signature":"ID","received":RECEIVED,"valid_until":VALID_UNTIL,"zone":"home.example.","steps":[]}}`))
 				}
 				before, err := json.Marshal(state.current())
 				if err != nil {
@@ -82,6 +90,37 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 					t.Errorf("the state is\n%s\nand after a restart\n%s", before, after)
 				}
 			})
+		}
+	}
+}
+
+// Only the hashes of sessions differ for certain. Nodes that ordered those with one ID by
+// chance would end different ones of a person who has too many.
+func TestNodesKeepTheSameSessionsWhenTheyHaveOneID(t *testing.T) {
+	t.Parallel()
+	saved, err := os.ReadFile("testdata/log.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := bytes.TrimSpace(saved)
+	for i := range 15 {
+		log = fmt.Appendf(log, "\n"+`{"writer":{"kind":"emergency-admin","name":"admin"},"identity":{"operation":"create-session","at":"2027-01-30T16:00:00Z","session":{"id":"same","issuer":"https://id.example.com/","subject":"u9","client_id":"cadastre","groups":[],"expires_at":"2027-01-31T00:00:00Z","hash":"same-%02d"}}}`, i)
+	}
+	one, other := replay(t, log), replay(t, log)
+	want, err := json.Marshal(one.identity.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := json.Marshal(other.identity.Snapshot()); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("one node has the sessions\n%s\nand another\n%s, %v", want, got, err)
+	}
+	first, err := one.identity.Session("same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if again, err := other.identity.Session("same"); err != nil || again.Hash != first.Hash {
+			t.Fatalf("one node finds the session %q by its ID, and another %q, %v", first.Hash, again.Hash, err)
 		}
 	}
 }

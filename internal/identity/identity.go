@@ -123,7 +123,7 @@ func (s *Store) Authenticate(value string, now time.Time) (Session, access.Role,
 func (s *Store) Session(id string) (Session, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, session := range s.sessions {
+	for _, session := range s.sorted() {
 		if session.ID == id {
 			return session, nil
 		}
@@ -140,8 +140,12 @@ func (s *Store) Sessions() []Session {
 }
 
 func (s *Store) sorted() []Session {
-	return slices.SortedFunc(maps.Values(s.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) })
+	return slices.SortedFunc(maps.Values(s.sessions), byID)
 }
+
+// byID ends with the hash, because nothing refuses a second session with the same ID, and
+// every node must have the same order.
+func byID(a, b Session) int { return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Hash, b.Hash)) }
 
 type Snapshot struct {
 	Provider *Provider `json:"provider,omitempty"`
