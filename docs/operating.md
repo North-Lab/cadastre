@@ -487,7 +487,7 @@ The history starts with the version of Cadastre that brought it. Earlier changes
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams).
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams), and the node answers [special names](#names-that-never-leave-the-network) itself.
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -527,13 +527,39 @@ curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}'
 
 - **The most specific rule wins.** With a second rule for `lab.ts.net`, the first one does not cover `nas.lab.ts.net`.
 - **No other upstream is ever asked** for these names, even when none of the rule's own answers. The client then gets [a stale answer](#answer-while-every-upstream-is-down) or SERVFAIL.
-- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers. Set it when you create a private resolver, or that is asked public names until you do.
+- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers, except [special names](#names-that-never-leave-the-network). Set it when you create a private resolver, or that is asked public names until you do.
 - **A plain upstream** that a rule names is asked for the rule's domain even while there are encrypted upstreams. It does not need `mix_with_encrypted`.
 - **Several upstreams** in one rule are asked in the order of their names, with the same failover as the default ones.
-- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
+- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`. Private ones [need a rule](#names-that-never-leave-the-network) to reach a router.
 - **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
 
 A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+
+## Names that never leave the network
+
+Some names mean nothing to a public resolver, and asking it would tell it about your internal addresses. The node answers these itself, and needs no upstream for them:
+
+| Name | Answer |
+|---|---|
+| Reverse names of private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fd00::/8`), of `100.64.0.0/10`, which Tailscale uses, and of loopback, link-local, documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `0.0.0.0/8`, `255.255.255.255` and `::` addresses | Does not exist |
+| `localhost` and names below it | `127.0.0.1` and `::1` |
+| `home.arpa`, `service.arpa`, `internal`, `test`, `invalid`, `local`, `onion`, `9.3.3.3.3.eth-addr.arpa`, and names below them | Does not exist |
+| `resolver.arpa` and names below it | No data |
+
+The own names of the reverse domains, `home.arpa` and `service.arpa` answer "no data". Only the DS records of `home.arpa` and `service.arpa` are asked upstream, which reveals nothing about your network.
+
+**Your zones and forwarding rules win.** Create a zone, such as `home.arpa` or `10.in-addr.arpa`, to hold such names yourself. [An overlay zone](#override-part-of-a-public-domain) does not send the special names that it lacks to the default upstreams: only a rule does that. To ask a router that knows the names of its DHCP clients, send it the reverse domain of your network with a forwarding rule:
+
+```sh
+curl --user admin --json '{"name": "router", "address": "192.168.1.1", "only_for_rules": true}' $api/upstreams
+curl --user admin --json '{"domain": "1.168.192.in-addr.arpa", "upstream_ids": ["UPSTREAM_ID"]}' $api/forwarding-rules
+```
+
+The rule is needed even if the router is already a default upstream. In that case, name that upstream in the rule. Each private range that you use needs its own rule, such as `d.f.ip6.arpa` for `fd00::/8`. A rule for a domain that the router serves, such as `internal`, works in the same way.
+
+**DNSSEC.** These answers are not signed. A client that validates DNSSEC itself can reject them, unless it leaves these domains out, as systemd-resolved does for most of them.
+
+A device can remember "does not exist" for up to 3 hours, so it may take that long to notice a new zone or rule. A [filtering policy](#filter-by-client-group) applies to special names too, so one that blocks every name (`.`) also blocks `localhost`.
 
 ## Answer while every upstream is down
 

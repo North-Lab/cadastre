@@ -31,6 +31,7 @@ func exampleQueries() [][]byte {
 		"a.home.example.", "HOME.example.", "absent.home.example.", "x.wild.home.example.", "alias.home.example.", "loop.home.example.",
 		"out.home.example.", "x.deeper.home.example.", "www.below.home.example.", "below.home.example.", "large.home.example.",
 		"www.over.example.", "absent.over.example.", "1.2.0.192.in-addr.arpa.", "bad.example.", "zero.example.", "xno.example.", "yes.example.", ".",
+		"app.localhost.", "home.arpa.", "1.0.0.10.in-addr.arpa.", "_dns.resolver.arpa.",
 	} {
 		ask(name, wire.TypeA)
 		ask(name, wire.TypeANY)
