@@ -45,7 +45,8 @@ type Options struct {
 	// Ask returns an error if the server does not answer.
 	Ask func(ctx context.Context, server netip.AddrPort) error
 	// Serve starts to answer DNS on an address that this node has just got. It returns
-	// the servers that are new, if any, and what stops them.
+	// the servers that are new, if any, and what stops them. That must not wait for
+	// queries that are still being answered, or this node misses the next election.
 	Serve func(address netip.Addr) (servers []netip.AddrPort, stop func(), err error)
 	// Leader is the ID of the cluster's leader, or empty if this node knows none.
 	Leader func() string

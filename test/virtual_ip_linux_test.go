@@ -73,7 +73,7 @@ func (s *site) answers(address string) bool {
 		return false
 	}
 	defer connection.Close()
-	message := dnsmessage.Message{Header: dnsmessage.Header{ID: 7}, Questions: []dnsmessage.Question{{
+	message := dnsmessage.Message{Header: dnsmessage.Header{ID: 7, RecursionDesired: true}, Questions: []dnsmessage.Question{{
 		Name: dnsmessage.MustNewName("www.home.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
 	}}}
 	packet, err := message.Pack()
@@ -358,4 +358,48 @@ func TestNodeSaysWhatIsWrongWithItsInterface(t *testing.T) {
 	s.nodes[0] = node
 	node.RequireLogged("virtual_ip.interface is not set")
 	s.requireAnswers("10.77.0.1", "without an interface for virtual IPs", failover)
+}
+
+func TestVirtualIPOnAMachineWithoutIPv6(t *testing.T) {
+	t.Parallel()
+	s := &site{t: t, lan: harness.NewLAN(t)}
+	config := s.lan.NewConfig(1)
+	config.Set("dns.listen", []string{"0.0.0.0:53"})
+	s.lan.RunAt(config, "sh", "-c", "echo 1 | tee /proc/sys/net/ipv6/conf/*/disable_ipv6")
+	s.configs, s.nodes = []*harness.Config{config}, []*harness.Node{harness.Start(t, config)}
+	s.create(virtual4, nil)
+	s.requireStatus(0, client.Holding, "")
+	s.requireStays(virtual4, 0, "without IPv6")
+}
+
+func TestHolderAnnouncesItsNewMACAddress(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 1, nil)
+	s.create(virtual4, nil)
+	s.requireAnswers(virtual4, "at first", 2*failover)
+	s.lan.RunAt(s.configs[0], "ip", "link", "set", "lan0", "address", "02:00:00:00:77:01")
+	s.requireAnswers(virtual4, "with another MAC address", failover)
+	s.requireStays(virtual4, 0, "with another MAC address")
+	s.requireAnswers(virtual4, "a little later", 200*time.Millisecond)
+}
+
+func TestSlowQueryDoesNotHoldUpTheVirtualIPs(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 1, func(c *harness.Config) { c.Set("dns.listen", []string{"10.77.0.1:53"}) })
+	admin := s.nodes[0].AdminClient()
+	s.lan.RunAt(s.configs[0], "nft", "table inet silent { chain in { type filter hook input priority 0; udp dport 5353 drop; }; }")
+	first := s.create(virtual4, nil)
+	s.requireStatus(0, client.Holding, "")
+	// Later it would be out of use, which gives an answer at once.
+	requireStatus(t, "creating an upstream", 201, "")(admin.CreateUpstreamWithResponse(t.Context(), client.UpstreamSettings{Name: "silent", Address: "127.0.0.1:5353"}))
+	if s.answers(virtual4) {
+		t.Fatal("the silent upstream answered")
+	}
+	start := time.Now()
+	requireStatus(t, "deleting the virtual IP", 204, "")(admin.DeleteVirtualIpWithResponse(t.Context(), first.Id))
+	s.create("10.77.0.54", nil)
+	s.requireStatus(0, client.Holding, "")
+	if took := time.Since(start); took > failover {
+		t.Errorf("another virtual IP came after %s", took)
+	}
 }

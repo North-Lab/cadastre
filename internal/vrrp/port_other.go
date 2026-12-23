@@ -18,7 +18,7 @@ type port struct{}
 func openPort(string, netip.Addr, []netip.Addr, []netip.Addr) (*port, error) { return nil, errNotLinux }
 
 func (*port) source() netip.Addr       { return netip.Addr{} }
-func (*port) inspect() error           { return errNotLinux }
+func (*port) inspect() (bool, error)   { return false, errNotLinux }
 func (*port) send(advertisement) error { return errNotLinux }
 func (*port) hold(time.Duration) error { return errNotLinux }
 func (*port) drop() error              { return errNotLinux }

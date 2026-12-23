@@ -64,6 +64,8 @@ type elector struct {
 	due time.Time
 	// interval is that of the holder.
 	interval time.Duration
+	// awakeAt is when the elector last had a turn.
+	awakeAt time.Time
 	// steadySince is when this node last came back from anything that cost it the address.
 	steadySince time.Time
 }
@@ -71,7 +73,7 @@ type elector struct {
 func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, steadySince, now time.Time) *elector {
 	e := &elector{
 		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit,
-		steadySince: steadySince, interval: advertisementInterval,
+		steadySince: steadySince, awakeAt: now, interval: advertisementInterval,
 	}
 	e.waitForHolder(now)
 	return e
@@ -92,14 +94,25 @@ func (e *elector) waitForHolder(now time.Time) {
 // take the address or to keep it.
 func (e *elector) advertised() uint8 { return min(e.priority, e.limit()) }
 
-func (e *elector) tick(now time.Time) action {
-	late := now.Sub(e.due)
-	switch {
-	case late < 0:
-		return nothing
-	case late > missedAdvertisements*e.interval:
-		// This process did not run for so long that another node has the address.
+// wake is to be called at least once per advertisementInterval. It notices that this
+// process did not run for a while. Another node can then have the address, and the
+// packets that say so can still be unread.
+func (e *elector) wake(now time.Time) action {
+	pause := now.Sub(e.awakeAt)
+	e.awakeAt = now
+	if e.holding && now.Sub(e.due) >= (missedAdvertisements-1)*e.interval || !e.holding && pause > 2*advertisementInterval {
 		return e.giveWay(now)
+	}
+	return nothing
+}
+
+func (e *elector) tick(now time.Time) action {
+	if a := e.wake(now); a != nothing {
+		return a
+	}
+	switch {
+	case now.Before(e.due):
+		return nothing
 	case e.holding:
 		e.due = now.Add(e.interval)
 		return advertise
@@ -130,6 +143,9 @@ func (e *elector) giveWay(now time.Time) action {
 
 // hear takes an advertisement of another node.
 func (e *elector) hear(now time.Time, from netip.Addr, priority uint8, interval time.Duration) action {
+	if a := e.wake(now); a != nothing {
+		return a
+	}
 	if e.holding {
 		own := e.advertised()
 		if priority > own || priority == own && from.Compare(e.self) > 0 {
@@ -142,7 +158,7 @@ func (e *elector) hear(now time.Time, from netip.Addr, priority uint8, interval 
 	switch {
 	case priority == givesUp:
 		e.due = now.Add(e.skew())
-	case priority >= e.priority || priority <= foundLongAgo || !e.steady(now):
+	case priority >= e.advertised() || priority <= foundLongAgo || !e.steady(now):
 		// A holder without a leader is no reason to move the address.
 		e.interval = interval
 		e.waitForHolder(now)

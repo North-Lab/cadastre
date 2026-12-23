@@ -217,7 +217,10 @@ func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, li
 	defer lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	elsewhere := forward.New(ctx, settings, log)
+	// The node answers until it has handed over its virtual IPs.
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopServing()
+	elsewhere := forward.New(serving, settings, log)
 	own.start(query.Unfiltered(zones, elsewhere))
 	// Queries wait for this too, or blocked names would be answered at first.
 	if err := lists.Start(ctx, filter); err != nil {
@@ -228,19 +231,17 @@ func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, li
 		Updates:   update.New(settings, node, log),
 		Transfers: update.NewTransferrer(settings, node, log),
 	}
-	// The node answers until it has handed over its virtual IPs.
-	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopServing()
 	stopped := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		log.Info("DNS listening", "address", listener.Addr())
 		go func() { stopped <- listener.Serve(serving, handlers, log) }()
 	}
+	var onVirtualIPs sync.WaitGroup
 	virtualIPs.Start(ctx, vrrp.Options{
 		NodeID: local.Node.ID, Interface: local.VirtualIP.Interface, Source: addresses,
 		Servers: selfCheckAddresses(listeners), Ask: checkSelf,
 		Serve: func(address netip.Addr) ([]netip.AddrPort, func(), error) {
-			return serveAlso(address, listeners, handlers, log)
+			return serveAlso(serving, &onVirtualIPs, address, listeners, handlers, log)
 		},
 		Leader: func() string { return node.Status().LeaderID },
 	})
@@ -254,6 +255,7 @@ func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, li
 		stop()
 	}
 	virtualIPs.Wait()
+	onVirtualIPs.Wait()
 	return err
 }
 

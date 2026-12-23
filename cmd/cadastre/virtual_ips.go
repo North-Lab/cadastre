@@ -17,11 +17,10 @@ func selfCheckAddresses(listeners []*wire.Listener) []netip.AddrPort {
 	var addresses []netip.AddrPort
 	for _, listener := range listeners {
 		address := listener.AddrPort()
-		switch address.Addr() {
-		case netip.IPv4Unspecified():
+		// A listener for all IPv6 addresses is one for IPv4 too, and a machine can be
+		// without IPv6.
+		if address.Addr().IsUnspecified() {
 			address = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), address.Port())
-		case netip.IPv6Unspecified():
-			address = netip.AddrPortFrom(netip.IPv6Loopback(), address.Port())
 		}
 		addresses = append(addresses, address)
 	}
@@ -38,14 +37,10 @@ func checkSelf(ctx context.Context, server netip.AddrPort) error {
 }
 
 // serveAlso answers on an address that the machine has just got, at every port that
-// no listener has for all addresses.
-func serveAlso(address netip.Addr, listeners []*wire.Listener, handlers wire.Handlers, log *slog.Logger) (servers []netip.AddrPort, stop func(), err error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var serving sync.WaitGroup
-	stop = func() {
-		cancel()
-		serving.Wait()
-	}
+// no listener has for all addresses. After stop, serving ends once every query has
+// its answer.
+func serveAlso(ctx context.Context, serving *sync.WaitGroup, address netip.Addr, listeners []*wire.Listener, handlers wire.Handlers, log *slog.Logger) (servers []netip.AddrPort, stop func(), err error) {
+	ctx, stop = context.WithCancel(ctx)
 	for _, port := range portsWithout(address, listeners) {
 		server := netip.AddrPortFrom(address, port)
 		listener, err := wire.Listen(server)

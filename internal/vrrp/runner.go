@@ -160,14 +160,14 @@ func (r *runner) takePart(ctx context.Context) error {
 			return
 		}
 		dropped := port.drop()
+		r.manager.setStatus(v.ID, Status{State: Ready})
 		if reason != "" {
 			dropped = errors.Join(dropped, say(givesUp))
 		} else {
-			reason = "another node has it"
+			reason = "another node has it, or can have it because this one did not run for a while"
 		}
 		held.end()
 		held = nil
-		r.manager.setStatus(v.ID, Status{State: Ready})
 		r.log().Info("this node no longer holds the virtual IP", "reason", reason)
 		if dropped != nil {
 			r.log().Warn("the virtual IP was not handed over cleanly", "error", dropped)
@@ -226,7 +226,13 @@ func (r *runner) takePart(ctx context.Context) error {
 		case <-timer.C:
 			failed = act(e.tick(time.Now()))
 		case <-inspect.C:
-			failed = port.inspect()
+			var changed bool
+			if changed, failed = port.inspect(); failed == nil {
+				failed = act(e.wake(time.Now()))
+			}
+			if changed && held != nil {
+				held.announcements = 0
+			}
 		}
 		if failed != nil {
 			giveUp(failed.Error())

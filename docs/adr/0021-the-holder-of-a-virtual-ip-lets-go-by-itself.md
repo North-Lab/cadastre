@@ -37,5 +37,5 @@ supersedes: []
 ## Consequences
 
 - In a cluster of two, a split leaves both nodes without a leader. Either can then keep the address.
-- A machine that is so busy that the node does not run for 2 seconds loses the address.
+- A machine that is so busy that the node does not run for about 1.5 seconds loses the address, because another node can have it by then.
 - Everyone on the network segment can claim the address, because VRRP version 3 has no authentication. That is no worse than with ARP.

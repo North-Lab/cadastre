@@ -1,6 +1,7 @@
 package vrrp
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -47,11 +48,8 @@ func openPort(device string, virtual netip.Addr, peers, allVirtual []netip.Addr)
 		return nil, fmt.Errorf("the network interface %q of virtual_ip.interface: %w", device, err)
 	}
 	p := &port{device: found, virtual: virtual}
-	if err := p.inspect(); err != nil {
+	if _, err := p.inspect(); err != nil {
 		return nil, err
-	}
-	if len(found.HardwareAddr) != 6 {
-		return nil, fmt.Errorf("the network interface %q is not an Ethernet one", device)
 	}
 	if err := p.checkFree(); err != nil {
 		return nil, err
@@ -88,18 +86,47 @@ func checkCapabilities() error {
 	return nil
 }
 
-// inspect finds out whether the interface still works.
-func (p *port) inspect() error {
+// inspect finds out whether the interface still works, and whether it has got another
+// MAC address, as that of a bond or a bridge can.
+func (p *port) inspect() (changed bool, err error) {
 	now, err := net.InterfaceByName(p.device.Name)
 	switch {
 	case err != nil:
-		return fmt.Errorf("the network interface %q: %w", p.device.Name, err)
+		return false, fmt.Errorf("the network interface %q: %w", p.device.Name, err)
 	case now.Index != p.device.Index:
-		return fmt.Errorf("the network interface %q is another one now", p.device.Name)
+		return false, fmt.Errorf("the network interface %q is another one now", p.device.Name)
 	case now.Flags&net.FlagUp == 0 || now.Flags&net.FlagRunning == 0:
-		return fmt.Errorf("the network interface %q is down or has no link", p.device.Name)
+		return false, fmt.Errorf("the network interface %q is down or has no link", p.device.Name)
+	case len(now.HardwareAddr) != 6:
+		return false, fmt.Errorf("the network interface %q is not an Ethernet one", p.device.Name)
 	}
-	return nil
+	if p.own.IsValid() {
+		assigned, err := addressesOf(now)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(assigned, p.own) {
+			return false, fmt.Errorf("the network interface %q no longer has the address %s", p.device.Name, p.own)
+		}
+	}
+	changed = !bytes.Equal(now.HardwareAddr, p.device.HardwareAddr)
+	p.device = now
+	return changed, nil
+}
+
+func addressesOf(device *net.Interface) ([]netip.Addr, error) {
+	assigned, err := device.Addrs()
+	if err != nil {
+		return nil, fmt.Errorf("listing the addresses of the network interface %q: %w", device.Name, err)
+	}
+	var addresses []netip.Addr
+	for _, a := range assigned {
+		if network, ok := a.(*net.IPNet); ok {
+			address, _ := netip.AddrFromSlice(network.IP)
+			addresses = append(addresses, address.Unmap())
+		}
+	}
+	return addresses, nil
 }
 
 // checkFree refuses an address that this machine has anyway. Holding it would give it
@@ -125,17 +152,11 @@ func (p *port) checkFree() error {
 // chooseSource returns the address that the other nodes know this one by: the
 // interface's one among the peers or, with multicast, the one that RFC 9568 says.
 func (p *port) chooseSource(peers, allVirtual []netip.Addr) (netip.Addr, error) {
-	assigned, err := p.device.Addrs()
+	assigned, err := addressesOf(p.device)
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	for _, a := range assigned {
-		network, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		address, _ := netip.AddrFromSlice(network.IP)
-		address = address.Unmap()
+	for _, address := range assigned {
 		if address.Is4() != p.virtual.Is4() || slices.Contains(allVirtual, address) {
 			continue
 		}

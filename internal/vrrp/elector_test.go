@@ -250,3 +250,46 @@ func TestNodeThatDidNotRunDropsTheAddress(t *testing.T) {
 		t.Errorf("another node did %v after 10 seconds without a turn", got)
 	}
 }
+
+func TestHolderThatDidNotRunGivesWayToWhomItHears(t *testing.T) {
+	t.Parallel()
+	s := newSegment([]string{"a"}, time.Minute, "a", "b")
+	s.run(10 * time.Second)
+	a, b := s.node("a"), s.node("b")
+	// The packet of the new holder can come before a's own timer.
+	later := s.now.Add(5 * time.Second)
+	if got := a.hear(later, b.self, b.advertised(), advertisementInterval); got != dropAddress || a.holding {
+		t.Errorf("the holder did %v when it heard another one after 5 seconds without a turn", got)
+	}
+}
+
+func TestNodeThatDidNotRunListensBeforeItTakesTheAddress(t *testing.T) {
+	t.Parallel()
+	s := newSegment(nil, time.Minute, "a", "b")
+	s.run(10 * time.Second)
+	other := s.node("a")
+	if other.holding {
+		other = s.node("b")
+	}
+	for pause := time.Duration(0); pause < 10*time.Second; pause += 100 * time.Millisecond {
+		elector := *other.elector
+		// The last packet of the holder came just before the pause.
+		elector.hear(s.now, s.node(s.holders()[0]).self, otherPriority, advertisementInterval)
+		if got := elector.tick(s.now.Add(pause)); pause > 1200*time.Millisecond && got != nothing {
+			t.Errorf("after %s without a turn, the node did %v before it could hear the holder", pause, got)
+		}
+	}
+}
+
+func TestPreferredNodeWithoutALeaderLeavesTheAddressAlone(t *testing.T) {
+	t.Parallel()
+	s := newSegment([]string{"a"}, time.Minute, "b", "a", "c")
+	s.node("a").limit = func() uint8 { return withoutLeader }
+	s.node("a").stopped = true
+	s.run(5 * time.Second)
+	s.restart(s.node("a"))
+	s.run(time.Hour)
+	if len(s.history) != 1 {
+		t.Errorf("the address went to %q", s.history)
+	}
+}
