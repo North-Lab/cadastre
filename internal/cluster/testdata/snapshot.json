@@ -42,7 +42,8 @@
 {"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}
 ],"update_keys":{"keys":[
 {"id":"k1","name":"external-dns","algorithm":"hmac-sha256","zones":["owned.example"],"names":["*.apps.owned.example"],"sealed_secret":"dHdv","secret_version":2,"owner":{"kind":"api-token","name":"tofu"}},
-{"id":"k3","name":"kea","algorithm":"hmac-sha256","zones":["owned.example"],"sealed_secret":"dHdv","secret_version":2,"owner":{"kind":"api-token","name":"tofu"}}
+{"id":"k3","name":"kea","algorithm":"hmac-sha256","zones":["owned.example"],"sealed_secret":"dHdv","secret_version":2,"owner":{"kind":"api-token","name":"tofu"}},
+{"id":"k4","name":"secondary","algorithm":"hmac-sha256","zones":["owned.example"],"zone_transfers":true,"sealed_secret":"b25l","secret_version":1,"owner":{"kind":"api-token","name":"tofu"}}
 ],"used_signatures":[{"signature":"aa01","until":1798000600},{"signature":"aa02","until":1798000601},{"signature":"aa03","until":1798000602},{"signature":"aa04","until":1798000603}]},"identity":{"provider":{"issuer":"https://id.example.com/","client_id":"cadastre","admin_groups":["DNS admins"],"read_only_groups":["family"],"owner":{"kind":"person","name":"https://id.example.com/#u1"}},"sessions":[
 {"id":"s3","issuer":"https://id.example.com/","subject":"u1","client_id":"cadastre","groups":["family"],"expires_at":"2027-01-31T00:00:00Z","hash":"bcf4be8a4afa78499beda62376ce87a72e7bb79e9437b45ac159d4bf5dc0d604"}
 ]},"audit_history":{"last_id":14,"entries":[

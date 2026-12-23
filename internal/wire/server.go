@@ -81,6 +81,8 @@ type Handlers struct {
 	Query Handler
 	// Updates is nil for a server that takes none.
 	Updates Updater
+	// Transfers is nil for a server that gives none.
+	Transfers Transferrer
 }
 
 // Listener holds one address for DNS over UDP and TCP.
@@ -130,7 +132,7 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 // Serve answers messages until the context ends, and then releases the address.
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
-	s := &server{handlers.Query, handlers.Updates, log}
+	s := &server{handlers.Query, handlers.Updates, handlers.Transfers, log}
 	udp, tcp := s.newServer(), s.newServer()
 	udp.PacketConn = l.udp
 	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
@@ -167,9 +169,10 @@ func start(ctx context.Context, network string, server *dns.Server, stopped chan
 }
 
 type server struct {
-	handler Handler
-	updates Updater
-	log     *slog.Logger
+	handler   Handler
+	updates   Updater
+	transfers Transferrer
+	log       *slog.Logger
 }
 
 func (s *server) newServer() *dns.Server {
@@ -202,7 +205,7 @@ func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 	return dns.MsgAccept
 }
 
-func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
+func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	defer func() {
 		if problem := recover(); problem != nil {
 			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
@@ -223,6 +226,10 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	}
 	if m.Opcode == dns.OpcodeUpdate && m.Version == 0 {
 		s.serveUpdate(w, m)
+		return
+	}
+	if s.transfers != nil && m.Version == 0 && asksForTransfer(m) {
+		s.serveTransfer(ctx, w, m)
 		return
 	}
 	s.reply(w, m, s.answer(w, m), limit)
