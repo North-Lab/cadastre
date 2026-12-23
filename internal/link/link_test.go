@@ -158,3 +158,14 @@ func TestJoiningNodeChecksTheClusterFirst(t *testing.T) {
 		t.Error("it trusts a node of another cluster")
 	}
 }
+
+func TestAuthorityWorksAfterAWrongClockIsCorrected(t *testing.T) {
+	t.Parallel()
+	var at clock
+	at.ahead.Store(int64(-5 * 365 * 24 * time.Hour))
+	authority := newAuthority(t)
+	a, b := start(t, &at, roster(authority, one, 2, two)), start(t, &at, roster(authority, two, 2, one))
+	if _, err := dial(t, a, b); err != nil {
+		t.Error(err)
+	}
+}

@@ -79,6 +79,8 @@ type Node struct {
 	roster      *savedRoster
 	removed     chan struct{}
 	removedOnce sync.Once
+	// taking is held while the leader takes a node in or out.
+	taking sync.Mutex
 }
 
 type Status struct {
@@ -494,12 +496,14 @@ func apply[C any](n *Node, entry logEntry) (C, error) {
 	return change.(C), nil
 }
 
-func (n *Node) commit(entry logEntry) (any, error) {
+func (n *Node) commit(entry logEntry) (any, error) { return n.commitWith(entry, n.propose) }
+
+func (n *Node) commitWith(entry logEntry, propose func(encoded []byte) (result, error)) (any, error) {
 	if entry.Writer == (owners.Owner{}) && entry.Update == nil {
 		return nil, errors.New("the change has no writer")
 	}
-	if err := n.state.unreadable(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
 	}
 	entry.Time = time.Now().UTC()
 	if latest := n.state.audit.Latest(); latest.Sub(entry.Time) > clockTolerance {
@@ -509,7 +513,7 @@ func (n *Node) commit(entry logEntry) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	applied, err := n.propose(encoded)
+	applied, err := propose(encoded)
 	if err != nil {
 		return nil, err
 	}

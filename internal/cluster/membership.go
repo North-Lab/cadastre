@@ -181,13 +181,21 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 		}
 		return 0, &leaderElsewhere{}
 	}
-	change := nodes.Change{Operation: nodes.RemoveNode, Node: &nodes.Node{ID: id}}
-	if _, err := n.changeNodes(origin, change); err != nil {
+	// First out of Raft, where the node could still be needed for the quorum, and only
+	// then off the list. The other way around, a leader that stops in between could
+	// need the vote of a node that nobody talks to any more. This way the removal can
+	// just be asked for again.
+	n.taking.Lock()
+	defer n.taking.Unlock()
+	if err := n.dropServer(raft.ServerID(id)); isNotLeader(err) {
+		return 0, n.elsewhere()
+	} else if err != nil {
 		return 0, err
 	}
-	// If this fails, watch does it later.
-	if err := n.dropServer(raft.ServerID(id)); err != nil {
-		n.log.Warn("a removed node still counts for the quorum, until this node succeeds in taking it out", "removed", id, "error", err)
+	change := nodes.Change{Operation: nodes.RemoveNode, Node: &nodes.Node{ID: id}}
+	// Only here, because another leader may be letting the node take part again.
+	if _, err := n.commitWith(logEntry{Origin: origin, Nodes: &change}, n.proposeAsLeader); err != nil {
+		return 0, err
 	}
 	return n.raft.AppliedIndex(), nil
 }
@@ -242,19 +250,9 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	if _, err := netip.ParseAddrPort(asked.Address); err != nil {
 		return attended{}, err
 	}
-	id, address := raft.ServerID(from.ID), raft.ServerAddress(asked.Address)
-	servers := n.servers()
-	i := slices.IndexFunc(servers, func(s raft.Server) bool { return s.ID == id })
-	voting := i >= 0 && servers[i].Suffrage == raft.Voter
-	var err error
-	switch {
-	case !voting && asked.CaughtUp:
-		err = n.raft.AddVoter(id, address, 0, applyTimeout).Error()
-		voting = true
-	case i < 0 || servers[i].Address != address:
-		// This keeps the vote of a node that has one.
-		err = n.raft.AddNonvoter(id, address, 0, applyTimeout).Error()
-	}
+	n.taking.Lock()
+	defer n.taking.Unlock()
+	voting, err := n.takeIn(from, raft.ServerAddress(asked.Address), asked.CaughtUp)
 	if err == nil {
 		err = n.raft.Barrier(applyTimeout).Error()
 	}
@@ -262,6 +260,32 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 		return attended{}, n.elsewhere()
 	}
 	return attended{n.raft.AppliedIndex(), voting}, err
+}
+
+// takeIn makes a node on the list part of Raft. Nothing can take it off the list in
+// the meantime: n.taking is held, and Raft refuses if its configuration has changed.
+func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp bool) (voting bool, err error) {
+	configuration := n.raft.GetConfiguration()
+	if err := configuration.Error(); err != nil {
+		return false, err
+	}
+	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
+		return false, err
+	}
+	if node, ok := n.state.nodes.Roster().Numbered(from.Number); !ok || node.ID != from.ID {
+		return false, ErrRemoved
+	}
+	id, servers := raft.ServerID(from.ID), configuration.Configuration().Servers
+	i := slices.IndexFunc(servers, func(s raft.Server) bool { return s.ID == id })
+	voting = i >= 0 && servers[i].Suffrage == raft.Voter
+	switch {
+	case !voting && caughtUp:
+		return true, n.raft.AddVoter(id, address, configuration.Index(), applyTimeout).Error()
+	case i < 0 || servers[i].Address != address:
+		// This keeps the vote of a node that has one.
+		return voting, n.raft.AddNonvoter(id, address, configuration.Index(), applyTimeout).Error()
+	}
+	return voting, nil
 }
 
 // catchUp returns once this node has every change that the leader had when it was
@@ -282,7 +306,7 @@ func (n *Node) catchUp(ctx context.Context) error {
 	return nil
 }
 
-// watch ends what a removal could not finish, and finds out whether this node was
+// watch finds out whether this node was
 // removed while it could not hear of it.
 func (n *Node) watch(ctx context.Context) {
 	ticker := time.NewTicker(watchInterval)
@@ -293,20 +317,7 @@ func (n *Node) watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		roster := n.state.nodes.Roster()
-		switch _, leader := n.raft.LeaderWithID(); {
-		case n.raft.State() == raft.Leader:
-			if !n.ready.Load() || roster.IsZero() {
-				continue
-			}
-			for _, server := range n.servers() {
-				if _, ok := roster.Named(string(server.ID)); !ok {
-					if err := n.dropServer(server.ID); err != nil {
-						n.log.Warn("a removed node still counts for the quorum", "removed", server.ID, "error", err)
-					}
-				}
-			}
-		case leader == "":
+		if _, leader := n.raft.LeaderWithID(); leader == "" {
 			n.askWhetherRemoved(ctx)
 		}
 	}

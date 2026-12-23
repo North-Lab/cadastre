@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -18,39 +19,44 @@ const snapshotPoll = 20 * time.Millisecond
 // change, it keeps what applying each change gave: a node that passed a change to
 // the leader gets the result from its own state.
 type progress struct {
-	mu      sync.Mutex
-	index   uint64
-	waiting int
+	mu    sync.Mutex
+	index uint64
+	// waiting has, for each wait, the last change from before it.
+	waiting map[*uint64]bool
 	results map[uint64]result
 	moved   chan struct{}
 }
 
 func newProgress() *progress {
-	return &progress{results: map[uint64]result{}, moved: make(chan struct{})}
+	return &progress{waiting: map[*uint64]bool{}, results: map[uint64]result{}, moved: make(chan struct{})}
 }
 
 func (p *progress) record(index uint64, applied result) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.index = index
-	if p.waiting > 0 {
+	if len(p.waiting) > 0 {
 		p.results[index] = applied
 		close(p.moved)
 		p.moved = make(chan struct{})
 	}
 }
 
-// follow keeps results until stop is called.
+// follow keeps the results of later changes until stop is called.
 func (p *progress) follow() (stop func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.waiting++
+	start := new(p.index)
+	p.waiting[start] = true
 	return func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.waiting--; p.waiting == 0 {
-			clear(p.results)
+		delete(p.waiting, start)
+		oldest := p.index
+		for other := range p.waiting {
+			oldest = min(oldest, *other)
 		}
+		maps.DeleteFunc(p.results, func(index uint64, _ result) bool { return index <= oldest })
 	}
 }
 

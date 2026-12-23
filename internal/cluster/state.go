@@ -125,8 +125,7 @@ func (s *replicatedState) applyLog(log *raft.Log) result {
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
-		s.fault.Store(&err)
-		s.log.Error("the replicated state stopped", "error", err)
+		s.stop(err)
 	}
 	return result{change, err}
 }
@@ -269,7 +268,22 @@ func (s *replicatedState) current() snapshot {
 	}
 }
 
+// Restore stops the state at a snapshot that it cannot read. The changes before that
+// are gone from the leader's log, so nothing could follow the state that it has.
 func (s *replicatedState) Restore(from io.ReadCloser) error {
+	err := s.restore(from)
+	if err != nil {
+		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
+	}
+	return err
+}
+
+func (s *replicatedState) stop(fault error) {
+	s.fault.Store(&fault)
+	s.log.Error("the replicated state stopped", "error", fault)
+}
+
+func (s *replicatedState) restore(from io.ReadCloser) error {
 	defer from.Close()
 	var saved snapshot
 	if err := decode(from, &saved); err != nil {
@@ -310,3 +324,31 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 }
 
 func (snapshot) Release() {}
+
+// check finds what this version cannot read in a change, without the state.
+func (e logEntry) check() error {
+	switch {
+	case e.Zones != nil:
+		return e.Zones.Check()
+	case e.Settings != nil:
+		return e.Settings.Check()
+	case e.Networks != nil:
+		return e.Networks.Check()
+	case e.Filtering != nil:
+		return e.Filtering.Check()
+	case e.Tokens != nil:
+		return e.Tokens.Check()
+	case e.UpdateKeys != nil:
+		return e.UpdateKeys.Check()
+	case e.Update != nil:
+		return e.Update.check()
+	case e.Identity != nil:
+		return e.Identity.Check()
+	case e.Nodes != nil:
+		return e.Nodes.Check()
+	case e.Login != nil:
+		return nil
+	default:
+		return errUnknownChange
+	}
+}

@@ -23,7 +23,7 @@ Nodes talk to each other on one port, `cluster.address`, over TLS 1.3. The clien
 
 **A change goes to the leader as the entry for the log.** The node that got the request makes the entry, with its writer, route, client and time, and sends it on. It then waits until it has applied the entry itself, and answers with what that gave. All nodes apply a change alike, so no result has to be sent back. A node asks another one only while no node has begun with the request, because a change whose answer was lost may have been made.
 
-**Removal first takes the node off the list, then out of Raft.** The leader finishes the second step later if it fails. It refuses to remove a node if too few of the others can be reached to make changes, because nothing could undo that. A removed node stops, so that it does not answer from old zones.
+**Removal first takes the node out of Raft, then off the list.** If the leader stops in between, the node is still on the list and the removal can be asked for again. The other way around, a cluster of two could be left needing the vote of a node that nobody talks to any more. The leader refuses to remove a node if too few of the others can be reached to make changes, because nothing could undo that. A removed node stops, so that it does not answer from old zones.
 
 **Nodes and join tokens have no owner, and OpenTofu does not manage them.** Owners keep tools from overwriting each other's settings (ADR 0013), and neither has any. A token lives for minutes and works once, so OpenTofu would plan another one after each use. A node comes from a command on its own machine. The audit history has both. The writer of a node that joined is its token.
 
@@ -39,4 +39,5 @@ Nodes talk to each other on one port, `cluster.address`, over TLS 1.3. The clien
 - A cluster that has had a join token cannot change its encryption key. A command for it can come later.
 - Clocks may differ by a month before nodes refuse each other's certificates.
 - A version from before this one stops at the first join token (ADR 0002). It could not join, so none can be among several nodes.
+- A node that cannot read a snapshot from its leader stops its state, as at a change that it cannot read (ADR 0002).
 - A leader refuses a change from another node that its own version cannot read. #25 decides when new formats start.

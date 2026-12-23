@@ -19,13 +19,19 @@ import (
 )
 
 const (
-	authorityLifetime = 100 * 365 * 24 * time.Hour
 	// A certificate starts in the past and is renewed long before its end, so
 	// that nodes whose clocks differ by weeks still accept each other's.
 	backdated    = 30 * 24 * time.Hour
 	lifetime     = 60 * 24 * time.Hour
 	renewBefore  = 30 * 24 * time.Hour
 	organization = "Cadastre cluster"
+)
+
+// The authority cannot be replaced, so no clock may have a say in how long it lasts.
+// The second is what RFC 5280, section 4.1.2.5, gives for a certificate without an end.
+var (
+	authorityStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	authorityEnd   = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 )
 
 // Identity is who a certificate is for.
@@ -46,12 +52,11 @@ func NewAuthority() (certificate, key []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{Organization: []string{organization}, CommonName: rand.Text()},
-		NotBefore:             now.Add(-backdated),
-		NotAfter:              now.Add(authorityLifetime),
+		NotBefore:             authorityStart,
+		NotAfter:              authorityEnd,
 		KeyUsage:              x509.KeyUsageCertSign,
 		IsCA:                  true,
 		BasicConstraintsValid: true,

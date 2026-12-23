@@ -140,6 +140,8 @@ func handle[In, Out any](mux *http.ServeMux, path string, limit int64, do func(*
 		case errors.As(err, &elsewhere):
 			failed.Leader = elsewhere.address
 			answer(w, http.StatusMisdirectedRequest, failed)
+		case errors.Is(err, ErrRemoved):
+			answer(w, http.StatusGone, failed)
 		case errors.As(err, &failed.Refusal):
 			answer(w, http.StatusConflict, failed)
 		default:

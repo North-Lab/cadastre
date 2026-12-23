@@ -121,7 +121,7 @@ func checkClusterAddress(address string) error {
 		return nil
 	}
 	parsed, err := netip.ParseAddrPort(address)
-	if err != nil || parsed.Addr().IsUnspecified() {
+	if err != nil || parsed.Addr().IsUnspecified() || parsed.Addr().Zone() != "" {
 		return fmt.Errorf("%q is not the IP address and port where other nodes reach this one, such as 192.0.2.1:8444", address)
 	}
 	return nil

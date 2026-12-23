@@ -41,7 +41,7 @@ func joinCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func join(bootstrapFile, address string, stdin io.Reader, prompt io.Writer) (id string, err error) {
-	if _, err := netip.ParseAddrPort(address); err != nil {
+	if parsed, err := netip.ParseAddrPort(address); err != nil || parsed.Addr().Zone() != "" {
 		return "", fmt.Errorf("%q is not an IP address and port, such as 192.0.2.1:8444", address)
 	}
 	settings, err := bootstrap.Load(bootstrapFile)

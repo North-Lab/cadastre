@@ -14,15 +14,9 @@ var errUnseen = fmt.Errorf("%w: the change was made or refused, but this node on
 
 // propose puts a change in the log, and returns what applying it gave on this node.
 func (n *Node) propose(encoded []byte) (result, error) {
-	if n.raft.State() == raft.Leader || n.link == nil {
-		future := n.raft.Apply(encoded, applyTimeout)
-		err := future.Error()
-		if err == nil {
-			return future.Response().(result), nil
-		}
-		if !isNotLeader(err) || n.link == nil {
-			return result{}, unavailable(err)
-		}
+	applied, err := n.proposeAsLeader(encoded)
+	if n.link == nil || !errors.Is(err, errNotLeader) {
+		return applied, unavailable(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), forwardTimeout)
 	defer cancel()
@@ -41,17 +35,36 @@ func (n *Node) propose(encoded []byte) (result, error) {
 	return applied, nil
 }
 
+// proposeAsLeader fails with errNotLeader, and has done nothing, on any other node.
+func (n *Node) proposeAsLeader(encoded []byte) (result, error) {
+	if n.raft.State() != raft.Leader {
+		return result{}, n.elsewhere()
+	}
+	future := n.raft.Apply(encoded, applyTimeout)
+	if err := future.Error(); isNotLeader(err) {
+		return result{}, n.elsewhere()
+	} else if err != nil {
+		return result{}, unavailable(err)
+	}
+	return future.Response().(result), nil
+}
+
 // changeForAnother puts the change of another node in the log. That node gets the
 // result from its own state.
 func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
 	if n.raft.State() != raft.Leader {
 		return committed{}, n.elsewhere()
 	}
-	if err := n.state.unreadable(); err != nil {
+	if err := n.checkLoaded(); err != nil {
 		return committed{}, err
 	}
 	// A change that only a newer version can read would stop this node.
-	if err := decode(bytes.NewReader(change), new(logEntry)); err != nil {
+	var entry logEntry
+	err := decode(bytes.NewReader(change), &entry)
+	if err == nil {
+		err = entry.check()
+	}
+	if err != nil {
 		return committed{}, errors.New("the leader's version of Cadastre cannot read the change: " + err.Error())
 	}
 	future := n.raft.Apply(change, applyTimeout)
