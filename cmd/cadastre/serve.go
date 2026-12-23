@@ -100,7 +100,6 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		if clusterListener, err = net.Listen("tcp", address); err != nil {
 			return fmt.Errorf("cluster.address: %w", err)
 		}
-		clusterListener = bounded.NewListener(clusterListener, log)
 		defer clusterListener.Close()
 		log.Info("cluster listening", "address", clusterListener.Addr().String())
 	}

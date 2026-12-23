@@ -36,9 +36,6 @@ const (
 	maxJoinRequest = 4 << 10
 	requestTimeout = 30 * time.Second
 	pingTimeout    = 2 * time.Second
-	// maxConnectionsToNode is far below what a node accepts from one address, which has
-	// to be enough for Raft too. More requests wait.
-	maxConnectionsToNode = 24
 )
 
 var (
@@ -219,7 +216,7 @@ func newRequester(dial func(ctx context.Context, address string) (net.Conn, erro
 			}
 			return connection, nil
 		},
-		IdleConnTimeout: time.Minute, MaxConnsPerHost: maxConnectionsToNode,
+		IdleConnTimeout: time.Minute,
 	}}
 }
 

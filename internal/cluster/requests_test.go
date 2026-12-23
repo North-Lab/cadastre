@@ -1,20 +1,16 @@
 package cluster
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/North-Lab/cadastre/internal/bounded"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -77,36 +73,6 @@ func TestUnavailableIsSaidOnce(t *testing.T) {
 		want := ErrUnavailable.Error() + ": the disk is full"
 		if err := askFor(t, fails); !errors.Is(err, ErrUnavailable) || err.Error() != want {
 			t.Errorf("%q arrives as %q, want %q", fails, err, want)
-		}
-	}
-}
-
-// The other node closes the connections of one address above a limit.
-func TestManyRequestsAtOnceShareFewConnections(t *testing.T) {
-	t.Parallel()
-	const requests = 200
-	mux := http.NewServeMux()
-	handle(mux, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, nil })
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: mux}
-	defer server.Close()
-	go server.Serve(bounded.NewListener(listener, slog.New(slog.DiscardHandler)))
-	requester := newRequester(func(ctx context.Context, address string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "tcp", address)
-	})
-	failed := make(chan error, requests)
-	for range requests {
-		go func() {
-			_, err := post[struct{}](t.Context(), requester, listener.Addr().String(), pingPath, struct{}{})
-			failed <- err
-		}()
-	}
-	for range requests {
-		if err := <-failed; err != nil {
-			t.Fatal(err)
 		}
 	}
 }
