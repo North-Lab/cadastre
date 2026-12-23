@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,8 +26,14 @@ const ClientID = "cadastre-cli"
 // IdentityProvider is a fake OpenID Connect provider with the device-code flow.
 type IdentityProvider struct {
 	URL string
-	// VerificationURI is the address that a login shows, if a test sets it.
+	// A test can set these before a login, in place of the usual answers.
 	VerificationURI string
+	UserCode        string
+	TokenEndpoint   string
+	// Scopes are those that the provider says it supports. It says nothing about
+	// them by default. If groups is not among them, it refuses that scope and
+	// gives everyone's groups without it.
+	Scopes []string
 
 	t       testing.TB
 	server  *httptest.Server
@@ -38,15 +46,20 @@ type IdentityProvider struct {
 	stumbles int
 	keysFail bool
 	keysURL  string
-	pending  map[string]string // from user code to device code
+	pending  map[string]pendingLogin // by user code
 	outcomes map[string]map[string]string
+}
+
+type pendingLogin struct {
+	deviceCode string
+	getsGroups bool
 }
 
 func NewIdentityProvider(t testing.TB) *IdentityProvider {
 	t.Helper()
 	p := &IdentityProvider{
 		t: t, arrived: make(chan struct{}, 100), stop: make(chan struct{}),
-		pending: map[string]string{}, outcomes: map[string]map[string]string{},
+		pending: map[string]pendingLogin{}, outcomes: map[string]map[string]string{},
 	}
 	for i := range p.keys {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -60,14 +73,18 @@ func NewIdentityProvider(t testing.TB) *IdentityProvider {
 		p.mu.Lock()
 		keysURL := cmp.Or(p.keysURL, p.URL+"/keys")
 		p.mu.Unlock()
-		answer(w, http.StatusOK, map[string]any{
+		document := map[string]any{
 			"issuer":                                p.URL,
 			"authorization_endpoint":                p.URL + "/authorize",
-			"token_endpoint":                        p.URL + "/token",
+			"token_endpoint":                        cmp.Or(p.TokenEndpoint, p.URL+"/token"),
 			"device_authorization_endpoint":         p.URL + "/device",
 			"jwks_uri":                              keysURL,
 			"id_token_signing_alg_values_supported": []string{"ES256"},
-		})
+		}
+		if p.Scopes != nil {
+			document["scopes_supported"] = p.Scopes
+		}
+		answer(w, http.StatusOK, document)
 	})
 	mux.HandleFunc("GET /keys", p.showKeys)
 	mux.HandleFunc("POST /device", p.startDevice)
@@ -133,16 +150,19 @@ func (p *IdentityProvider) startDevice(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
-	deviceCode, userCode := rand.Text(), rand.Text()[:8]
-	shown := p.URL + "/activate"
-	if p.VerificationURI != "" {
-		shown = p.VerificationURI
+	const groups = "groups"
+	asked := slices.Contains(strings.Fields(r.FormValue("scope")), groups)
+	hasScope := p.Scopes == nil || slices.Contains(p.Scopes, groups)
+	if asked && !hasScope {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "invalid_scope"})
+		return
 	}
+	deviceCode, userCode := rand.Text(), cmp.Or(p.UserCode, rand.Text()[:8])
 	p.mu.Lock()
-	p.pending[userCode] = deviceCode
+	p.pending[userCode] = pendingLogin{deviceCode, asked || !hasScope}
 	p.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{
-		"device_code": deviceCode, "user_code": userCode, "verification_uri": shown,
+		"device_code": deviceCode, "user_code": userCode, "verification_uri": cmp.Or(p.VerificationURI, p.URL+"/activate"),
 		"expires_in": 60, "interval": 1,
 	})
 }
@@ -172,8 +192,16 @@ func (p *IdentityProvider) pollDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 // Approve finishes the login that shows userCode, as a person with these claims.
+// The ID token has their groups only if the login asked for them.
 func (p *IdentityProvider) Approve(userCode string, claims map[string]any) {
 	p.t.Helper()
+	p.mu.Lock()
+	getsGroups := p.pending[userCode].getsGroups
+	p.mu.Unlock()
+	if !getsGroups {
+		claims = maps.Clone(claims)
+		delete(claims, "groups")
+	}
 	p.finish(userCode, map[string]string{"access_token": "unused", "token_type": "Bearer", "id_token": p.Token(claims)})
 }
 
@@ -186,11 +214,11 @@ func (p *IdentityProvider) finish(userCode string, outcome map[string]string) {
 	p.t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	deviceCode, ok := p.pending[userCode]
+	login, ok := p.pending[userCode]
 	if !ok {
 		p.t.Fatalf("no login shows the code %q", userCode)
 	}
-	p.outcomes[deviceCode] = outcome
+	p.outcomes[login.deviceCode] = outcome
 }
 
 // Stumble makes the next two polls of a login fail: one with an error of a

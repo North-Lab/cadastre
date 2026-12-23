@@ -249,11 +249,11 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 	if err := oidc.CheckClaims(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken); err != nil {
 		return oidc.Person{}, invalid(err)
 	}
-	leave, err := l.guard.enter(ctx, in.from)
+	turn, err := l.guard.enter(ctx, in.from)
 	if err != nil {
 		return oidc.Person{}, err
 	}
-	defer leave()
+	defer turn.leave()
 	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 	defer cancel()
 	person, err := oidc.Verify(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken)
@@ -262,10 +262,10 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 		return oidc.Person{}, huma.Error503ServiceUnavailable("the node cannot check logins with the identity provider now; its log says why")
 	}
 	if err != nil {
-		l.guard.failures.failed(in.from)
+		turn.failed()
 		return oidc.Person{}, invalid(err)
 	}
-	l.guard.failures.succeeded(in.from)
+	turn.succeeded()
 	return person, nil
 }
 

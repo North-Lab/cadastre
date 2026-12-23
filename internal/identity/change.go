@@ -16,6 +16,8 @@ import (
 )
 
 // sessionsPerPerson limits what one person can add to the replicated state.
+// Nodes of different versions must drop the same sessions, so another number
+// has to come with the change instead of from here.
 const sessionsPerPerson = 10
 
 type Operation string

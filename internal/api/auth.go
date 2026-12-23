@@ -197,15 +197,15 @@ func (a *authenticator) checkEmergencyAdmin(r *http.Request) error {
 		return errUnauthorized
 	}
 	client := clientOf(r.RemoteAddr)
-	leave, err := a.logins.enter(r.Context(), client)
+	turn, err := a.logins.enter(r.Context(), client)
 	if err != nil {
 		return err
 	}
-	defer leave()
+	defer turn.leave()
 	if !password.Matches(a.emergencyAdminHash, []byte(given)) {
-		a.logins.failures.failed(client)
+		turn.failed()
 		return errUnauthorized
 	}
-	a.logins.failures.succeeded(client)
+	turn.succeeded()
 	return nil
 }

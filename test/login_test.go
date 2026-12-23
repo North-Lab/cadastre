@@ -282,11 +282,40 @@ func TestLoginSurvivesABriefFailureOfTheIdentityProvider(t *testing.T) {
 	}
 }
 
-func TestLoginShowsOnlyAnHTTPSAddress(t *testing.T) {
+func TestLoginShowsNothingThatIsNotSafe(t *testing.T) {
 	t.Parallel()
-	node, provider := startWithIdentityProvider(t)
-	provider.VerificationURI = "http://id.example.com/activate"
-	if got := newCommandLine(t, node, provider).run("login"); got.Code != 1 || got.Stdout != "" || !strings.Contains(got.Stderr, "https") {
-		t.Errorf("the login gave %+v", got)
+	node, _ := startWithIdentityProvider(t)
+	for name, test := range map[string]struct {
+		change func(*harness.IdentityProvider)
+		says   string
+	}{
+		"a verification address without TLS": {func(p *harness.IdentityProvider) { p.VerificationURI = "http://id.example.com/activate" }, "verification address"},
+		"a token address without TLS":        {func(p *harness.IdentityProvider) { p.TokenEndpoint = "http://id.example.com/token" }, "token address"},
+		"a code that controls the terminal":  {func(p *harness.IdentityProvider) { p.UserCode = "A\x1b[2JB" }, "cannot be shown"},
+	} {
+		provider := harness.NewIdentityProvider(t)
+		replaceIdentityProvider(t, node, mapping(provider))
+		test.change(provider)
+		if got := newCommandLine(t, node, provider).run("login"); got.Code != 1 || got.Stdout != "" || !strings.Contains(got.Stderr, test.says) || strings.Contains(got.Stderr, "\x1b") {
+			t.Errorf("%s: the login gave %+v", name, got)
+		}
+	}
+}
+
+func TestLoginAsksForTheGroupsAsTheProviderOffersThem(t *testing.T) {
+	t.Parallel()
+	node, _ := startWithIdentityProvider(t)
+	for name, scopes := range map[string][]string{
+		"nothing said about scopes": nil,
+		"a scope for groups":        {"openid", "groups"},
+		"no scope for groups":       {"openid", "email"},
+	} {
+		provider := harness.NewIdentityProvider(t)
+		provider.Scopes = scopes
+		replaceIdentityProvider(t, node, mapping(provider))
+		joe := newCommandLine(t, node, provider)
+		if got := joe.login(joe.approveAs(claims{"groups": []string{"dns_admins"}})); got.Code != 0 || !strings.Contains(got.Stdout, "role admin") {
+			t.Errorf("%s: the login gave %+v", name, got)
+		}
 	}
 }
