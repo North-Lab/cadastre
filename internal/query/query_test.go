@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -61,7 +62,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {
 		for enabled, want := range map[bool]wire.Code{false: test.alone, true: test.forwarding} {
-			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(), answerer{enabled})
+			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})
 			if got.Code != want || got.RecursionAvailable != (enabled && test.client == inside) {
 				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s", test.client, test.name, test.recordType, enabled, got, want)

@@ -4,11 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 
-	"github.com/North-Lab/cadastre/internal/addresses"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -66,85 +64,22 @@ func (d domains) cover(key wire.Name) bool {
 	return false
 }
 
-type clientRules struct {
-	// ranges has the most specific first.
-	ranges   []rangeRules
-	fallback *Rules
-}
-
-type rangeRules struct {
-	addresses netip.Prefix
-	rules     *Rules
-}
-
-func (c clientRules) of(client netip.Addr) *Rules {
-	client = addresses.OfClient(client)
-	for _, r := range c.ranges {
-		if r.addresses.Contains(client) {
-			return r.rules
-		}
-	}
-	return c.fallback
-}
-
-// compile also checks what the objects say about each other.
-func (o objects) compile() (clientRules, error) {
-	noRules := &Rules{}
-	policies := map[string]*Rules{"": noRules}
-	for _, p := range o.policies {
+// compile also checks that the default policy exists.
+func (s state) compile() (map[string]*Rules, error) {
+	compiled := map[string]*Rules{}
+	for _, p := range s.policies {
 		rules, err := p.compile()
-		if err != nil {
-			return clientRules{}, err
-		}
-		policies[p.ID] = rules
-	}
-	compiled := clientRules{fallback: noRules}
-	if o.fallback != nil {
-		if _, err := o.policies.find(o.fallback.PolicyID); err != nil {
-			return clientRules{}, invalid("filtering_policy_id", err.Error())
-		}
-		compiled.fallback = policies[o.fallback.PolicyID]
-	}
-	groupOf := map[netip.Prefix]string{}
-	for _, g := range o.groups {
-		if policies[g.PolicyID] == nil {
-			_, err := o.policies.find(g.PolicyID)
-			return clientRules{}, invalid("filtering_policy_id", err.Error())
-		}
-		ranges, err := o.rangesOf(g)
-		if err != nil {
-			return clientRules{}, err
-		}
-		for _, r := range ranges {
-			if other, taken := groupOf[r]; taken && other != g.Name {
-				return clientRules{}, conflict("", fmt.Sprintf("the client groups %q and %q both have the range %s, so its clients would have two policies", other, g.Name, r))
-			}
-			groupOf[r] = g.Name
-			compiled.ranges = append(compiled.ranges, rangeRules{r, policies[g.PolicyID]})
-		}
-	}
-	slices.SortStableFunc(compiled.ranges, func(a, b rangeRules) int { return cmp.Compare(b.addresses.Bits(), a.addresses.Bits()) })
-	return compiled, nil
-}
-
-// rangesOf returns the group's own ranges and those of its networks.
-func (o objects) rangesOf(g ClientGroup) ([]netip.Prefix, error) {
-	ranges, _, err := addresses.ParseRanges(g.AddressRanges)
-	if err != nil {
-		return nil, err
-	}
-	for i, id := range g.NetworkIDs {
-		n, err := o.networks.get(id)
-		if err != nil {
-			return nil, invalid(fmt.Sprintf("network_ids[%d]", i), err.Error())
-		}
-		parsed, err := addresses.ParseRange(n.AddressRange)
 		if err != nil {
 			return nil, err
 		}
-		ranges = append(ranges, parsed)
+		compiled[p.ID] = rules
 	}
-	return ranges, nil
+	if s.fallback != nil {
+		if _, err := s.policies.Get(s.fallback.PolicyID); err != nil {
+			return nil, asField(err)
+		}
+	}
+	return compiled, nil
 }
 
 func (p Policy) compile() (*Rules, error) {

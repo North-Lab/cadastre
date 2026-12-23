@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -14,7 +13,23 @@ import (
 	"github.com/North-Lab/cadastre/internal/filtering"
 )
 
-type filteringPolicyResource struct{ configured }
+type filteringPolicyResource struct {
+	namedResource[filteringPolicyModel, client.FilteringPolicySettings, client.FilteringPolicy, client.FilteringPolicyList]
+}
+
+func newFilteringPolicyResource() resource.Resource {
+	return &filteringPolicyResource{named[filteringPolicyModel](namedAPI[client.FilteringPolicySettings, client.FilteringPolicy, client.FilteringPolicyList]{
+		kind:     "filtering policy",
+		create:   (*client.Client).CreateFilteringPolicy,
+		replace:  (*client.Client).ReplaceFilteringPolicy,
+		get:      (*client.Client).GetFilteringPolicy,
+		delete:   (*client.Client).DeleteFilteringPolicy,
+		takeOver: (*client.Client).TakeOverFilteringPolicy,
+		list:     (*client.Client).ListFilteringPolicies,
+		items:    func(l client.FilteringPolicyList) []client.FilteringPolicy { return l.FilteringPolicies },
+		keys:     func(o client.FilteringPolicy) (id, name string) { return o.Id, o.Name },
+	})}
+}
 
 type filteringPolicyModel struct {
 	ID            types.String `tfsdk:"id"`
@@ -48,10 +63,6 @@ func (r *filteringPolicyResource) Schema(_ context.Context, _ resource.SchemaReq
 	}
 }
 
-func (r *filteringPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
 func (r *filteringPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	if !req.Config.Raw.IsFullyKnown() {
 		return
@@ -71,93 +82,7 @@ func (r *filteringPolicyResource) ValidateConfig(ctx context.Context, req resour
 	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
 
-func (r *filteringPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan filteringPolicyModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	policy, err := call[client.FilteringPolicy](r.api.CreateFilteringPolicy(ctx, wanted))
-	if err != nil {
-		report(&resp.Diagnostics, "The filtering policy was not created", hintedImport(err, func() error {
-			_, err := r.find(ctx, wanted.Name)
-			return err
-		}))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newFilteringPolicyModel(ctx, policy, plan.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *filteringPolicyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state filteringPolicyModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	policy, err := call[client.FilteringPolicy](r.api.GetFilteringPolicy(ctx, state.ID.ValueString()))
-	if isMissing(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		report(&resp.Diagnostics, "The filtering policy was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newFilteringPolicyModel(ctx, policy, state.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *filteringPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan filteringPolicyModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	policy, err := changeOwned[client.FilteringPolicy](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
-		return r.api.ReplaceFilteringPolicy(ctx, plan.ID.ValueString(), wanted)
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The filtering policy was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newFilteringPolicyModel(ctx, policy, plan.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *filteringPolicyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state filteringPolicyModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
-		return r.api.DeleteFilteringPolicy(ctx, state.ID.ValueString())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The filtering policy was not deleted", err)
-	}
-}
-
-func (r *filteringPolicyResource) takeOver(ctx context.Context, m filteringPolicyModel) request {
-	return func() (*http.Response, error) { return r.api.TakeOverFilteringPolicy(ctx, m.ID.ValueString()) }
-}
-
-func (r *filteringPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	policy, err := r.find(ctx, req.ID)
-	if err != nil {
-		report(&resp.Diagnostics, "The filtering policy was not imported", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newFilteringPolicyModel(ctx, policy, types.BoolNull(), &resp.Diagnostics))...)
-}
-
-func (r *filteringPolicyResource) find(ctx context.Context, text string) (client.FilteringPolicy, error) {
-	list, err := call[client.FilteringPolicyList](r.api.ListFilteringPolicies(ctx))
-	if err != nil {
-		return client.FilteringPolicy{}, err
-	}
-	return findByIDOrName(list.FilteringPolicies, "filtering policy", text, func(p client.FilteringPolicy) (id, name string) { return p.Id, p.Name })
-}
+func (m filteringPolicyModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
 func (m filteringPolicyModel) settings(ctx context.Context, diags *diag.Diagnostics) client.FilteringPolicySettings {
 	block, allow := textsOf(ctx, m.Block, diags), textsOf(ctx, m.Allow, diags)
@@ -165,9 +90,9 @@ func (m filteringPolicyModel) settings(ctx context.Context, diags *diag.Diagnost
 	return client.FilteringPolicySettings{Name: m.Name.ValueString(), Block: &block, Allow: &allow, BlockedAnswer: &answer}
 }
 
-func newFilteringPolicyModel(ctx context.Context, p client.FilteringPolicy, takeover types.Bool, diags *diag.Diagnostics) filteringPolicyModel {
+func (m filteringPolicyModel) showing(ctx context.Context, p client.FilteringPolicy, diags *diag.Diagnostics) filteringPolicyModel {
 	return filteringPolicyModel{
 		types.StringValue(p.Id), types.StringValue(p.Name), newTexts(ctx, p.Block, diags), newTexts(ctx, p.Allow, diags),
-		types.StringPointerValue((*string)(p.BlockedAnswer)), takeover,
+		types.StringPointerValue((*string)(p.BlockedAnswer)), m.Takeover,
 	}
 }

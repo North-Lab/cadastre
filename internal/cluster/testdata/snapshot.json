@@ -21,10 +21,10 @@
 {"id":"u5","name":"b-doh","address":"9.9.9.9","protocol":"doh","tls_name":"dns.quad9.net","path":"/dns-query"},
 {"id":"u6","name":"c-plain","address":"192.0.2.1","mix_with_encrypted":true},
 {"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},
-"filtering":{"networks":[{"id":"n1","name":"home","address_range":"2001:DB8::/32","owner":{"kind":"api-token","name":"tofu"}}],"client_groups":[
+"networks":{"networks":[{"id":"n1","name":"home","address_range":"2001:DB8::/32","owner":{"kind":"api-token","name":"tofu"}}],"client_groups":[
 {"id":"g2","name":"free","address_ranges":["198.51.100.0/24"],"owner":{"kind":"api-token","name":"tofu"}},
 {"id":"g1","name":"tv","network_ids":["n1"],"address_ranges":["192.0.2.9/32"],"filtering_policy_id":"p1","owner":{"kind":"api-token","name":"tofu"}}
-],"filtering_policies":[
+]},"filtering":{"filtering_policies":[
 {"id":"p2","name":"light","block":["ads.example"],"blocked_answer":"zero-address","owner":{"kind":"api-token","name":"tofu"}},
 {"id":"p1","name":"strict","block":["Ads.example",".","xn--bcher-kva.example."],"allow":["good.ads.example"],"blocked_answer":"nxdomain","owner":{"kind":"api-token","name":"tofu"}}
 ],"default_filtering_policy":{"filtering_policy_id":"p2","owner":{"kind":"emergency-admin","name":"admin"}}},

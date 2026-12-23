@@ -20,6 +20,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -72,7 +73,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), filtering: filtering.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: log}
+	state := newReplicatedState(log)
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -183,8 +184,15 @@ func (n *Node) Settings() (settings.Reader, error) {
 	return n.state.settings, nil
 }
 
-// Filtering returns the networks, client groups and filtering policies as this
-// node knows them.
+// Networks returns the networks and client groups as this node knows them.
+func (n *Node) Networks() (networks.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.networks, nil
+}
+
+// Filtering returns the filtering policies as this node knows them.
 func (n *Node) Filtering() (filtering.Reader, error) {
 	if err := n.checkLoaded(); err != nil {
 		return nil, err
@@ -235,8 +243,17 @@ func (n *Node) ChangeSettings(writer owners.Owner, change settings.Change) (sett
 	return apply[settings.Change](n, logEntry{Writer: writer, Settings: &change})
 }
 
-// ChangeFiltering does for the networks, client groups and filtering policies
-// what ChangeZones does for the zones.
+// ChangeNetworks does for the networks and client groups what ChangeZones does
+// for the zones.
+func (n *Node) ChangeNetworks(writer owners.Owner, change networks.Change) (networks.Change, error) {
+	if err := change.Check(); err != nil {
+		return networks.Change{}, err
+	}
+	return apply[networks.Change](n, logEntry{Writer: writer, Networks: &change})
+}
+
+// ChangeFiltering does for the filtering policies what ChangeZones does for the
+// zones.
 func (n *Node) ChangeFiltering(writer owners.Owner, change filtering.Change) (filtering.Change, error) {
 	if err := change.Check(); err != nil {
 		return filtering.Change{}, err

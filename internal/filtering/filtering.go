@@ -1,6 +1,6 @@
-// Package filtering holds the networks, the client groups and what their
-// filtering policies refuse them. It is part of the replicated state, so the
-// same changes in the same order give the same rules on every node.
+// Package filtering holds the filtering policies, and which of them the clients
+// in no client group have. It is part of the replicated state, so the same
+// changes in the same order give the same rules on every node.
 package filtering
 
 import (
@@ -9,29 +9,11 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
-
-// Network is a network as it was written.
-type Network struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	AddressRange string `json:"address_range"`
-	// Owner, here and below, is the only one who may change the object.
-	Owner owners.Owner `json:"owner,omitzero"`
-}
-
-// ClientGroup is a client group as it was written. Without a policy, nothing is
-// filtered for its clients.
-type ClientGroup struct {
-	ID            string       `json:"id"`
-	Name          string       `json:"name"`
-	NetworkIDs    []string     `json:"network_ids,omitempty"`
-	AddressRanges []string     `json:"address_ranges,omitempty"`
-	PolicyID      string       `json:"filtering_policy_id,omitempty"`
-	Owner         owners.Owner `json:"owner,omitzero"`
-}
 
 // BlockedAnswer is what a client gets for a blocked name.
 type BlockedAnswer string
@@ -49,7 +31,21 @@ type Policy struct {
 	Block         []string      `json:"block,omitempty"`
 	Allow         []string      `json:"allow,omitempty"`
 	BlockedAnswer BlockedAnswer `json:"blocked_answer"`
-	Owner         owners.Owner  `json:"owner,omitzero"`
+	// Owner, here and below, is the only one who may change the object.
+	Owner owners.Owner `json:"owner,omitzero"`
+}
+
+func (Policy) Kind() string              { return "filtering policy" }
+func (p Policy) Keys() (id, name string) { return p.ID, p.Name }
+func (p Policy) OwnedBy() owners.Owner   { return p.Owner }
+
+func (p Policy) SameSettings(o Policy) bool {
+	return slices.Equal(p.Block, o.Block) && slices.Equal(p.Allow, o.Allow) && p.BlockedAnswer == o.BlockedAnswer
+}
+
+func (p Policy) WithOwner(owner owners.Owner) Policy {
+	p.Owner = owner
+	return p
 }
 
 // DefaultPolicy says which policy the clients in no group have.
@@ -60,107 +56,118 @@ type DefaultPolicy struct {
 
 // Reader is a Store without the means to change it.
 type Reader interface {
-	Networks() []Network
-	Network(id string) (Network, error)
-	ClientGroups() []ClientGroup
-	ClientGroup(id string) (ClientGroup, error)
 	Policies() []Policy
 	Policy(id string) (Policy, error)
-	DefaultPolicy() (policy DefaultPolicy, isSet bool)
+	DefaultPolicy() DefaultPolicy
 	RulesFor(client netip.Addr) *Rules
+}
+
+// Groups says which client groups there are.
+type Groups interface {
+	ClientGroups() []networks.ClientGroup
+	GroupOf(client netip.Addr) (group networks.ClientGroup, found bool)
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.
 type Store struct {
-	mu    sync.RWMutex
-	held  objects
-	rules clientRules
+	groups Groups
+	mu     sync.RWMutex
+	held   state
+	// rules has those of each policy by its ID.
+	rules map[string]*Rules
 }
 
-// objects is everything as it was written. Its collections are never changed in
+// state is everything as it was written. Its collection is never changed in
 // place, so a copy is a state of its own.
-type objects struct {
-	networks collection[Network]
-	groups   collection[ClientGroup]
-	policies collection[Policy]
+type state struct {
+	policies objects.Collection[Policy]
 	// fallback is nil while clients in no group are not filtered.
 	fallback *DefaultPolicy
 }
 
-func NewStore() *Store {
-	s := &Store{}
-	s.rules, _ = s.held.compile()
-	return s
-}
+func NewStore(groups Groups) *Store { return &Store{groups: groups} }
 
-func (s *Store) read() objects {
+func (s *Store) read() state {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.held
 }
 
-func (s *Store) Networks() []Network { return slices.Clone(s.read().networks) }
-
-func (s *Store) Network(id string) (Network, error) { return s.read().networks.get(id) }
-
-func (s *Store) ClientGroups() []ClientGroup { return slices.Clone(s.read().groups) }
-
-func (s *Store) ClientGroup(id string) (ClientGroup, error) { return s.read().groups.get(id) }
-
 func (s *Store) Policies() []Policy { return slices.Clone(s.read().policies) }
 
-func (s *Store) Policy(id string) (Policy, error) { return s.read().policies.get(id) }
+func (s *Store) Policy(id string) (Policy, error) { return s.read().policies.Get(id) }
 
-func (s *Store) DefaultPolicy() (policy DefaultPolicy, isSet bool) {
-	if fallback := s.read().fallback; fallback != nil {
-		return *fallback, true
-	}
-	return DefaultPolicy{}, false
+// CheckPolicy refuses the ID of a policy that does not exist.
+func (s *Store) CheckPolicy(id string) error {
+	_, err := s.Policy(id)
+	return asField(err)
 }
+
+// asField says that a policy was not found because of what a change asked for.
+func asField(err error) error {
+	if err != nil {
+		return invalid("filtering_policy_id", err.Error())
+	}
+	return nil
+}
+
+// DefaultPolicy is empty while there is none.
+func (s *Store) DefaultPolicy() DefaultPolicy {
+	if fallback := s.read().fallback; fallback != nil {
+		return *fallback
+	}
+	return DefaultPolicy{}
+}
+
+var noRules = &Rules{}
 
 // RulesFor returns what the policy of a client says, which is never nil.
 func (s *Store) RulesFor(client netip.Addr) *Rules {
+	// No policy can be deleted between finding the group and its policy.
 	s.mu.RLock()
-	rules := s.rules
-	s.mu.RUnlock()
-	return rules.of(client)
+	defer s.mu.RUnlock()
+	policy := ""
+	if group, found := s.groups.GroupOf(client); found {
+		policy = group.PolicyID
+	} else if s.held.fallback != nil {
+		policy = s.held.fallback.PolicyID
+	}
+	if rules, found := s.rules[policy]; found {
+		return rules
+	}
+	return noRules
 }
 
 type Snapshot struct {
-	Networks      []Network      `json:"networks,omitempty"`
-	ClientGroups  []ClientGroup  `json:"client_groups,omitempty"`
 	Policies      []Policy       `json:"filtering_policies,omitempty"`
 	DefaultPolicy *DefaultPolicy `json:"default_filtering_policy,omitempty"`
 }
 
 // IsZero leaves an empty snapshot out of the JSON, which versions from before
 // there was filtering can then read.
-func (s Snapshot) IsZero() bool {
-	return len(s.Networks)+len(s.ClientGroups)+len(s.Policies) == 0 && s.DefaultPolicy == nil
-}
+func (s Snapshot) IsZero() bool { return len(s.Policies) == 0 && s.DefaultPolicy == nil }
 
 func (s *Store) Snapshot() Snapshot {
 	held := s.read()
-	return Snapshot{held.networks, held.groups, held.policies, held.fallback}
+	return Snapshot{held.policies, held.fallback}
 }
 
-// PrepareRestore reads a snapshot and changes nothing. The function it returns
-// replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
-	var restored objects
-	if restored.networks, err = collect(snapshot.Networks); err != nil {
+// PrepareRestore reads a snapshot and changes nothing. The client groups are
+// those of the same snapshot. The function it returns replaces everything and
+// cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot, groups []networks.ClientGroup) (replace func(), err error) {
+	restored := state{fallback: snapshot.DefaultPolicy}
+	if restored.policies, err = objects.Collect(snapshot.Policies); err != nil {
 		return nil, err
 	}
-	if restored.groups, err = collect(snapshot.ClientGroups); err != nil {
-		return nil, err
-	}
-	if restored.policies, err = collect(snapshot.Policies); err != nil {
-		return nil, err
-	}
-	restored.fallback = snapshot.DefaultPolicy
 	rules, err := restored.compile()
 	if err != nil {
 		return nil, fmt.Errorf("filtering: %w", err)
+	}
+	for _, g := range groups {
+		if g.PolicyID != "" && rules[g.PolicyID] == nil {
+			return nil, fmt.Errorf("the client group %s has the filtering policy %q, which does not exist", g.ID, g.PolicyID)
+		}
 	}
 	return func() {
 		s.mu.Lock()
@@ -171,4 +178,4 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 
 func invalid(field, reason string) error { return problem.New(problem.Invalid, field, reason) }
 
-func conflict(field, reason string) error { return problem.New(problem.Conflict, field, reason) }
+func conflict(reason string) error { return problem.New(problem.Conflict, "", reason) }

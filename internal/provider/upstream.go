@@ -2,14 +2,12 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -17,7 +15,23 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-type upstreamResource struct{ configured }
+type upstreamResource struct {
+	namedResource[upstreamModel, client.UpstreamSettings, client.Upstream, client.UpstreamList]
+}
+
+func newUpstreamResource() resource.Resource {
+	return &upstreamResource{named[upstreamModel](namedAPI[client.UpstreamSettings, client.Upstream, client.UpstreamList]{
+		kind:     "upstream",
+		create:   (*client.Client).CreateUpstream,
+		replace:  (*client.Client).ReplaceUpstream,
+		get:      (*client.Client).GetUpstream,
+		delete:   (*client.Client).DeleteUpstream,
+		takeOver: (*client.Client).TakeOverUpstream,
+		list:     (*client.Client).ListUpstreams,
+		items:    func(l client.UpstreamList) []client.Upstream { return l.Upstreams },
+		keys:     func(o client.Upstream) (id, name string) { return o.Id, o.Name },
+	})}
+}
 
 type upstreamModel struct {
 	ID               types.String `tfsdk:"id"`
@@ -38,11 +52,7 @@ func (r *upstreamResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		Description: "A DNS server that Cadastre asks for names it does not hold.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "The upstream's ID in Cadastre, which never changes.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"id":                 idAttribute("The upstream's ID in Cadastre, which never changes."),
 			"name":               schema.StringAttribute{Required: true, Description: "What people call the upstream: letters, digits, dots, hyphens and underscores. Upstreams are asked in the order of their names."},
 			"address":            schema.StringAttribute{Required: true, Description: "The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh."},
 			"protocol":           schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(string(wire.Plain)), Description: "How to ask the server: plain DNS (plain), DNS over TLS (dot), or DNS over HTTPS (doh). The default is plain."},
@@ -52,10 +62,6 @@ func (r *upstreamResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"takeover":           takeoverAttribute(),
 		},
 	}
-}
-
-func (r *upstreamResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
 }
 
 func (r *upstreamResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -84,93 +90,9 @@ func (r *upstreamResource) ValidateConfig(ctx context.Context, req resource.Vali
 	}.Check())
 }
 
-func (r *upstreamResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan upstreamModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	upstream, err := call[client.Upstream](r.api.CreateUpstream(ctx, plan.settings()))
-	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not created", hintedImport(err, func() error {
-			_, err := findUpstreamByIDOrName(ctx, r.api, plan.Name.ValueString())
-			return err
-		}))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, plan.Takeover))...)
-}
+func (m upstreamModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
-func (r *upstreamResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state upstreamModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	upstream, err := call[client.Upstream](r.api.GetUpstream(ctx, state.ID.ValueString()))
-	if isMissing(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, state.Takeover))...)
-}
-
-func (r *upstreamResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan upstreamModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	upstream, err := changeOwned[client.Upstream](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
-		return r.api.ReplaceUpstream(ctx, plan.ID.ValueString(), plan.settings())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, plan.Takeover))...)
-}
-
-func (r *upstreamResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state upstreamModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
-		return r.api.DeleteUpstream(ctx, state.ID.ValueString())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not deleted", err)
-	}
-}
-
-func (r *upstreamResource) takeOver(ctx context.Context, m upstreamModel) request {
-	return func() (*http.Response, error) { return r.api.TakeOverUpstream(ctx, m.ID.ValueString()) }
-}
-
-func (r *upstreamResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	upstream, err := findUpstreamByIDOrName(ctx, r.api, req.ID)
-	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not imported", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, types.BoolNull()))...)
-}
-
-func findUpstreamByIDOrName(ctx context.Context, api *client.Client, text string) (client.Upstream, error) {
-	list, err := call[client.UpstreamList](api.ListUpstreams(ctx))
-	if err != nil {
-		return client.Upstream{}, err
-	}
-	return findByIDOrName(list.Upstreams, "upstream", text, func(u client.Upstream) (id, name string) { return u.Id, u.Name })
-}
-
-func (m upstreamModel) settings() client.UpstreamSettings {
+func (m upstreamModel) settings(context.Context, *diag.Diagnostics) client.UpstreamSettings {
 	protocol := client.UpstreamSettingsProtocol(m.Protocol.ValueString())
 	return client.UpstreamSettings{
 		Name: m.Name.ValueString(), Address: m.Address.ValueString(), Protocol: &protocol,
@@ -178,15 +100,15 @@ func (m upstreamModel) settings() client.UpstreamSettings {
 	}
 }
 
-func newUpstreamModel(u client.Upstream, takeover types.Bool) upstreamModel {
-	m := upstreamModel{
+func (m upstreamModel) showing(_ context.Context, u client.Upstream, _ *diag.Diagnostics) upstreamModel {
+	shown := upstreamModel{
 		ID: types.StringValue(u.Id), Name: types.StringValue(u.Name), Address: types.StringValue(u.Address),
 		Protocol: types.StringValue(string(wire.Plain)), TLSName: types.StringPointerValue(u.TlsName), Path: types.StringPointerValue(u.Path),
 		MixWithEncrypted: types.BoolValue(u.MixWithEncrypted != nil && *u.MixWithEncrypted),
-		Takeover:         takeover,
+		Takeover:         m.Takeover,
 	}
 	if u.Protocol != nil {
-		m.Protocol = types.StringValue(string(*u.Protocol))
+		shown.Protocol = types.StringValue(string(*u.Protocol))
 	}
-	return m
+	return shown
 }

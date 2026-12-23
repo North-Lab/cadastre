@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -28,7 +29,7 @@ func (c chain) Answer(q wire.Query) wire.Response {
 
 func filterWith(t *testing.T, policy filtering.Policy) *filtering.Store {
 	t.Helper()
-	store := filtering.NewStore()
+	store := filtering.NewStore(networks.NewStore())
 	policy.ID, policy.Name = "p", "p"
 	for _, change := range []filtering.Change{
 		{Operation: filtering.CreatePolicy, Policy: &policy},
@@ -41,9 +42,7 @@ func filterWith(t *testing.T, policy filtering.Policy) *filtering.Store {
 	return store
 }
 
-// The first name with an entry decides, so a name is answered like the name that
-// its CNAME leads to.
-func TestFirstListedNameOfAChainDecides(t *testing.T) {
+func TestEveryTargetOfAChainIsCheckedUnlessTheQuestionIsAllowed(t *testing.T) {
 	t.Parallel()
 	filter := filterWith(t, filtering.Policy{
 		Block: []string{"bad.example"}, Allow: []string{"good.example"}, BlockedAnswer: filtering.NXDOMAIN,
@@ -56,7 +55,8 @@ func TestFirstListedNameOfAChainDecides(t *testing.T) {
 		"nothing listed":              {"www.example.", chain{{"www.example.", "a.example."}}, fromUpstream},
 		"a blocked target":            {"www.example.", chain{{"WWW.example.", "x.Bad.example."}}, wire.NameError},
 		"a blocked target further on": {"www.example.", chain{{"a.example.", "bad.example."}, {"www.example.", "A.example."}}, wire.NameError},
-		"allowed, then blocked":       {"www.example.", chain{{"www.example.", "good.example."}, {"good.example.", "bad.example."}}, fromUpstream},
+		"an allowed target":           {"www.example.", chain{{"www.example.", "good.example."}, {"good.example.", "a.example."}}, fromUpstream},
+		"allowed, then blocked":       {"www.example.", chain{{"www.example.", "good.example."}, {"good.example.", "bad.example."}}, wire.NameError},
 		"blocked, then allowed":       {"www.example.", chain{{"www.example.", "bad.example."}, {"bad.example.", "good.example."}}, wire.NameError},
 		"an allowed question":         {"good.example.", chain{{"good.example.", "bad.example."}}, fromUpstream},
 		"a loop":                      {"www.example.", chain{{"www.example.", "a.example."}, {"a.example.", "www.example."}}, fromUpstream},

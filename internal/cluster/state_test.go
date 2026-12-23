@@ -30,7 +30,7 @@ import (
 var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), filtering: filtering.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return newReplicatedState(slog.New(slog.DiscardHandler))
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -121,14 +121,17 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		badTokens     = `[{"id":"new"}]`
 		goodIdentity  = `{"provider":{"issuer":"https://new.example","client_id":"new","admin_groups":["a"]},"sessions":[{"id":"new","issuer":"https://new.example","subject":"u","client_id":"new","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"2"}]}`
 		badIdentity   = `{"provider":{"issuer":""}}`
-		goodFiltering = `{"networks":[{"id":"new","name":"new","address_range":"10.0.0.0/8"}]}`
-		badFiltering  = `{"client_groups":[{"id":"new","name":"new","network_ids":["none"]}]}`
+		goodNetworks  = `{"networks":[{"id":"new","name":"new","address_range":"10.0.0.0/8"}],"client_groups":[{"id":"new","name":"new","filtering_policy_id":"new"}]}`
+		badNetworks   = `{"client_groups":[{"id":"new","name":"new","network_ids":["none"]}]}`
+		goodFiltering = `{"filtering_policies":[{"id":"new","name":"new","blocked_answer":"nxdomain"}]}`
+		badFiltering  = `{"filtering_policies":[{"id":"new","name":"new"}]}`
+		noPolicies    = `{}`
 	)
 	state := newState()
 	for i, change := range []string{
 		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
 		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
-		`{"filtering":{"operation":"create-network","network":{"id":"old","name":"old","address_range":"10.0.0.0/8"}}}`,
+		`{"networks":{"operation":"create-network","network":{"id":"old","name":"old","address_range":"10.0.0.0/8"}}}`,
 		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		`{"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example","client_id":"old","admin_groups":["a"]}}}`,
 	} {
@@ -136,19 +139,21 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings, filtering, tokens, identity string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `,"identity":` + identity + `}`)))
+	restore := func(zones, settings, networks, filtering, tokens, identity string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"networks":` + networks + `,"filtering":` + filtering + `,"api_tokens":` + tokens + `,"identity":` + identity + `}`)))
 	}
 	held := func() snapshot {
-		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
+		return snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.networks.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
 	}
 	before := held()
 	for name, err := range map[string]error{
-		"settings":  restore(goodZones, badSettings, goodFiltering, goodTokens, goodIdentity),
-		"zones":     restore(badZones, goodSettings, goodFiltering, goodTokens, goodIdentity),
-		"tokens":    restore(goodZones, goodSettings, goodFiltering, badTokens, goodIdentity),
-		"identity":  restore(goodZones, goodSettings, goodFiltering, goodTokens, badIdentity),
-		"filtering": restore(goodZones, goodSettings, badFiltering, goodTokens, goodIdentity),
+		"settings":      restore(goodZones, badSettings, goodNetworks, goodFiltering, goodTokens, goodIdentity),
+		"zones":         restore(badZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodIdentity),
+		"tokens":        restore(goodZones, goodSettings, goodNetworks, goodFiltering, badTokens, goodIdentity),
+		"identity":      restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, badIdentity),
+		"filtering":     restore(goodZones, goodSettings, goodNetworks, badFiltering, goodTokens, goodIdentity),
+		"networks":      restore(goodZones, goodSettings, badNetworks, goodFiltering, goodTokens, goodIdentity),
+		"client groups": restore(goodZones, goodSettings, goodNetworks, noPolicies, goodTokens, goodIdentity),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
@@ -157,13 +162,14 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	if after := held(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings, goodFiltering, goodTokens, goodIdentity); err != nil {
+	if err := restore(goodZones, goodSettings, goodNetworks, goodFiltering, goodTokens, goodIdentity); err != nil {
 		t.Fatal(err)
 	}
 	after := held()
 	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
-		len(after.Filtering.Networks) != 1 || after.Filtering.Networks[0].ID != "new" ||
+		len(after.Networks.Networks) != 1 || after.Networks.Networks[0].ID != "new" ||
+		len(after.Filtering.Policies) != 1 || after.Filtering.Policies[0].ID != "new" ||
 		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" ||
 		after.Identity.Provider == nil || after.Identity.Provider.ClientID != "new" || len(after.Identity.Sessions) != 1 {
 		t.Errorf("a good snapshot left %+v", after)
@@ -209,6 +215,9 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		}
 		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
+		}
+		if got := state.networks.Snapshot(); !reflect.DeepEqual(got, want.Networks) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Networks)
 		}
 		if got := state.filtering.Snapshot(); !reflect.DeepEqual(got, want.Filtering) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Filtering)

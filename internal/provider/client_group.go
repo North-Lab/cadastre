@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -10,10 +9,26 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
-	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/networks"
 )
 
-type clientGroupResource struct{ configured }
+type clientGroupResource struct {
+	namedResource[clientGroupModel, client.ClientGroupSettings, client.ClientGroup, client.ClientGroupList]
+}
+
+func newClientGroupResource() resource.Resource {
+	return &clientGroupResource{named[clientGroupModel](namedAPI[client.ClientGroupSettings, client.ClientGroup, client.ClientGroupList]{
+		kind:     "client group",
+		create:   (*client.Client).CreateClientGroup,
+		replace:  (*client.Client).ReplaceClientGroup,
+		get:      (*client.Client).GetClientGroup,
+		delete:   (*client.Client).DeleteClientGroup,
+		takeOver: (*client.Client).TakeOverClientGroup,
+		list:     (*client.Client).ListClientGroups,
+		items:    func(l client.ClientGroupList) []client.ClientGroup { return l.ClientGroups },
+		keys:     func(o client.ClientGroup) (id, name string) { return o.Id, o.Name },
+	})}
+}
 
 type clientGroupModel struct {
 	ID                types.String `tfsdk:"id"`
@@ -42,10 +57,6 @@ func (r *clientGroupResource) Schema(_ context.Context, _ resource.SchemaRequest
 	}
 }
 
-func (r *clientGroupResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
 // ValidateConfig checks the ranges even while the IDs of the networks and the
 // policy are not known, which they never are when OpenTofu validates.
 func (r *clientGroupResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -57,97 +68,11 @@ func (r *clientGroupResource) ValidateConfig(ctx context.Context, req resource.V
 	if policy := config.FilteringPolicyID; !policy.IsUnknown() && !policy.IsNull() && policy.ValueString() == "" {
 		addFault(&resp.Diagnostics, invalidConfiguration, "filtering_policy_id", "it is empty; leave it out to filter nothing for the group")
 	}
-	wanted := filtering.ClientGroup{Name: config.Name.ValueString(), AddressRanges: textsOf(ctx, config.AddressRanges, &resp.Diagnostics)}
+	wanted := networks.ClientGroup{Name: config.Name.ValueString(), AddressRanges: textsOf(ctx, config.AddressRanges, &resp.Diagnostics)}
 	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
 
-func (r *clientGroupResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan clientGroupModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	group, err := call[client.ClientGroup](r.api.CreateClientGroup(ctx, wanted))
-	if err != nil {
-		report(&resp.Diagnostics, "The client group was not created", hintedImport(err, func() error {
-			_, err := r.find(ctx, wanted.Name)
-			return err
-		}))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientGroupModel(ctx, group, plan.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *clientGroupResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state clientGroupModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	group, err := call[client.ClientGroup](r.api.GetClientGroup(ctx, state.ID.ValueString()))
-	if isMissing(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		report(&resp.Diagnostics, "The client group was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientGroupModel(ctx, group, state.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *clientGroupResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan clientGroupModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	group, err := changeOwned[client.ClientGroup](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
-		return r.api.ReplaceClientGroup(ctx, plan.ID.ValueString(), wanted)
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The client group was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientGroupModel(ctx, group, plan.Takeover, &resp.Diagnostics))...)
-}
-
-func (r *clientGroupResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state clientGroupModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
-		return r.api.DeleteClientGroup(ctx, state.ID.ValueString())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The client group was not deleted", err)
-	}
-}
-
-func (r *clientGroupResource) takeOver(ctx context.Context, m clientGroupModel) request {
-	return func() (*http.Response, error) { return r.api.TakeOverClientGroup(ctx, m.ID.ValueString()) }
-}
-
-func (r *clientGroupResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	group, err := r.find(ctx, req.ID)
-	if err != nil {
-		report(&resp.Diagnostics, "The client group was not imported", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientGroupModel(ctx, group, types.BoolNull(), &resp.Diagnostics))...)
-}
-
-func (r *clientGroupResource) find(ctx context.Context, text string) (client.ClientGroup, error) {
-	list, err := call[client.ClientGroupList](r.api.ListClientGroups(ctx))
-	if err != nil {
-		return client.ClientGroup{}, err
-	}
-	return findByIDOrName(list.ClientGroups, "client group", text, func(g client.ClientGroup) (id, name string) { return g.Id, g.Name })
-}
+func (m clientGroupModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
 func (m clientGroupModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ClientGroupSettings {
 	networks, ranges := textsOf(ctx, m.NetworkIDs, diags), textsOf(ctx, m.AddressRanges, diags)
@@ -156,9 +81,9 @@ func (m clientGroupModel) settings(ctx context.Context, diags *diag.Diagnostics)
 	}
 }
 
-func newClientGroupModel(ctx context.Context, g client.ClientGroup, takeover types.Bool, diags *diag.Diagnostics) clientGroupModel {
+func (m clientGroupModel) showing(ctx context.Context, g client.ClientGroup, diags *diag.Diagnostics) clientGroupModel {
 	return clientGroupModel{
 		types.StringValue(g.Id), types.StringValue(g.Name), newTexts(ctx, g.NetworkIds, diags), newTexts(ctx, g.AddressRanges, diags),
-		types.StringPointerValue(g.FilteringPolicyId), takeover,
+		types.StringPointerValue(g.FilteringPolicyId), m.Takeover,
 	}
 }

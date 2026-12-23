@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -26,11 +27,20 @@ import (
 type replicatedState struct {
 	zones     *zones.Store
 	settings  *settings.Store
+	networks  *networks.Store
 	filtering *filtering.Store
 	tokens    *tokens.Store
 	identity  *identity.Store
 	log       *slog.Logger
 	fault     atomic.Pointer[error]
+}
+
+func newReplicatedState(log *slog.Logger) *replicatedState {
+	groups := networks.NewStore()
+	return &replicatedState{
+		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
+		tokens: tokens.NewStore(), identity: identity.NewStore(), log: log,
+	}
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -48,6 +58,7 @@ type logEntry struct {
 	Writer    owners.Owner      `json:"writer,omitzero"`
 	Zones     *zones.Change     `json:"zones,omitempty"`
 	Settings  *settings.Change  `json:"settings,omitempty"`
+	Networks  *networks.Change  `json:"networks,omitempty"`
 	Filtering *filtering.Change `json:"filtering,omitempty"`
 	Tokens    *tokens.Change    `json:"api_tokens,omitempty"`
 	Identity  *identity.Change  `json:"identity,omitempty"`
@@ -62,6 +73,7 @@ type result struct {
 type snapshot struct {
 	Zones     zones.Snapshot     `json:"zones"`
 	Settings  settings.Snapshot  `json:"settings"`
+	Networks  networks.Snapshot  `json:"networks,omitzero"`
 	Filtering filtering.Snapshot `json:"filtering,omitzero"`
 	Tokens    tokens.Snapshot    `json:"api_tokens"`
 	Identity  identity.Snapshot  `json:"identity,omitzero"`
@@ -108,6 +120,8 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 		return s.zones.Apply(entry.Writer, *entry.Zones)
 	case entry.Settings != nil:
 		return s.settings.Apply(entry.Writer, *entry.Settings)
+	case entry.Networks != nil:
+		return s.networks.Apply(entry.Writer, *entry.Networks, s.filtering.CheckPolicy)
 	case entry.Filtering != nil:
 		return s.filtering.Apply(entry.Writer, *entry.Filtering)
 	case entry.Tokens != nil:
@@ -133,6 +147,7 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 	from, to := before.Identity(), applied.Token.Identity()
 	s.zones.RenameOwner(from, to)
 	s.settings.RenameOwner(from, to)
+	s.networks.RenameOwner(from, to)
 	s.filtering.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
 	s.identity.RenameOwner(from, to)
@@ -147,7 +162,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -160,14 +175,16 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	// hold a state that was never committed.
 	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
-	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering)
+	replaceNetworks, networksErr := s.networks.PrepareRestore(saved.Networks)
+	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering, saved.Networks.ClientGroups)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	if err := errors.Join(zonesErr, settingsErr, filteringErr, tokensErr, identityErr); err != nil {
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
+	replaceNetworks()
 	replaceFiltering()
 	replaceTokens()
 	replaceIdentity()

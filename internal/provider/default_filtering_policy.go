@@ -66,11 +66,8 @@ func (r *defaultFilteringPolicyResource) Create(ctx context.Context, req resourc
 		return
 	}
 	policy, err := call[client.DefaultFilteringPolicy](r.api.CreateDefaultFilteringPolicy(ctx, plan.settings()))
-	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, defaultFilteringPolicyID)
-	}
 	if err != nil {
-		report(&resp.Diagnostics, "The default filtering policy was not created", err)
+		report(&resp.Diagnostics, "The default filtering policy was not created", hintedSingletonImport(err, defaultFilteringPolicyID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newDefaultFilteringPolicyModel(policy, plan.Takeover))...)

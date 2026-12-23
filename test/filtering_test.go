@@ -74,22 +74,34 @@ const (
 func TestGroupsGetTheirOwnAnswersWhoeverFillsTheCache(t *testing.T) {
 	t.Parallel()
 	for _, order := range [][]string{{tv, desktop}, {desktop, tv}} {
-		node, upstream := startForwarding(t, answerPublicly)
+		node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+			if q.Name() == "alias.example." {
+				return q.Reply(cname("alias.example.", 60, "ads.example."), addressRecord("ads.example.", 60, 200))
+			}
+			return answerPublicly(q)
+		})
 		home := createNetwork(t, node, "home", "127.0.0.0/29")
 		strict := createPolicy(t, node, client.FilteringPolicySettings{Name: "strict", Block: &[]string{"ads.example"}})
 		createGroup(t, node, client.ClientGroupSettings{Name: "everyone", NetworkIds: &[]string{home.Id}, FilteringPolicyId: &strict.Id})
 		createGroup(t, node, client.ClientGroupSettings{Name: "desktop", AddressRanges: &[]string{desktop + "/32"}})
-		want := map[string]string{tv: blockedAds, desktop: publicAds}
-		for range 2 {
-			for _, source := range order {
-				for _, network := range []string{"udp", "tcp"} {
-					if got := outcome(askFrom(t, node, source, network, clientQuery{name: "ads.example."})); got != want[source] {
-						t.Errorf("%s over %s gets %q, want %q", source, network, got, want[source])
+		// The question ads.example. is blocked before the cache, so only the alias lets
+		// the filtered group fill it.
+		for asked, want := range map[string]map[string]string{
+			"ads.example.":   {tv: blockedAds, desktop: publicAds},
+			"alias.example.": {tv: "Success, alias.example. 10 A 0.0.0.0", desktop: "Success, alias.example. 60 CNAME ads.example., ads.example. 60 A 192.0.2.200"},
+		} {
+			before := len(upstream.queries())
+			for range 2 {
+				for _, source := range order {
+					for _, network := range []string{"udp", "tcp"} {
+						if got := outcome(askFrom(t, node, source, network, clientQuery{name: asked})); got != want[source] {
+							t.Errorf("%s asks for %s over %s and gets %q, want %q", source, asked, network, got, want[source])
+						}
 					}
 				}
 			}
+			upstream.requireQueries(t, asked+" for two groups", before+1)
 		}
-		upstream.requireQueries(t, "one name for two groups", 1)
 
 		if got := outcome(askFrom(t, node, stranger, "udp", clientQuery{name: "ads.example."})); got != publicAds {
 			t.Errorf("without a default policy, a client in no group gets %q", got)
@@ -247,7 +259,9 @@ func TestFilteringObjectsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 func TestOnlyTheOwnerChangesFilteringUntilATakeover(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
-	ctx, other := t.Context(), writer(t, node, "other")
+	ctx := t.Context()
+	otherToken := createToken(t, node, "other", "admin", inAnHour())
+	other := node.Client(harness.WithToken(otherToken.Value))
 	networkSettings := client.NetworkSettings{Name: "lan", AddressRange: "10.0.0.0/8"}
 	groupSettings := client.ClientGroupSettings{Name: "everyone"}
 	policySettings := client.FilteringPolicySettings{Name: "family"}
@@ -271,4 +285,14 @@ func TestOnlyTheOwnerChangesFilteringUntilATakeover(t *testing.T) {
 	requireStatus(t, "taking the policy over", http.StatusOK, `"other"`)(other.TakeOverFilteringPolicyWithResponse(ctx, policy))
 	requireStatus(t, "taking the default over", http.StatusOK, `"other"`)(other.TakeOverDefaultFilteringPolicyWithResponse(ctx))
 	change(http.StatusOK, `"other"`)
+
+	requireStatus(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, otherToken.Id,
+		client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}))
+	held := readFiltering(t, node)
+	for what, owner := range map[string]*client.Owner{
+		"the network": held.Networks[0].Owner, "the group": held.Groups[0].Owner, "the policy": held.Policies[0].Owner, "the default": held.Default.Owner,
+	} {
+		requireOwner(t, what+" after a rename", owner, tokenOwner("renamed"))
+	}
+	change(http.StatusOK, `"renamed"`)
 }

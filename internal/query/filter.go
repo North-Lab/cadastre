@@ -22,8 +22,9 @@ func must[T any](value T, err error) T {
 }
 
 // filtered asks elsewhere, unless the rules block the name or what the CNAMEs in
-// the answer lead to. The first name with an entry decides, so that a name is
-// answered like the one that its CNAME leads to.
+// the answer lead to. An allow entry for the name asked for covers what it leads to.
+// One for a target covers only that target, or allowing a shared name would allow
+// everything that any name reaches through it.
 func filtered(q wire.Query, rules *filtering.Rules, elsewhere func(wire.Query) wire.Response) wire.Response {
 	switch rules.Judge(q.Name) {
 	case filtering.Blocked:
@@ -45,11 +46,8 @@ func filtered(q wire.Query, rules *filtering.Rules, elsewhere func(wire.Query) w
 		if !ok {
 			break
 		}
-		switch rules.Judge(target) {
-		case filtering.Blocked:
+		if rules.Judge(target) == filtering.Blocked {
 			return blocked(q, rules)
-		case filtering.Allowed:
-			return response
 		}
 		name = target
 	}

@@ -333,7 +333,7 @@ curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/defa
 
 **Entries.** Each entry in `block` and `allow` covers a domain and everything below it, so write `example.com` and not `*.example.com`. An allow entry always wins, even over a more specific block entry. The entry `.` covers every name, so a policy that blocks it lets through only what it allows.
 
-**CNAMEs.** When a name has no entry, the CNAME targets in the upstream's answer are checked too, in their order, and the first one with an entry decides. A blocked target blocks the whole answer. Allowing a name also allows whatever its CNAMEs lead to.
+**CNAMEs.** When the name asked for has no entry, every CNAME target in the upstream's answer is checked too, and a blocked one blocks the whole answer. Allowing the name asked for also allows whatever its CNAMEs lead to. Allowing a target allows only that target, so a blocked one behind it still blocks the answer.
 
 **The answer** for a blocked name is `0.0.0.0` for `A`, `::` for `AAAA`, and "no data" for other types. With `"blocked_answer": "nxdomain"` in the policy, the name does not exist instead. When your zones or the policy's allow entries have names below the blocked one, it answers "no data" even then, because "does not exist" would deny those too. Clients may remember that a name is blocked for 10 seconds, so a new allow entry works almost at once. A new block entry works when the client forgets the public answer.
 

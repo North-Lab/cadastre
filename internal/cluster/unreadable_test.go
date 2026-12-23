@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/access"
-	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -155,24 +155,24 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "v", Name: "v", Address: "192.0.2.1", Protocol: wire.Plain}}},
 		{Settings: &settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{"192.0.2.0/24"}}}},
 		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: access.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
-		{Filtering: &filtering.Change{Operation: filtering.CreateNetwork, Network: &filtering.Network{ID: "n", Name: "n", AddressRange: "192.0.2.0/24"}}},
-		{Filtering: &filtering.Change{Operation: filtering.DeleteNetwork, Network: &filtering.Network{ID: "n"}}},
+		{Networks: &networks.Change{Operation: networks.CreateNetwork, Network: &networks.Network{ID: "n", Name: "n", AddressRange: "192.0.2.0/24"}}},
+		{Networks: &networks.Change{Operation: networks.DeleteNetwork, Network: &networks.Network{ID: "n"}}},
 	} {
 		if err := applyEntry(t, state, entry); err != nil {
 			t.Fatal(err)
 		}
-		if entry.Filtering != nil {
+		if entry.Networks != nil {
 			continue
 		}
 		if err := json.NewEncoder(&written).Encode(entry); err != nil {
 			t.Fatal(err)
 		}
 	}
-	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
+	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.networks.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "identity", "filtering"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "identity", "networks", "filtering"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
