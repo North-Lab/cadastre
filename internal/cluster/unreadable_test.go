@@ -70,6 +70,7 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"virtual IP without an address": `{"virtual_ips":{"operation":"create-virtual-ip","virtual_ip":{"id":"v","name":"v","virtual_router_id":1,"take_back_after":1}}}`,
 		"unknown authority":             `{"nodes":{"operation":"create-cluster-ca","node":{"id":"n"},"authority":{"certificate":"AAAA","sealed_key":"s"}}}`,
 		"join token without a hash":     `{"nodes":{"operation":"create-join-token","join_token":{"id":"t","expires_at":"2027-01-31T00:00:00Z"}}}`,
+		"missing query log":             `{"settings":{"operation":"replace-query-log"}}`,
 
 		"not only JSON":                   zone + `{}`,
 		"unknown field beside a kind":     `{"future":true,` + zone[1:],
@@ -140,6 +141,7 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1","owner":{"name":"of-upstream","kind":"api-token"}}],` +
 		`"forwarding_rules":[{"id":"r1","domain":"ts.net","upstream_ids":["u"],"owner":{"name":"of-rule","kind":"api-token"}}],` +
 		`"stale_answers":{"max_age":60,"owner":{"name":"of-stale","kind":"api-token"}},` +
+		`"query_log":{"enabled":true,"owner":{"name":"of-query-log","kind":"api-token"}},` +
 		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}},` +
 		`"audit_retention":{"max_age_days":1,"max_size_mib":1,"owner":{"name":"of-retention","kind":"api-token"}}},` +
 		`"audit_history":{"last_id":1,"entries":[{"id":1,"time":"2027-01-01T00:00:00Z","writer":{"name":"of-entry","kind":"api-token"},"action":"a","object":{"kind":"zone"}}]},` +
@@ -172,6 +174,8 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"an update key":              `{"id":"k"`,
 		"a key's owner":              `{"name":"of-key"`,
 		"a used signature":           `{"signature":`,
+		"the query log":              `{"enabled":`,
+		"the owner of the query log": `{"name":"of-query-log"`,
 		"audit retention":            `{"max_age_days":`,
 		"the owner of retention":     `{"name":"of-retention"`,
 		"the audit history":          `{"last_id":`,
@@ -238,7 +242,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(state.current()); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "update_keys", "identity", "networks", "filtering", "nodes", "virtual_ips", "time", "route", "client", "login", "audit_retention", "audit_history"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "query_log", "update_keys", "identity", "networks", "filtering", "nodes", "virtual_ips", "time", "route", "client", "login", "audit_retention", "audit_history"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
@@ -274,6 +278,9 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 	defer node.Close()
 	if err := node.WaitUntilReady(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("waiting gave %v, want the unreadable change", err)
+	}
+	if got := node.Health(); !got.Stopped || got.Ready {
+		t.Errorf("health %+v, want a stopped state that is not ready", got)
 	}
 	if _, err := node.Zones(); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("reading the zones gave %v", err)

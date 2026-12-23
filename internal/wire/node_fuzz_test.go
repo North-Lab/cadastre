@@ -1,13 +1,16 @@
 package wire_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -156,6 +159,24 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 		silent = len(unanswered)
 	})
 	return answers, silent
+}
+
+// The library closes a connection after the last query that it takes, whatever else is
+// still being answered.
+func TestLastQueryOfAConnectionDoesNotCutOffTheOthers(t *testing.T) {
+	t.Parallel()
+	query := frame(wire.PackQuery(wire.Query{Name: "www.example.", Type: wire.TypeA}))
+	var asked atomic.Int32
+	slow := wire.Handlers{Query: func(wire.Query) wire.Response {
+		if asked.Add(1) < maxQueries {
+			time.Sleep(time.Second)
+		}
+		return wire.Response{}
+	}}
+	answers, _ := overTCP(t, slow, slog.New(slog.DiscardHandler), bytes.Repeat(query, maxQueries))
+	if len(answers) != maxQueries {
+		t.Errorf("%d queries got %d answers", maxQueries, len(answers))
+	}
 }
 
 func readFrame(from io.Reader) ([]byte, error) {

@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -14,8 +13,17 @@ import (
 
 const staleAnswersID = string(client.StaleAnswersIdStaleAnswers)
 
-// staleAnswersResource always exists, as clientAccessResource does.
-type staleAnswersResource struct{ configured }
+type staleAnswersResource struct {
+	settingResource[staleAnswersModel, client.StaleAnswersSettings, client.StaleAnswers]
+}
+
+func newStaleAnswersResource() resource.Resource {
+	return &staleAnswersResource{setting[staleAnswersModel](settingAPI[client.StaleAnswersSettings]{
+		id: staleAnswersID, subject: "The setting for stale answers", defaults: "its default",
+		create: (*client.Client).CreateStaleAnswers, replace: (*client.Client).ReplaceStaleAnswers,
+		get: (*client.Client).GetStaleAnswers, reset: (*client.Client).ResetStaleAnswers, takeOver: (*client.Client).TakeOverStaleAnswers,
+	})}
+}
 
 type staleAnswersModel struct {
 	ID       types.String `tfsdk:"id"`
@@ -38,10 +46,6 @@ func (r *staleAnswersResource) Schema(_ context.Context, _ resource.SchemaReques
 	}
 }
 
-func (r *staleAnswersResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
 func (r *staleAnswersResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	if !req.Config.Raw.IsFullyKnown() {
 		return
@@ -55,86 +59,12 @@ func (r *staleAnswersResource) ValidateConfig(ctx context.Context, req resource.
 	reportInvalid(&resp.Diagnostics, settings.StaleAnswers{MaxAge: maxAge}.Check())
 }
 
-// Create leaves it to the node to refuse when something else has set the age,
-// as for client access.
-func (r *staleAnswersResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan staleAnswersModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	stale, err := call[client.StaleAnswers](r.api.CreateStaleAnswers(ctx, plan.settings()))
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for stale answers was not created", hintedSingletonImport(err, staleAnswersID))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newStaleAnswersModel(stale, plan.Takeover))...)
-}
-
-func (r *staleAnswersResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state staleAnswersModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	stale, err := call[client.StaleAnswers](r.api.GetStaleAnswers(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for stale answers was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newStaleAnswersModel(stale, state.Takeover))...)
-}
-
-func (r *staleAnswersResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan staleAnswersModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	stale, err := changeOwned[client.StaleAnswers](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
-		return r.api.ReplaceStaleAnswers(ctx, plan.settings())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for stale answers was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newStaleAnswersModel(stale, plan.Takeover))...)
-}
-
-func (r *staleAnswersResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state staleAnswersModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetStaleAnswers(ctx) })
-	if err != nil {
-		report(&resp.Diagnostics, "The setting for stale answers was not reset to its default", err)
-	}
-}
-
-func (r *staleAnswersResource) takeOver(ctx context.Context) request {
-	return func() (*http.Response, error) { return r.api.TakeOverStaleAnswers(ctx) }
-}
-
-func (r *staleAnswersResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	const summary = "The setting for stale answers was not imported"
-	if err := checkSettingID(staleAnswersID, req.ID); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	stale, err := call[client.StaleAnswers](r.api.GetStaleAnswers(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newStaleAnswersModel(stale, types.BoolNull()))...)
-}
+func (m staleAnswersModel) wantsTakeover() types.Bool { return m.Takeover }
 
 func (m staleAnswersModel) settings() client.StaleAnswersSettings {
 	return client.StaleAnswersSettings{MaxAge: m.MaxAge.ValueInt32()}
 }
 
-func newStaleAnswersModel(a client.StaleAnswers, takeover types.Bool) staleAnswersModel {
-	return staleAnswersModel{types.StringValue(string(a.Id)), types.Int32Value(a.MaxAge), takeover}
+func (m staleAnswersModel) showing(a client.StaleAnswers) staleAnswersModel {
+	return staleAnswersModel{types.StringValue(string(a.Id)), types.Int32Value(a.MaxAge), m.Takeover}
 }

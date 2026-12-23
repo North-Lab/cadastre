@@ -42,7 +42,8 @@ type held struct {
 
 // applyAndRecord adds an entry for each object that the change made different.
 // An entry of the log without a time is from before there was an audit history.
-func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
+// The new audit entries also go to the event stream if publish is set.
+func (s *replicatedState) applyAndRecord(entry logEntry, publish bool) (any, error) {
 	if entry.Time.IsZero() {
 		return s.applyChange(entry)
 	}
@@ -53,7 +54,9 @@ func (s *replicatedState) applyAndRecord(entry logEntry) (any, error) {
 	defer s.prune(entry.Time)
 	record := func(e audit.Entry) {
 		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, action
-		s.audit.Record(e)
+		if recorded, added := s.audit.Record(e); added && publish {
+			s.events.Publish(recorded)
+		}
 	}
 	if entry.Login != nil {
 		record(audit.Entry{Object: audit.Object{Kind: audit.Kind(entry.Writer.Kind), Name: entry.Writer.Name}})
@@ -230,6 +233,8 @@ func touchedInSettings(change settings.Change) ([]audit.Object, error) {
 		}
 	case settings.CreateStaleAnswers, settings.ReplaceStaleAnswers, settings.ResetStaleAnswers, settings.TakeOverStaleAnswers:
 		return []audit.Object{staleAnswersObject}, nil
+	case settings.CreateQueryLog, settings.ReplaceQueryLog, settings.ResetQueryLog, settings.TakeOverQueryLog:
+		return []audit.Object{queryLogObject}, nil
 	}
 	return nil, noTouched(change.Operation)
 }
@@ -397,6 +402,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	if ownedSettings.AuditRetention {
 		owned = append(owned, auditRetentionObject)
 	}
+	if ownedSettings.QueryLog {
+		owned = append(owned, queryLogObject)
+	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
 	for _, network := range ownedNetworks {
 		owned = append(owned, networkObject(network))
@@ -487,6 +495,7 @@ var (
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
 	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
 	auditRetentionObject   = audit.Object{Kind: audit.AuditRetention, ID: settings.AuditRetentionID}
+	queryLogObject         = audit.Object{Kind: audit.QueryLog, ID: settings.QueryLogID}
 	defaultPolicyObject    = audit.Object{Kind: audit.DefaultFilteringPolicy, ID: filtering.DefaultPolicyID}
 )
 
@@ -525,6 +534,8 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		value = staleAnswersValue{object.ID, s.settings.StaleAnswers()}
 	case audit.AuditRetention:
 		value = auditRetentionValue{object.ID, s.settings.AuditRetention()}
+	case audit.QueryLog:
+		value = queryLogValue{object.ID, s.settings.QueryLog()}
 	case audit.Network:
 		var network networks.Network
 		network, err = s.networks.Network(object.ID)
@@ -694,6 +705,11 @@ type providerValue struct {
 type sessionValue struct {
 	Subject   string    `json:"subject"`
 	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type queryLogValue struct {
+	ID string `json:"id"`
+	settings.QueryLog
 }
 
 type auditRetentionValue struct {

@@ -4,11 +4,20 @@
 package query
 
 import (
+	"crypto/rand"
 	"net/netip"
+	"strings"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
+)
+
+const (
+	FromLocalZone wire.Reason = "local"
+	Blocked       wire.Reason = "blocked"
+	// ClientRefused is for a client that client access does not have.
+	ClientRefused wire.Reason = "client-refused"
 )
 
 // Access says which clients may ask.
@@ -31,8 +40,9 @@ type Answerer interface {
 
 // SelfCheck is a name with which a node asks itself whether its DNS works. It takes the
 // same way as any other, but no upstream is asked. Nobody can own a name below
-// invalid (RFC 6761), but a forwarding rule could still send this one away.
-const SelfCheck wire.Name = "self-check.cadastre.invalid."
+// invalid (RFC 6761), but a forwarding rule could still send this one away. No client
+// can know it, because these questions are in no metric and in no query log.
+var SelfCheck = wire.Name(strings.ToLower(rand.Text()) + ".self-check.cadastre.invalid.")
 
 type withSelfCheck struct{ Answerer }
 
@@ -50,12 +60,12 @@ func Handler(access Access, local zones.Reader, filter Filter, downloads filteri
 	elsewhere = withSelfCheck{elsewhere}
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
-			return wire.Response{Code: wire.Refused}
+			return wire.Response{Code: wire.Refused, Reason: ClientRefused}
 		}
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
 		}
-		response := wire.Response{Code: wire.Refused}
+		response := wire.Response{Code: wire.Refused, Reason: wire.Unsupported}
 		if q.Type.IsForOneAnswer() {
 			response = resolve(q, local, filters, elsewhere)
 		}
@@ -74,6 +84,7 @@ func Unfiltered(local zones.Reader, elsewhere Answerer) wire.Handler {
 
 func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer) wire.Response {
 	found, elsewhereName := local.Lookup(q)
+	found.Reason = FromLocalZone
 	if elsewhereName == "" {
 		return found
 	}
@@ -95,11 +106,13 @@ func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wi
 		return response
 	case response.Code == wire.Refused:
 		// The CNAMEs alone are a correct answer, which the client can follow.
+		found.Reason = response.Reason
 		return found
 	}
 	// The local CNAMEs are not signed, so the AD flag cannot hold (RFC 4035, section 3.2.3).
 	return wire.Response{
 		Code:          response.Code,
+		Reason:        response.Reason,
 		Authoritative: found.Authoritative,
 		Answer:        append(found.Answer, response.Answer...),
 		Authority:     response.Authority,

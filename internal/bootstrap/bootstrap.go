@@ -36,6 +36,9 @@ type File struct {
 	DNS struct {
 		Listen []string `toml:"listen"`
 	} `toml:"dns"`
+	Metrics struct {
+		Listen []string `toml:"listen"`
+	} `toml:"metrics"`
 	Cluster struct {
 		// Address is empty for a node that others cannot reach.
 		Address string `toml:"address"`
@@ -76,6 +79,9 @@ func Load(path string) (*File, error) {
 	report("node.id", checkNodeID(f.Node.ID))
 	report("api.listen", checkListen(f.API.Listen))
 	report("dns.listen", checkListen(f.DNS.Listen))
+	if metadata.IsDefined("metrics") {
+		report("metrics.listen", checkListen(f.Metrics.Listen))
+	}
 	report("cluster.address", checkClusterAddress(f.Cluster.Address))
 	report("virtual_ip.interface", checkInterface(f.VirtualIP.Interface))
 	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)

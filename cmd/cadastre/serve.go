@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -23,9 +24,13 @@ import (
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/forward"
+	"github.com/North-Lab/cadastre/internal/logs"
 	"github.com/North-Lab/cadastre/internal/lookup"
+	"github.com/North-Lab/cadastre/internal/metrics"
 	"github.com/North-Lab/cadastre/internal/query"
+	"github.com/North-Lab/cadastre/internal/querylog"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/update"
 	"github.com/North-Lab/cadastre/internal/vrrp"
@@ -35,6 +40,8 @@ import (
 const (
 	defaultBootstrapFile = "/etc/cadastre/bootstrap.toml"
 	shutdownTimeout      = 10 * time.Second
+	// flushTimeout is how long a stopping node waits for whatever reads its log.
+	flushTimeout = time.Second
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -51,14 +58,19 @@ func serveCommand(args []string, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, *bootstrapFile, slog.New(slog.NewJSONHandler(stderr, nil))); err != nil {
-		fmt.Fprintf(stderr, "cadastre: %v\n", err)
+	lines := logs.NewWriter(stderr)
+	defer lines.Close(flushTimeout)
+	log := slog.New(slog.NewJSONHandler(lines, nil))
+	// Libraries that log by themselves use this one.
+	slog.SetDefault(log)
+	if err := serve(ctx, *bootstrapFile, stderr, lines, log); err != nil {
+		log.Error("the node cannot run", "error", err)
 		return 1
 	}
 	return 0
 }
 
-func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err error) {
+func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *logs.Writer, log *slog.Logger) (err error) {
 	settings, err := bootstrap.Load(bootstrapFile)
 	if err != nil {
 		return err
@@ -69,29 +81,28 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	}
 
 	// A start that fails here must not leave a cluster behind in data_dir.
-	var apiListeners []net.Listener
-	dnsService := &dnsService{log: log}
+	var apiListeners, metricsListeners []net.Listener
+	var dnsListeners []*wire.Listener
 	defer func() {
-		for _, listener := range apiListeners {
+		for _, listener := range slices.Concat(apiListeners, metricsListeners) {
 			listener.Close()
 		}
-		for _, listener := range dnsService.listeners {
+		for _, listener := range dnsListeners {
 			listener.Close()
 		}
 	}()
-	for _, address := range settings.API.Listen {
-		listener, err := net.Listen("tcp", address)
-		if err != nil {
-			return fmt.Errorf("api.listen: %w", err)
-		}
-		apiListeners = append(apiListeners, listener)
+	if apiListeners, err = listen(settings.API.Listen); err != nil {
+		return fmt.Errorf("api.listen: %w", err)
+	}
+	if metricsListeners, err = listen(settings.Metrics.Listen); err != nil {
+		return fmt.Errorf("metrics.listen: %w", err)
 	}
 	for _, address := range settings.DNS.Listen {
 		listener, err := wire.Listen(netip.MustParseAddrPort(address))
 		if err != nil {
 			return fmt.Errorf("dns.listen: %w", err)
 		}
-		dnsService.listeners = append(dnsService.listeners, listener)
+		dnsListeners = append(dnsListeners, listener)
 	}
 
 	var clusterListener net.Listener
@@ -107,8 +118,10 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	if err != nil {
 		return fmt.Errorf("encryption_key_file: %w", err)
 	}
+	stream := events.NewStream()
+	defer stream.Close(flushTimeout)
 	node, err := cluster.Open(cluster.Options{
-		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Log: log, Listener: clusterListener,
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener,
 	})
 	if err != nil {
 		return startError(err)
@@ -131,18 +144,28 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
 	}
 	defer server.Close()
-	stopped := make(chan error, len(apiListeners)+1)
+	stopped := make(chan error, len(apiListeners)+len(metricsListeners)+1)
 	for _, listener := range apiListeners {
 		log.Info("API listening", "address", listener.Addr().String())
 		go func() { stopped <- fmt.Errorf("the API stopped: %w", server.ServeTLS(listener, "", "")) }()
 	}
+
+	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
+		Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version(),
+	}, log)
+	defer metricsServer.Close()
 
 	dnsContext, stopDNS := context.WithCancel(ctx)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopDNS()
 	dns.Go(func() {
-		if err := serveDNS(dnsContext, node, settings, dnsService, &own, lists, virtualIPs); err != nil {
+		service := &dnsService{
+			node: node, nodeID: settings.Node.ID, listeners: dnsListeners, own: &own, lists: lists,
+			virtualIPs: virtualIPs, virtualIPInterface: settings.VirtualIP.Interface,
+			events: stream, forwarding: forwarding, queryLog: stderr, log: log,
+		}
+		if err := service.serve(dnsContext); err != nil {
 			stopped <- err
 		}
 	})
@@ -187,11 +210,65 @@ func stopServing(server *http.Server, log *slog.Logger) {
 	}
 }
 
-// serveDNS answers queries until the context ends. It starts when the node has
+// serveMetrics reports to stopped when the server stops. The function that it
+// returns is to be told what asks the upstreams. Without listeners, nothing is
+// collected.
+func serveMetrics(listeners []net.Listener, stopped chan<- error, sources metrics.Sources, log *slog.Logger) (*http.Server, func(*forward.Answerer)) {
+	if len(listeners) == 0 {
+		return &http.Server{}, func(*forward.Answerer) {}
+	}
+	collected := metrics.New(sources)
+	server := &http.Server{
+		Handler:           collected.Handler(log),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
+	}
+	for _, listener := range listeners {
+		log.Info("metrics listening", "address", listener.Addr().String())
+		go func() { stopped <- fmt.Errorf("the metrics stopped: %w", server.Serve(listener)) }()
+	}
+	return server, collected.Forwarding
+}
+
+func listen(addresses []string) (listeners []net.Listener, err error) {
+	for _, address := range addresses {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return listeners, err
+		}
+		listeners = append(listeners, listener)
+	}
+	return listeners, nil
+}
+
+// dnsService is how this node answers DNS, on its own addresses and on virtual IPs.
+type dnsService struct {
+	node      *cluster.Node
+	nodeID    string
+	listeners []*wire.Listener
+	own       *ownResolver
+	lists     *blocklists.Keeper
+	events    *events.Stream
+	// forwarding is told what asks the upstreams, once there is one.
+	forwarding func(*forward.Answerer)
+	queryLog   io.Writer
+	log        *slog.Logger
+
+	virtualIPs         *vrrp.Manager
+	virtualIPInterface string
+	// handlers are there once the node has loaded its state.
+	handlers     wire.Handlers
+	onVirtualIPs sync.WaitGroup
+}
+
+// serve answers queries until the context ends. It starts when the node has
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
-func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, service *dnsService, own *ownResolver, lists *blocklists.Keeper, virtualIPs *vrrp.Manager) error {
-	log := service.log
+func (s *dnsService) serve(ctx context.Context) error {
+	node := s.node
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
 	} else if err != nil {
@@ -215,49 +292,59 @@ func serveDNS(ctx context.Context, node *cluster.Node, local *bootstrap.File, se
 		return err
 	}
 
-	defer lists.Wait()
+	querylog.Start(s.events, settings, s.queryLog)
+	defer s.lists.Wait()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	// The node answers until it has handed over its virtual IPs.
 	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopServing()
-	elsewhere := forward.New(serving, settings, log)
-	own.start(query.Unfiltered(zones, elsewhere))
+	elsewhere := forward.New(serving, settings, s.events, s.log)
+	s.forwarding(elsewhere)
+	s.own.start(query.Unfiltered(zones, elsewhere))
 	// Queries wait for this too, or blocked names would be answered at first.
-	if err := lists.Start(ctx, filter); err != nil {
+	if err := s.lists.Start(ctx, filter); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
-	service.handlers = wire.Handlers{
-		Query:     query.Handler(settings, zones, filter, lists, elsewhere),
-		Updates:   update.New(settings, node, log),
-		Transfers: update.NewTransferrer(settings, node, log),
+	s.handlers = wire.Handlers{
+		Query:     query.Handler(settings, zones, filter, s.lists, elsewhere),
+		Updates:   update.New(settings, node, s.log),
+		Transfers: update.NewTransferrer(settings, node, s.log),
+		Answered:  s.publish,
 	}
-	stopped := make(chan error, len(service.listeners))
-	for _, listener := range service.listeners {
-		log.Info("DNS listening", "address", listener.Addr())
-		go func() { stopped <- listener.Serve(serving, service.handlers, log) }()
+	stopped := make(chan error, len(s.listeners))
+	for _, listener := range s.listeners {
+		s.log.Info("DNS listening", "address", listener.Addr())
+		go func() { stopped <- listener.Serve(serving, s.handlers, s.log) }()
 	}
-	virtualIPs.Start(ctx, vrrp.Options{
-		NodeID: local.Node.ID, Interface: local.VirtualIP.Interface, Source: addresses,
-		Servers: service.selfCheckAddresses(), Ask: checkSelf,
+	s.virtualIPs.Start(ctx, vrrp.Options{
+		NodeID: s.nodeID, Interface: s.virtualIPInterface, Source: addresses,
+		Servers: s.selfCheckAddresses(), Ask: checkSelf,
 		Serve: func(address netip.Addr) ([]netip.AddrPort, func(), error) {
-			return service.serveAlso(serving, address)
+			return s.serveAlso(serving, address)
 		},
 		Leader:  func() string { return node.Status().LeaderID },
 		Stopped: node.StateFault,
 	})
 	go func() {
-		virtualIPs.Wait()
+		s.virtualIPs.Wait()
 		stopServing()
 	}()
-	log.Info("node ready", "node", local.Node.ID)
-	for range service.listeners {
+	s.log.Info("node ready", "node", s.nodeID)
+	for range s.listeners {
 		err = errors.Join(err, <-stopped)
 		stop()
 	}
-	virtualIPs.Wait()
-	service.onVirtualIPs.Wait()
+	s.virtualIPs.Wait()
+	s.onVirtualIPs.Wait()
 	return err
+}
+
+// publish leaves out what the node asks itself, which no client asked.
+func (s *dnsService) publish(a wire.Answered) {
+	if a.Name != query.SelfCheck {
+		s.events.Publish(a)
+	}
 }
 
 // ownResolver answers the node's own questions. It keeps working from the last known

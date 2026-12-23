@@ -3,23 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/netip"
 	"slices"
-	"sync"
 
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
-
-// dnsService is how this node answers DNS, on its own addresses and on virtual IPs.
-type dnsService struct {
-	log       *slog.Logger
-	listeners []*wire.Listener
-	// handlers are there once the node has loaded its state.
-	handlers     wire.Handlers
-	onVirtualIPs sync.WaitGroup
-}
 
 // selfCheckAddresses are where the node can reach its own listeners.
 func (s *dnsService) selfCheckAddresses() []netip.AddrPort {

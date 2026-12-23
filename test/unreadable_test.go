@@ -36,7 +36,7 @@ func TestNodeStopsWhenItCannotReadACommittedChange(t *testing.T) {
 	}
 
 	result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t))
-	if result.Code != 1 || !strings.Contains(result.Stderr, "cadastre: data_dir: this version of Cadastre cannot read the committed change") {
+	if result.Code != 1 || !strings.Contains(result.Stderr, `"error":"data_dir: this version of Cadastre cannot read the committed change`) {
 		t.Errorf("exit code %d: %s", result.Code, result.Stderr)
 	}
 }

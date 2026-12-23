@@ -25,6 +25,7 @@ import (
 	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/link"
@@ -95,6 +96,7 @@ type Options struct {
 	DataDir string
 	ID      string
 	Secrets *sealed.Box
+	Events  *events.Stream
 	Log     *slog.Logger
 	// Listener is where other nodes reach this one. The node closes it. Without
 	// one, the node can only be a cluster of one.
@@ -102,11 +104,12 @@ type Options struct {
 }
 
 // Open starts the node on its data directory. An empty directory becomes a new
-// cluster of one.
+// cluster of one. Each audit entry that a change makes while the node runs goes
+// to the event stream.
 func Open(options Options) (node *Node, err error) {
 	n := &Node{
 		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
-		state: newReplicatedState(options.Log), removed: make(chan struct{}), stop: func() {},
+		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), stop: func() {},
 	}
 	defer func() {
 		if err != nil {
@@ -129,6 +132,9 @@ func Open(options Options) (node *Node, err error) {
 		return nil, err
 	}
 	n.state.nodesChanged = n.nodesChanged
+	if n.state.replayedUntil, err = n.store.LastIndex(); err != nil {
+		return nil, err
+	}
 	if err := n.startRaft(options.DataDir); err != nil {
 		return nil, err
 	}
@@ -579,6 +585,38 @@ func (n *Node) Status() Status {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))
 	}
 	return status
+}
+
+// States returns every state that Health can have.
+func States() []string {
+	return []string{stateName(raft.Follower), stateName(raft.Candidate), stateName(raft.Leader), stateName(raft.Shutdown)}
+}
+
+func stateName(s raft.RaftState) string { return strings.ToLower(s.String()) }
+
+// Health is how well the node takes part in the cluster.
+type Health struct {
+	// State is one of States.
+	State     string
+	HasLeader bool
+	NodeCount int
+	Term      uint64
+	// CommitIndex and AppliedIndex are of the last change that the cluster
+	// committed, as far as the node knows, and that the node applied.
+	CommitIndex, AppliedIndex uint64
+	Ready                     bool
+	// Stopped is whether the node met a change that it cannot read.
+	Stopped bool
+}
+
+func (n *Node) Health() Health {
+	status := n.Status()
+	return Health{
+		State:     stateName(n.raft.State()),
+		HasLeader: status.LeaderID != "", NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
+		CommitIndex: n.raft.CommitIndex(), AppliedIndex: n.raft.AppliedIndex(),
+		Ready: n.ready.Load(), Stopped: n.state.unreadable() != nil,
+	}
 }
 
 func (n *Node) Close() error {
