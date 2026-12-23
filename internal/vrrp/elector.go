@@ -122,7 +122,7 @@ func (e *elector) takesFrom(priority uint8, now time.Time) bool {
 	case priority >= e.advertised():
 		return false
 	case priority <= highestStopped:
-		return !e.stopped() || e.steady(now)
+		return !e.stopped()
 	default:
 		// A holder without a leader is no reason to move the address.
 		return priority > foundLongAgo && e.steady(now)
@@ -135,6 +135,9 @@ func (e *elector) takesFrom(priority uint8, now time.Time) bool {
 func (e *elector) wake(now time.Time) action {
 	pause := now.Sub(e.awakeAt)
 	e.awakeAt = now
+	if e.stopped() {
+		e.steadySince = now
+	}
 	if e.holding && now.Sub(e.due) >= (missedAdvertisements-1)*e.interval || !e.holding && pause > 2*advertisementInterval {
 		return e.giveWay(now)
 	}

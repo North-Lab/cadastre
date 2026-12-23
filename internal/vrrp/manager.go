@@ -101,8 +101,8 @@ func (m *Manager) Status(id string) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if status, ok := m.statuses[id]; ok {
-		if status.Problem == "" && m.stateStopped() {
-			status.Problem = "a node whose replicated state works comes before this one: " + m.options.Stopped().Error()
+		if fault := m.options.Stopped(); fault != nil && status.Problem == "" {
+			status.Problem = "a node whose replicated state works comes before this one: " + fault.Error()
 		}
 		return status
 	}

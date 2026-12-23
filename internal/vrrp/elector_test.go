@@ -181,14 +181,30 @@ func TestNodeWhoseStateWorksComesBeforeOneWhoseStateStopped(t *testing.T) {
 	}
 }
 
+func TestNodeWhoseStateRecoversWaitsBeforeItTakesTheAddressBack(t *testing.T) {
+	t.Parallel()
+	s := newSegment([]string{"a"}, time.Minute, "a", "b")
+	s.run(10 * time.Second)
+	s.node("a").outdated = true
+	s.run(time.Hour)
+	s.require(t, "after the state stopped", "b")
+	s.node("a").outdated = false
+	s.run(55 * time.Second)
+	s.require(t, "before the wait is over", "b")
+	s.run(10 * time.Second)
+	s.require(t, "after the wait", "a")
+}
+
 func TestAddressStaysWhereItIsWhenEveryStateStopped(t *testing.T) {
 	t.Parallel()
-	s := newSegment(nil, time.Second, "a", "b", "c")
+	s := newSegment([]string{"a"}, time.Second, "a", "b", "c")
+	s.node("a").stopped = true
 	s.run(10 * time.Second)
 	holder := s.holders()[0]
 	for _, n := range s.nodes {
 		n.outdated = true
 	}
+	s.restart(s.node("a"))
 	s.run(time.Hour)
 	s.require(t, "after every state stopped", holder)
 	if len(s.history) != 1 {
