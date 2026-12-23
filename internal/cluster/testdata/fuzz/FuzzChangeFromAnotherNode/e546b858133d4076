@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"writer\":{\"kind\":\"person\",\"name\":\"https://id.example.com/#u1\"},\"identity\":{\"operation\":\"create-session\",\"session\":{\"id\":\"s3\",\"issuer\":\"https://id.example.com/\",\"subject\":\"u1\",\"client_id\":\"cadastre\",\"groups\":[\"family\"],\"expires_at\":\"2027-01-31T00:00:00Z\",\"hash\":\"bcf4be8a4afa78499beda6237Qce87a72e7bb79e9437b45ac159d4bf5dc0d604\"},\"at\":\"2027-01-30T16:00:00Z\"}}")

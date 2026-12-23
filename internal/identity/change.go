@@ -239,20 +239,44 @@ func (s *Store) setProviderOwner(owner owners.Owner) Provider {
 	return owned
 }
 
-// createSession checks the provider again, because it can change between the
-// check of someone's login and this.
 func (s *Store) createSession(wanted Session, at time.Time) error {
+	if err := s.checkNewSession(wanted); err != nil {
+		return err
+	}
+	maps.DeleteFunc(s.sessions, func(_ string, old Session) bool { return !at.Before(old.ExpiresAt) })
+	s.dropOldest(wanted)
+	s.addSession(wanted)
+	return nil
+}
+
+// restoreSession ends no other session, because a snapshot has only those that every
+// node still has, also if they have expired.
+func (s *Store) restoreSession(saved Session) error {
+	if err := (Change{Operation: CreateSession, Session: &saved}).Check(); err != nil {
+		return err
+	}
+	if err := s.checkNewSession(saved); err != nil {
+		return err
+	}
+	s.addSession(saved)
+	return nil
+}
+
+// checkNewSession checks the provider again, because it can change between the
+// check of someone's login and this.
+func (s *Store) checkNewSession(wanted Session) error {
 	if s.provider == nil || !s.provider.sameClient(wanted.Issuer, wanted.ClientID) {
 		return problem.New(problem.Conflict, "", "the identity provider changed during the login")
 	}
 	if _, taken := s.sessions[wanted.Hash]; taken {
 		return problem.New(problem.Conflict, "", "another session has the same value")
 	}
-	wanted.Groups = slices.Clone(wanted.Groups)
-	maps.DeleteFunc(s.sessions, func(_ string, old Session) bool { return !at.Before(old.ExpiresAt) })
-	s.dropOldest(wanted)
-	s.sessions[wanted.Hash] = wanted
 	return nil
+}
+
+func (s *Store) addSession(session Session) {
+	session.Groups = slices.Clone(session.Groups)
+	s.sessions[session.Hash] = session
 }
 
 func (s *Store) deleteSession(hash string) error {
@@ -272,7 +296,7 @@ func (s *Store) dropOldest(wanted Session) {
 		}
 	}
 	slices.SortFunc(theirs, func(a, b Session) int {
-		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), byID(a, b))
 	})
 	for len(theirs) >= sessionsPerPerson {
 		delete(s.sessions, theirs[0].Hash)
