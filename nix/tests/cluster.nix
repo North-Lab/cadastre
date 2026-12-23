@@ -1,0 +1,194 @@
+# Three nodes as Joe runs them, and a client on their network.
+{
+  pkgs,
+  module,
+  cadastre,
+}:
+let
+  inherit (pkgs) lib;
+
+  virtualIP = "192.168.1.53";
+  password = "correct horse battery staple";
+
+  # These are only for this test, so they may be in the Nix store. The nodes still get
+  # them as files outside of it, as sops-nix would provide them.
+  secrets = pkgs.runCommand "cadastre-test-secrets" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out
+    openssl rand -base64 32 >$out/encryption-key
+    echo '${password}' | ${lib.getExe cadastre} hash-password >$out/admin-hash
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+      -subj /CN=cadastre.test -addext subjectAltName=DNS:cadastre.test,IP:127.0.0.1 \
+      -keyout $out/tls.key -out $out/tls.crt
+  '';
+  withSecrets = {
+    systemd.services.test-secrets = {
+      wantedBy = [ "multi-user.target" ];
+      before = [ "cadastre.service" ];
+      serviceConfig.Type = "oneshot";
+      script = "install -D -m 0400 -o cadastre -t /run/secrets/cadastre ${secrets}/*";
+    };
+    services.cadastre.settings = {
+      encryption_key_file = "/run/secrets/cadastre/encryption-key";
+      api.certificate_file = "/run/secrets/cadastre/tls.crt";
+      api.private_key_file = "/run/secrets/cadastre/tls.key";
+      emergency_admin.password_hash_file = "/run/secrets/cadastre/admin-hash";
+    };
+  };
+
+  node =
+    { config, ... }:
+    let
+      address = config.networking.primaryIPAddress;
+    in
+    {
+      imports = [
+        module
+        withSecrets
+      ];
+      services.cadastre = {
+        enable = true;
+        createCluster = config.networking.hostName == "dns1";
+        openFirewall = true;
+        settings = {
+          api.listen = [
+            "127.0.0.1:8443"
+            "${address}:8443"
+          ];
+          dns.listen = [ "${address}:53" ];
+          metrics.listen = [ "${address}:9153" ];
+          cluster.address = "${address}:8444";
+          virtual_ip.interface = "eth1";
+          snapshots.directory = "/var/backups/cadastre";
+        };
+      };
+      environment.systemPackages = [ pkgs.jq ];
+    };
+in
+pkgs.testers.runNixOSTest {
+  name = "cadastre-cluster";
+
+  nodes = {
+    dns1 = node;
+    dns2 = node;
+    dns3 = node;
+    # The client also has a node of its own, without a virtual IP.
+    client = {
+      imports = [
+        module
+        withSecrets
+      ];
+      services.cadastre = {
+        enable = true;
+        settings = {
+          api.listen = [ "127.0.0.1:8443" ];
+          dns.listen = [ "127.0.0.1:53" ];
+        };
+      };
+      environment.systemPackages = [
+        pkgs.dig
+        pkgs.netcat
+      ];
+    };
+  };
+
+  testScript =
+    { nodes, ... }:
+    ''
+      import json
+
+      nodes = [dns1, dns2, dns3]
+      addresses = {
+          "dns1": "${nodes.dns1.networking.primaryIPAddress}",
+          "dns2": "${nodes.dns2.networking.primaryIPAddress}",
+          "dns3": "${nodes.dns3.networking.primaryIPAddress}",
+      }
+      bind_service, net_admin, net_raw = 1 << 10, 1 << 12, 1 << 13
+
+      def api(node, path, body=None):
+          send = f"--json '{json.dumps(body)}'" if body is not None else ""
+          return json.loads(node.succeed(
+              "curl --silent --show-error --fail-with-body --cacert ${secrets}/tls.crt"
+              f" --user 'admin:${password}' {send} https://127.0.0.1:8443/v1/{path}"
+          ))
+
+      def resolves(server):
+          client.wait_until_succeeds(
+              f"dig +tries=1 +time=1 +short @{server} www.home.example | grep -Fx 192.0.2.10", timeout=60
+          )
+
+      def holder(among):
+          for node in among:
+              if any(ip["state"] == "holding" for ip in api(node, "virtual-ip-status")["virtual_ips"]):
+                  return node
+          return None
+
+      def wait_for_holder(among):
+          found = []
+          def holds(_last):
+              found[:] = [node for node in [holder(among)] if node]
+              return bool(found)
+          retry(holds, timeout_seconds=60)
+          return found[0]
+
+      def require_privileges(node, expected):
+          pid = node.succeed("systemctl show --property MainPID --value cadastre").strip()
+          status = dict(
+              line.split(":", 1) for line in node.succeed(f"cat /proc/{pid}/status").splitlines()
+          )
+          assert status["Uid"].split()[0] != "0", "the service runs as root"
+          for kind in ["CapEff", "CapPrm", "CapBnd", "CapAmb"]:
+              assert int(status[kind], 16) == expected, f"{node.name} has {kind} {status[kind]}"
+
+      start_all()
+      for machine in [dns1, client]:
+          machine.wait_for_unit("cadastre.service")
+          machine.wait_for_open_port(8443, "127.0.0.1")
+
+      with subtest("the service has only the privileges that it needs"):
+          require_privileges(client, bind_service)
+          require_privileges(dns1, bind_service | net_admin | net_raw)
+
+      with subtest("nodes that are to join make no cluster of their own"):
+          for node in [dns2, dns3]:
+              node.wait_until_succeeds("journalctl -u cadastre | grep 'it is in no cluster'")
+              node.wait_until_succeeds("systemctl show --property ActiveState --value cadastre | grep -Fx inactive")
+
+      with subtest("three nodes form a cluster"):
+          for node in [dns2, dns3]:
+              token = api(dns1, "join-tokens", {})["value"]
+              node.succeed(f"echo {token} | sudo -u cadastre cadastre join {addresses['dns1']}:8444")
+              node.succeed("systemctl start cadastre")
+              node.wait_for_open_port(8443, "127.0.0.1")
+          dns1.wait_until_succeeds(
+              "curl --silent --cacert ${secrets}/tls.crt --user 'admin:${password}'"
+              " https://127.0.0.1:8443/v1/nodes | jq -e '[.nodes[] | select(.state == \"active\")] | length == 3'"
+          )
+
+      with subtest("every node resolves a name"):
+          zone = api(dns1, "zones", {"name": "home.example"})["id"]
+          api(dns2, f"zones/{zone}/record-sets", {
+              "name": "www.home.example", "type": "A", "ttl": 300, "values": ["192.0.2.10"],
+          })
+          for address in addresses.values():
+              resolves(address)
+
+      with subtest("the firewall leaves the API and metrics closed"):
+          dns1.succeed(f"curl --silent --fail http://{addresses['dns1']}:9153/metrics | grep -q cadastre_")
+          for port in [8443, 9153]:
+              client.fail(f"nc -z -w 2 {addresses['dns1']} {port}")
+          client.succeed(f"nc -z -w 2 {addresses['dns1']} 53")
+
+      with subtest("the virtual IP moves when its holder is lost"):
+          api(dns1, "virtual-ips", {"name": "lan", "address": "${virtualIP}", "virtual_router_id": 53})
+          first = wait_for_holder(nodes)
+          resolves("${virtualIP}")
+          first.crash()
+          rest = [node for node in nodes if node is not first]
+          second = wait_for_holder(rest)
+          assert second.name != first.name
+          resolves("${virtualIP}")
+
+      with subtest("nodes take snapshots"):
+          second.succeed("ls /var/backups/cadastre/*-scheduled.snapshot")
+    '';
+}

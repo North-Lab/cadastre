@@ -548,3 +548,31 @@ func TestEveryNodeDownloadsAndUsesABlocklist(t *testing.T) {
 		requireBlocked(t, node, stranger, map[string]bool{"ads.example.": true, "news.example.": false})
 	}
 }
+
+// A service manager starts the node at every boot, also before somebody has joined it.
+func TestNodeThatMustNotMakeAClusterWaitsUntilItJoined(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	config := harness.NewClusterConfig(t, "node-2")
+	requireRefused := func(when string) {
+		t.Helper()
+		const notInACluster = 3
+		result := harness.Run(t, "", "serve", "-no-new-cluster", "-bootstrap", config.Write(t))
+		if result.Code != notInACluster || !strings.Contains(result.Stderr, "cadastre join") {
+			t.Errorf("%s, serve exited with %d: %s", when, result.Code, result.Stderr)
+		}
+	}
+
+	requireRefused("before the node joined")
+	if result := harness.RunJoin(t, config, first, "wrong"); result.Code != 1 {
+		t.Fatalf("joining with a wrong token exited with %d: %s", result.Code, result.Stderr)
+	}
+	requireRefused("after joining failed")
+
+	config.ServeFlags = []string{"-no-new-cluster"}
+	second := harness.StartJoined(t, config, first)
+	second.Restart()
+	if nodes := listNodes(t, first); len(nodes) != 2 {
+		t.Errorf("the cluster has the nodes %+v", nodes)
+	}
+}

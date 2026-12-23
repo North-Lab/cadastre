@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
+
+	"github.com/North-Lab/cadastre/internal/version"
 )
 
 const usage = `usage: cadastre COMMAND
 
-  serve [-bootstrap FILE]  run a node
+  serve [-bootstrap FILE] [-no-new-cluster]
+                           run a node; an empty data_dir becomes a new cluster,
+                           or ends it with exit code 3 with -no-new-cluster
   join [-bootstrap FILE] ADDRESS
                            make this machine a new node of the cluster that the
                            node at ADDRESS belongs to; reads the join token
@@ -60,18 +63,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "logout":
 			return logoutCommand(stdout, stderr)
 		case "version":
-			fmt.Fprintln(stdout, "cadastre", version())
+			fmt.Fprintln(stdout, "cadastre", version.String())
 			return 0
 		}
 	}
 	fmt.Fprint(stderr, usage)
 	return 2
-}
-
-func version() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok || info.Main.Version == "" {
-		return "(unknown version)"
-	}
-	return info.Main.Version
 }

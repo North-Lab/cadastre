@@ -54,6 +54,9 @@ var (
 	// ErrNoAddress means that a node of a larger cluster has no address for the others.
 	ErrNoAddress = errors.New("required, because the node belongs to a cluster with others")
 
+	// ErrNoCluster means that the data directory is empty and must not become a new cluster.
+	ErrNoCluster = errors.New("the data directory belongs to no cluster yet")
+
 	errLoading = fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
 )
 
@@ -112,6 +115,8 @@ type Options struct {
 	// Listener is where other nodes reach this one. The node closes it. Without
 	// one, the node can only be a cluster of one.
 	Listener net.Listener
+	// NoNewCluster makes Open return ErrNoCluster for an empty data directory.
+	NoNewCluster bool
 	// Now is the node's clock. Without one it is time.Now.
 	Now func() time.Time
 }
@@ -152,7 +157,7 @@ func Open(options Options) (node *Node, err error) {
 	if n.state.events.before, err = n.publishedBefore(); err != nil {
 		return nil, err
 	}
-	if err := n.startRaft(options.DataDir); err != nil {
+	if err := n.startRaft(options.DataDir, options.NoNewCluster); err != nil {
 		return nil, err
 	}
 	n.background.Go(func() { n.followLeader(n.running) })
@@ -163,7 +168,7 @@ func Open(options Options) (node *Node, err error) {
 	return n, nil
 }
 
-func (n *Node) startRaft(dataDir string) error {
+func (n *Node) startRaft(dataDir string, noNewCluster bool) error {
 	config := raft.DefaultConfig()
 	config.LocalID = n.id
 	config.Logger = raftLogger(n.log)
@@ -188,6 +193,9 @@ func (n *Node) startRaft(dataDir string) error {
 	}
 	// A node that has just joined waits for the leader to send it everything.
 	if !exists && !hasRoster {
+		if noNewCluster {
+			return ErrNoCluster
+		}
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
 		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
