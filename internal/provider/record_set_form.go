@@ -159,10 +159,10 @@ func (r *recordSetResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if req.Plan.Raw.IsNull() {
 		return
 	}
-	var config, plan recordSetModel
+	var config, plan recordSetResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	var state *recordSetModel
+	var state *recordSetResourceModel
 	if !req.State.Raw.IsNull() {
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	}
@@ -170,16 +170,16 @@ func (r *recordSetResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	}
 	wanted, known := config.written(ctx)
-	keepsState := known && state != nil && config.means(ctx, wanted, *state)
+	keepsState := known && state != nil && config.means(ctx, wanted, state.recordSetModel)
 	switch {
 	case keepsState:
-		plan.planState(*state)
+		plan.planState(state.recordSetModel)
 	case known:
 		plan.planWritten(ctx, wanted, &resp.Diagnostics)
 	default:
 		plan.planUnknown(wanted.Type, config.Values)
 	}
-	plan.planConfigured(config, keepsState)
+	plan.planConfigured(config.recordSetModel, keepsState)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 	// The type is empty while it is not known, and then it may be another one.
 	if state != nil && wanted.Type != state.Type.ValueString() {

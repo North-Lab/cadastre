@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -18,9 +19,10 @@ import (
 type upstreamResource struct{ configured }
 
 type upstreamModel struct {
-	ID      types.String `tfsdk:"id"`
-	Name    types.String `tfsdk:"name"`
-	Address types.String `tfsdk:"address"`
+	ID       types.String `tfsdk:"id"`
+	Name     types.String `tfsdk:"name"`
+	Address  types.String `tfsdk:"address"`
+	Takeover types.Bool   `tfsdk:"takeover"`
 }
 
 func (r *upstreamResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -36,8 +38,9 @@ func (r *upstreamResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Description:   "The upstream's ID in Cadastre, which never changes.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"name":    schema.StringAttribute{Required: true, Description: "What people call the upstream: letters, digits, dots, hyphens and underscores. Upstreams are asked in the order of their names."},
-			"address": schema.StringAttribute{Required: true, Description: "The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353."},
+			"name":     schema.StringAttribute{Required: true, Description: "What people call the upstream: letters, digits, dots, hyphens and underscores. Upstreams are asked in the order of their names."},
+			"address":  schema.StringAttribute{Required: true, Description: "The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353."},
+			"takeover": takeoverAttribute(),
 		},
 	}
 }
@@ -66,10 +69,13 @@ func (r *upstreamResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	upstream, err := call[client.Upstream](r.api.CreateUpstream(ctx, plan.settings()))
 	if err != nil {
-		report(&resp.Diagnostics, "The upstream was not created", err)
+		report(&resp.Diagnostics, "The upstream was not created", hintedImport(err, func() error {
+			_, err := findUpstreamByIDOrName(ctx, r.api, plan.Name.ValueString())
+			return err
+		}))
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, plan.Takeover))...)
 }
 
 func (r *upstreamResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -87,7 +93,7 @@ func (r *upstreamResource) Read(ctx context.Context, req resource.ReadRequest, r
 		report(&resp.Diagnostics, "The upstream was not read", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, state.Takeover))...)
 }
 
 func (r *upstreamResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -96,12 +102,14 @@ func (r *upstreamResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	upstream, err := call[client.Upstream](r.api.ReplaceUpstream(ctx, plan.ID.ValueString(), plan.settings()))
+	upstream, err := changeOwned[client.Upstream](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceUpstream(ctx, plan.ID.ValueString(), plan.settings())
+	})
 	if err != nil {
 		report(&resp.Diagnostics, "The upstream was not changed", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, plan.Takeover))...)
 }
 
 func (r *upstreamResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -110,33 +118,46 @@ func (r *upstreamResource) Delete(ctx context.Context, req resource.DeleteReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := read(r.api.DeleteUpstream(ctx, state.ID.ValueString())); err != nil && !isMissing(err) {
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteUpstream(ctx, state.ID.ValueString())
+	})
+	if err != nil {
 		report(&resp.Diagnostics, "The upstream was not deleted", err)
 	}
 }
 
+func (r *upstreamResource) takeOver(ctx context.Context, m upstreamModel) request {
+	return func() (*http.Response, error) { return r.api.TakeOverUpstream(ctx, m.ID.ValueString()) }
+}
+
 func (r *upstreamResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	const summary = "The upstream was not imported"
-	list, err := call[client.UpstreamList](r.api.ListUpstreams(ctx))
+	upstream, err := findUpstreamByIDOrName(ctx, r.api, req.ID)
 	if err != nil {
-		report(&resp.Diagnostics, summary, err)
+		report(&resp.Diagnostics, "The upstream was not imported", err)
 		return
 	}
-	i := slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Id == req.ID })
+	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(upstream, types.BoolNull()))...)
+}
+
+func findUpstreamByIDOrName(ctx context.Context, api *client.Client, text string) (client.Upstream, error) {
+	list, err := call[client.UpstreamList](api.ListUpstreams(ctx))
+	if err != nil {
+		return client.Upstream{}, err
+	}
+	i := slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Id == text })
 	if i < 0 {
-		i = slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Name == req.ID })
+		i = slices.IndexFunc(list.Upstreams, func(u client.Upstream) bool { return u.Name == text })
 	}
 	if i < 0 {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is no upstream with the name or ID %q", req.ID))
-		return
+		return client.Upstream{}, fmt.Errorf("there is no upstream with the name or ID %q", text)
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpstreamModel(list.Upstreams[i]))...)
+	return list.Upstreams[i], nil
 }
 
 func (m upstreamModel) settings() client.UpstreamSettings {
 	return client.UpstreamSettings{Name: m.Name.ValueString(), Address: m.Address.ValueString()}
 }
 
-func newUpstreamModel(u client.Upstream) upstreamModel {
-	return upstreamModel{types.StringValue(u.Id), types.StringValue(u.Name), types.StringValue(u.Address)}
+func newUpstreamModel(u client.Upstream, takeover types.Bool) upstreamModel {
+	return upstreamModel{types.StringValue(u.Id), types.StringValue(u.Name), types.StringValue(u.Address), takeover}
 }

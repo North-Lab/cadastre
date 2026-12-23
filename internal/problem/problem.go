@@ -10,9 +10,20 @@ const (
 	NotFound
 )
 
+// Type tells a program what it can do about a refusal. It is the type of the
+// API's problem, so a value never changes.
+type Type string
+
+const (
+	NotOwner        Type = "urn:cadastre:problem:not-owner"
+	ZoneHoldsOthers Type = "urn:cadastre:problem:zone-holds-others"
+)
+
 // Problem is a refusal that the person who asked can act on.
 type Problem struct {
 	Kind Kind
+	// Type is empty for most problems.
+	Type Type
 	// Field is the attribute at fault, such as values[0], or empty.
 	Field  string
 	Reason string
