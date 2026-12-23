@@ -141,7 +141,7 @@ func (s *replicatedState) applyLog(log *raft.Log) result {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
-	change, err := s.apply(log.Data, log.Index)
+	change, err := s.apply(log)
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
@@ -167,12 +167,17 @@ func decode(from io.Reader, into any) error {
 	return nil
 }
 
-func (s *replicatedState) apply(data []byte, index uint64) (any, error) {
+func (s *replicatedState) apply(log *raft.Log) (any, error) {
 	var entry logEntry
-	if err := decode(bytes.NewReader(data), &entry); err != nil {
+	if err := decode(bytes.NewReader(log.Data), &entry); err != nil {
 		return nil, err
 	}
-	return s.applyAndRecord(entry, index)
+	if entry.Nodes != nil {
+		if err := entry.Nodes.CheckTerm(log.Term); err != nil {
+			return nil, err
+		}
+	}
+	return s.applyAndRecord(entry, log.Index)
 }
 
 func (s *replicatedState) applyChange(entry logEntry) (any, error) {

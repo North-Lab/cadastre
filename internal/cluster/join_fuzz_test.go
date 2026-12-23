@@ -88,7 +88,7 @@ func (j *joinTarget) withSecrets(input []byte) []byte {
 // undoJoin leaves the node as it was before one joined, with a new token.
 func (j *joinTarget) undoJoin(t testing.TB, id string) {
 	t.Helper()
-	if _, err := j.node.removeAsLeader(t.Context(), origin, id); err != nil {
+	if _, err := j.node.removeAsLeader(t.Context(), removalOf(j.node, id)); err != nil {
 		t.Fatal(err)
 	}
 	j.newToken(t)

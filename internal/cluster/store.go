@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/hashicorp/raft"
@@ -44,6 +45,8 @@ type store struct {
 	unsavedTerm uint64
 	// truncated is set from the removal of the log's end until something takes its place.
 	truncated bool
+	// latest is nil until somebody asks for it, and after the log changed.
+	latest *latestServers
 
 	saving    sync.Mutex
 	committed uint64
@@ -181,6 +184,9 @@ func (s *store) StoreLogs(entries []*raft.Log) error {
 			return err
 		}
 	}
+	if slices.ContainsFunc(entries, isServers) {
+		s.latest = nil
+	}
 	if err := s.BoltStore.StoreLogs(entries); err != nil {
 		return err
 	}
@@ -196,6 +202,7 @@ func (s *store) DeleteRange(first, last uint64) error {
 	if err != nil {
 		return err
 	}
+	defer s.forgetLatestServers()
 	if last < end {
 		return s.BoltStore.DeleteRange(first, last)
 	}
@@ -209,6 +216,65 @@ func (s *store) DeleteRange(first, last uint64) error {
 	}
 	s.truncated = true
 	return nil
+}
+
+// latestServers is the last list of servers in the log, and the one before it. Raft
+// writes one only once the last is committed, so only the latest can be uncommitted.
+type latestServers struct {
+	index          uint64
+	latest, before []raft.Server
+}
+
+func (s *store) forgetLatestServers() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.latest = nil
+}
+
+// latestServers takes what the log no longer has from the newest snapshot. Its index is
+// 0 if the log has no list.
+func (s *store) latestServers(snapshots raft.SnapshotStore) (latestServers, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.latest != nil {
+		return *s.latest, nil
+	}
+	first, err := s.FirstIndex()
+	if err != nil {
+		return latestServers{}, err
+	}
+	last, err := s.LastIndex()
+	if err != nil {
+		return latestServers{}, err
+	}
+	var found latestServers
+	for index := last; index >= first && index > 0; index-- {
+		var entry raft.Log
+		if err := s.GetLog(index, &entry); errors.Is(err, raft.ErrLogNotFound) {
+			break
+		} else if err != nil {
+			return latestServers{}, err
+		}
+		if !isServers(&entry) {
+			continue
+		}
+		servers := raft.DecodeConfiguration(entry.Data).Servers
+		if found.index > 0 {
+			found.before = servers
+			s.latest = &found
+			return found, nil
+		}
+		found.index, found.latest = index, servers
+	}
+	taken, err := snapshots.List()
+	if err != nil {
+		return latestServers{}, err
+	}
+	if found.index > 0 && len(taken) > 0 {
+		found.before = taken[0].Configuration.Servers
+	}
+	s.latest = &found
+	return found, nil
 }
 
 // lastCommitted is 0 until this node has been ready once.

@@ -1,0 +1,150 @@
+package cluster
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/hashicorp/raft"
+)
+
+type answering struct {
+	raftTransport
+	answers map[raft.ServerID]func(*raft.AppendEntriesResponse) error
+}
+
+func (a answering) AppendEntries(id raft.ServerID, _ raft.ServerAddress, _ *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) error {
+	return a.answers[id](response)
+}
+
+type nullPipeline struct{ raft.AppendPipeline }
+
+func (nullPipeline) AppendEntries(*raft.AppendEntriesRequest, *raft.AppendEntriesResponse) (raft.AppendFuture, error) {
+	return nil, nil
+}
+
+func (a answering) AppendEntriesPipeline(raft.ServerID, raft.ServerAddress) (raft.AppendPipeline, error) {
+	return nullPipeline{}, nil
+}
+
+func voters(ids ...raft.ServerID) (servers []raft.Server) {
+	for _, id := range ids {
+		servers = append(servers, raft.Server{ID: id, Address: raft.ServerAddress(id)})
+	}
+	return servers
+}
+
+func withLearner(servers []raft.Server, id raft.ServerID) []raft.Server {
+	return append(servers, raft.Server{ID: id, Address: raft.ServerAddress(id), Suffrage: raft.Nonvoter})
+}
+
+func takes(r *raft.AppendEntriesResponse) error { r.Success = true; return nil }
+func isFull(*raft.AppendEntriesResponse) error  { return nil }
+func lacksEarlier(r *raft.AppendEntriesResponse) error {
+	r.NoRetryBackoff = true
+	return nil
+}
+func isGone(*raft.AppendEntriesResponse) error { return errors.New("no answer") }
+
+func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
+	t.Parallel()
+	const index = 7
+	two, three := withLearner(voters("a", "b"), "c"), voters("a", "b", "c")
+	for name, test := range map[string]struct {
+		latest, before []raft.Server
+		// b is what node b does with an entry before c is asked.
+		b         func(*raft.AppendEntriesResponse) error
+		committed uint64
+		to        raft.ServerID
+		held      bool
+	}{
+		"the vote of c":                        {latest: three, before: two, b: takes, to: "c", held: true},
+		"to one that had a vote":               {latest: three, before: two, b: takes, to: "b"},
+		"once it is committed":                 {latest: three, before: two, b: takes, committed: index, to: "c"},
+		"while b is gone":                      {latest: three, before: two, b: isGone, to: "c"},
+		"while the disk of b is full":          {latest: three, before: two, b: isFull, to: "c"},
+		"while b lacks earlier entries":        {latest: three, before: two, b: lacksEarlier, to: "c", held: true},
+		"without a list before it":             {latest: three, b: takes, to: "c", held: true},
+		"to the second voter":                  {latest: voters("a", "c"), before: withLearner(voters("a"), "c"), b: takes, to: "c"},
+		"another change":                       {latest: withLearner(three, "d"), before: three, b: takes, to: "c"},
+		"that c is removed":                    {latest: voters("a", "b"), before: three, b: takes, to: "c", held: true},
+		"that c is removed, once committed":    {latest: voters("a", "b"), before: three, b: takes, committed: index, to: "c", held: true},
+		"that c is removed, to one that stays": {latest: voters("a", "b"), before: three, b: takes, to: "b"},
+	} {
+		transport := answering{answers: map[raft.ServerID]func(*raft.AppendEntriesResponse) error{"b": takes, "c": takes}}
+		guard := newGuard(transport, "a", func() (latestServers, error) {
+			return latestServers{index: index, latest: test.latest, before: test.before}, nil
+		})
+		send := func(to raft.ServerID, entries ...*raft.Log) error {
+			return guard.AppendEntries(to, "", &raft.AppendEntriesRequest{Term: 3, LeaderCommitIndex: test.committed, Entries: entries}, &raft.AppendEntriesResponse{Term: 3})
+		}
+		list := &raft.Log{Index: index, Type: raft.LogConfiguration}
+		transport.answers["b"] = test.b
+		send("b", &raft.Log{Index: index - 1})
+		transport.answers["b"] = takes
+		if test.b(&raft.AppendEntriesResponse{}) == nil {
+			// Also a node with a full disk answers a heartbeat.
+			send("b")
+		}
+		if err := send(test.to, list); errors.Is(err, errHeldBack) != test.held {
+			t.Errorf("%s: sending gives %v, want it held back: %t", name, err, test.held)
+		}
+		pipeline, err := guard.AppendEntriesPipeline(test.to, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := &raft.AppendEntriesRequest{Term: 3, LeaderCommitIndex: test.committed, Entries: []*raft.Log{list}}
+		if _, err := pipeline.AppendEntries(request, nil); test.to == "c" && errors.Is(err, errHeldBack) != test.held {
+			t.Errorf("%s: a pipeline gives %v, want it held back: %t", name, err, test.held)
+		}
+		older := &raft.Log{Index: index - 1, Type: raft.LogConfiguration}
+		if err := send(test.to, older); err != nil {
+			t.Errorf("%s: an older list of servers gives %v", name, err)
+		}
+		if err := send(test.to); err != nil {
+			t.Errorf("%s: a heartbeat gives %v", name, err)
+		}
+	}
+}
+
+func TestStoreFindsTheLatestServers(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	s := openTestStore(t, dataDir)
+	snapshots := raft.NewInmemSnapshotStore()
+	list := func(index uint64, ids ...raft.ServerID) *raft.Log {
+		return &raft.Log{Index: index, Type: raft.LogConfiguration, Data: raft.EncodeConfiguration(raft.Configuration{Servers: voters(ids...)})}
+	}
+	require := func(when string, index uint64, latest, before int) {
+		t.Helper()
+		found, err := s.latestServers(snapshots)
+		if err != nil || found.index != index || len(found.latest) != latest || len(found.before) != before {
+			t.Errorf("%s: %+v, %v, want index %d with %d servers after %d", when, found, err, index, latest, before)
+		}
+	}
+	store := func(entries ...*raft.Log) {
+		t.Helper()
+		if err := s.StoreLogs(entries); err != nil {
+			t.Fatal(err)
+		}
+	}
+	require("an empty log", 0, 0, 0)
+	store(list(1, "a"), &raft.Log{Index: 2})
+	require("one list", 1, 1, 0)
+	store(list(3, "a", "b"), &raft.Log{Index: 4})
+	require("two lists", 3, 2, 1)
+	store(list(5, "a", "b", "c"))
+	require("three lists", 5, 3, 2)
+	if err := s.DeleteRange(5, 5); err != nil {
+		t.Fatal(err)
+	}
+	require("without the end", 3, 2, 1)
+	_, transport := raft.NewInmemTransport("")
+	sink, err := snapshots.Create(raft.SnapshotVersionMax, 2, 1, raft.Configuration{Servers: voters("a")}, 1, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(sink.Close(), s.DeleteRange(1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	require("with the start in a snapshot", 3, 2, 1)
+}

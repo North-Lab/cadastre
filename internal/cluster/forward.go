@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -89,8 +90,12 @@ func (n *Node) leadOrHandOver() error {
 	return nil
 }
 
+// serversChanged begins Raft's error for a change of the servers with a prevIndex that is
+// no longer that of the latest one. Raft has no value for it.
+const serversChanged = "configuration changed since "
+
 // await returns what became of an entry: errNotLeader if nothing did, because this node
-// does not lead, and errOutcomeUnknown if it stopped leading before it could know. It
+// does not lead or no longer knows all changes of the servers, and errOutcomeUnknown if it stopped leading before it could know. It
 // does not wait longer than applyTimeout.
 // Raft only limits how long an entry waits for its turn, and keeps its leader while
 // the others answer, even if they have no room for the entry.
@@ -104,6 +109,8 @@ func (n *Node) await(entry raft.Future) error {
 			return n.elsewhere()
 		case errors.Is(err, raft.ErrLeadershipLost):
 			return errOutcomeUnknown
+		case err != nil && strings.HasPrefix(err.Error(), serversChanged):
+			return n.elsewhere()
 		}
 		return err
 	case <-time.After(applyTimeout):

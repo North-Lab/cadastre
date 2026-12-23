@@ -23,6 +23,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/link"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -475,5 +477,47 @@ func checkStoredSession(t *testing.T, from string, store identity.Reader) {
 	}
 	if _, _, ok := store.Authenticate(value, expiry); ok {
 		t.Errorf("from the %s, the session works after its expiry", from)
+	}
+}
+
+// A leader that lost its place in between knows nothing of what another one did. Entries
+// from before there was a term in them always count.
+func TestRemovalCountsOnlyInTheTermOfItsChecks(t *testing.T) {
+	t.Parallel()
+	authority, _, err := link.NewAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		field string
+		left  int
+	}{"without a term": {``, 1}, "in its term": {`,"term":7`, 1}, "in a later term": {`,"term":6`, 2}} {
+		state := newState()
+		write := func(index uint64, change string) error {
+			data := `{"writer":{"kind":"api-token","name":"tool"},"route":"api","time":"2027-01-01T00:00:00Z","nodes":` + change + `}`
+			return state.Apply(&raft.Log{Index: index, Term: 7, Data: []byte(data)}).(result).err
+		}
+		certificate, _ := json.Marshal(authority)
+		if err := errors.Join(
+			write(1, `{"operation":"create-cluster-ca","node":{"id":"node-1"},"authority":{"certificate":`+string(certificate)+`,"sealed_key":"k"}}`),
+			write(2, `{"operation":"create-join-token","join_token":{"id":"t","hash":"h","expires_at":"2027-01-02T00:00:00Z"}}`),
+			write(3, `{"operation":"join-node","node":{"id":"node-2"},"join_token":{"hash":"h"}}`),
+		); err != nil {
+			t.Fatal(err)
+		}
+		recorded := len(state.current().Audit.Entries)
+		err := write(4, `{"operation":"remove-node","node":{"id":"node-2"}`+test.field+`}`)
+		if refused := errors.Is(err, nodes.ErrOtherTerm); refused != (test.left == 2) || !refused && err != nil {
+			t.Errorf("%s: the removal gives %v", name, err)
+		}
+		if got := len(state.nodes.Roster().Nodes); got != test.left {
+			t.Errorf("%s: %d nodes are left, want %d", name, got, test.left)
+		}
+		if got := len(state.current().Audit.Entries) - recorded; got != 2-test.left {
+			t.Errorf("%s: the audit history has %d entries more", name, got)
+		}
+		if err := state.unreadable(); err != nil {
+			t.Errorf("%s: the state stops with %v", name, err)
+		}
 	}
 }

@@ -53,7 +53,7 @@ func TestConcurrentRemovalsLeaveAQuorum(t *testing.T) {
 	refused := make(chan error, 2)
 	for _, id := range []string{"node-2", "node-3"} {
 		removals.Go(func() {
-			if _, err := leader.removeAsLeader(t.Context(), origin, id); err != nil {
+			if _, err := leader.removeAsLeader(t.Context(), removalOf(leader, id)); err != nil {
 				refused <- err
 			}
 		})
@@ -136,7 +136,7 @@ func TestRemovedNodeCannotSendRequests(t *testing.T) {
 	if err := send(changePath, json.RawMessage(change)); !errors.Is(err, ErrRemoved) {
 		t.Errorf("a change of the removed node gives %v, want %v", err, ErrRemoved)
 	}
-	if err := send(removePath, removal{origin, "node-1"}); !errors.Is(err, ErrRemoved) {
+	if err := send(removePath, removalOf(leader, "node-1")); !errors.Is(err, ErrRemoved) {
 		t.Errorf("a removal by the removed node gives %v, want %v", err, ErrRemoved)
 	}
 	if after := leader.raft.LastIndex(); after != before {

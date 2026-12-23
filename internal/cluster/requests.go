@@ -107,6 +107,9 @@ type attended struct {
 type removal struct {
 	Origin audit.Origin `json:"origin"`
 	NodeID string       `json:"node_id"`
+	// Number is that of the node when somebody asked, or 0 if the roster had none with the
+	// ID. Another one has joined again since.
+	Number uint64 `json:"number"`
 }
 
 type committed struct {
@@ -124,7 +127,7 @@ func (n *Node) serveRequests() *http.Server {
 		return n.attend(r.Context().Value(nodeKey{}).(link.Identity), from)
 	})
 	handle(cluster, removePath, maxJoinRequest, func(r *http.Request, asked removal) (committed, error) {
-		index, err := n.removeAsLeader(r.Context(), asked.Origin, asked.NodeID)
+		index, err := n.removeAsLeader(r.Context(), asked)
 		return committed{index}, err
 	})
 	// A node without room does not count for the quorum, although it answers.
