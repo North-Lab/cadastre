@@ -61,7 +61,7 @@ func TestEveryTargetOfAChainIsCheckedUnlessTheQuestionIsAllowed(t *testing.T) {
 		"an allowed question":         {"good.example.", chain{{"good.example.", "bad.example."}}, fromUpstream},
 		"a loop":                      {"www.example.", chain{{"www.example.", "a.example."}, {"a.example.", "www.example."}}, fromUpstream},
 	} {
-		handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, test.chain)
+		handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, nil, test.chain)
 		got := handler(wire.Query{Name: test.asked, Type: wire.TypeA, Client: netip.MustParseAddr("10.0.0.1")})
 		if got.Code != test.want || (got.Code == wire.NameError) != (len(got.Answer) == 0) {
 			t.Errorf("%s: %+v, want code %s", name, got, test.want)
@@ -75,7 +75,7 @@ func TestBlockedNameErrorDoesNotDenyAllowedNamesBelowIt(t *testing.T) {
 	filter := filterWith(t, filtering.Policy{
 		Block: []string{"example"}, Allow: []string{"shop.a.example"}, BlockedAnswer: filtering.NXDOMAIN,
 	})
-	handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, answerer{true})
+	handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, nil, answerer{true})
 	for name, want := range map[wire.Name]wire.Code{
 		"example.": wire.Success, "a.example.": wire.Success, "b.example.": wire.NameError, "shop.a.example.": fromUpstream,
 	} {
@@ -92,7 +92,7 @@ func TestBlockedNameErrorDoesNotDenyAllowedNamesBelowIt(t *testing.T) {
 func TestFilteringWithoutAnUpstream(t *testing.T) {
 	t.Parallel()
 	filter := filterWith(t, filtering.Policy{Block: []string{"bad.example"}, BlockedAnswer: filtering.NXDOMAIN})
-	handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, answerer{false})
+	handler := query.Handler(settings.NewStore(), zones.NewStore(), filter, nil, answerer{false})
 	for name, want := range map[wire.Name]wire.Code{"bad.example.": wire.NameError, "www.example.": wire.Refused} {
 		got := handler(wire.Query{Name: name, Type: wire.TypeA, Client: netip.MustParseAddr("10.0.0.1")})
 		if got.Code != want || got.RecursionAvailable {

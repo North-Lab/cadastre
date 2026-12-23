@@ -3,6 +3,7 @@ package filtering
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
@@ -20,15 +21,21 @@ const (
 	ReplaceDefaultPolicy  Operation = "replace-default-filtering-policy"
 	ResetDefaultPolicy    Operation = "reset-default-filtering-policy"
 	TakeOverDefaultPolicy Operation = "take-over-default-filtering-policy"
+	CreateBlocklist       Operation = "create-blocklist"
+	ReplaceBlocklist      Operation = "replace-blocklist"
+	DeleteBlocklist       Operation = "delete-blocklist"
+	TakeOverBlocklist     Operation = "take-over-blocklist"
 )
 
-// Change is one change to the policies or the default. It is stored in the Raft
-// log, so a node must be able to read what an older version wrote. The writer
-// chooses the ID of a new object, because every node must give it the same one.
+// Change is one change to the policies, the default or the blocklists. It is
+// stored in the Raft log, so a node must be able to read what an older version
+// wrote. The writer chooses the ID of a new object, because every node must give
+// it the same one.
 type Change struct {
 	Operation     Operation      `json:"operation"`
 	Policy        *Policy        `json:"filtering_policy,omitempty"`
 	DefaultPolicy *DefaultPolicy `json:"default_filtering_policy,omitempty"`
+	Blocklist     *Blocklist     `json:"blocklist,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -41,6 +48,8 @@ func (c Change) Check() error {
 		return c.Policy.Check()
 	case CreateDefaultPolicy, ReplaceDefaultPolicy:
 		return c.DefaultPolicy.Check()
+	case CreateBlocklist, ReplaceBlocklist:
+		return c.Blocklist.Check()
 	}
 	return nil
 }
@@ -53,6 +62,8 @@ func (c Change) checkForm() error {
 		hasObject = c.Policy != nil
 	case CreateDefaultPolicy, ReplaceDefaultPolicy:
 		hasObject = c.DefaultPolicy != nil
+	case CreateBlocklist, ReplaceBlocklist, DeleteBlocklist, TakeOverBlocklist:
+		hasObject = c.Blocklist != nil
 	case ResetDefaultPolicy, TakeOverDefaultPolicy:
 	default:
 		return unknownChange(c.Operation)
@@ -71,6 +82,11 @@ func (p Policy) Check() error {
 	}
 	if p.BlockedAnswer != ZeroAddress && p.BlockedAnswer != NXDOMAIN {
 		return invalid("blocked_answer", fmt.Sprintf("%q is not an answer for a blocked name: use %s or %s", p.BlockedAnswer, ZeroAddress, NXDOMAIN))
+	}
+	for i, id := range p.BlocklistIDs {
+		if slices.Contains(p.BlocklistIDs[:i], id) {
+			return invalid(fmt.Sprintf("blocklist_ids[%d]", i), fmt.Sprintf("%q is there more than once", id))
+		}
 	}
 	_, err := p.compile()
 	return err
@@ -105,13 +121,14 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
-	s.held, s.rules = next, rules
+	s.replace(next, rules)
 	return applied, nil
 }
 
 func (s *state) apply(writer owners.Owner, c Change, groups Groups) (Change, error) {
 	applied := Change{Operation: c.Operation}
 	var policy Policy
+	var list Blocklist
 	var err error
 	switch c.Operation {
 	case CreatePolicy:
@@ -150,6 +167,19 @@ func (s *state) apply(writer owners.Owner, c Change, groups Groups) (Change, err
 			return Change{}, err
 		}
 		s.fallback = nil
+	case CreateBlocklist:
+		s.blocklists, list, err = s.blocklists.Create(writer, *c.Blocklist)
+		applied.Blocklist = &list
+	case ReplaceBlocklist:
+		s.blocklists, list, err = s.blocklists.Replace(writer, *c.Blocklist)
+		applied.Blocklist = &list
+	case TakeOverBlocklist:
+		s.blocklists, list, err = s.blocklists.TakeOver(writer, c.Blocklist.ID)
+		applied.Blocklist = &list
+	case DeleteBlocklist:
+		if s.blocklists, err = s.blocklists.Delete(writer, c.Blocklist.ID); err == nil {
+			err = s.checkBlocklistUnused(c.Blocklist.ID)
+		}
 	default:
 		err = unknownChange(c.Operation)
 	}
@@ -176,17 +206,29 @@ func (s *state) checkPolicyUnused(id string, groups Groups) error {
 	return nil
 }
 
+func (s *state) checkBlocklistUnused(id string) error {
+	for _, p := range s.policies {
+		if slices.Contains(p.BlocklistIDs, id) {
+			return conflict(fmt.Sprintf("the filtering policy %q has this blocklist; take it out of the policy first", p.Name))
+		}
+	}
+	return nil
+}
+
 // OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) (policies []Policy, ownsDefault bool) {
+func (s *Store) OwnedBy(owner owners.Owner) (policies []Policy, lists []Blocklist, ownsDefault bool) {
 	held := s.read()
-	return held.policies.OwnedBy(owner), held.fallback != nil && held.fallback.Owner == owner
+	return held.policies.OwnedBy(owner), held.blocklists.OwnedBy(owner), held.fallback != nil && held.fallback.Owner == owner
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.held.policies = s.held.policies.RenameOwner(from, to)
-	if fallback := s.held.fallback; fallback != nil && fallback.Owner == from {
-		s.held.fallback = &DefaultPolicy{fallback.PolicyID, to}
+	next := s.held
+	next.policies = next.policies.RenameOwner(from, to)
+	next.blocklists = next.blocklists.RenameOwner(from, to)
+	if fallback := next.fallback; fallback != nil && fallback.Owner == from {
+		next.fallback = &DefaultPolicy{fallback.PolicyID, to}
 	}
+	s.replace(next, s.rules)
 }

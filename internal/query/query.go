@@ -29,22 +29,33 @@ type Answerer interface {
 // Handler answers allowed clients from the local zones first, and then from
 // elsewhere, which asks upstreams, if the filter does not block the name. A local
 // CNAME can lead from one to the other.
-func Handler(access Access, local zones.Reader, filter Filter, elsewhere Answerer) wire.Handler {
+func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
 			return wire.Response{Code: wire.Refused}
 		}
+		filters := func(q wire.Query, ask wire.Handler) wire.Response {
+			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
+		}
 		forwards := elsewhere.Enabled()
 		response := wire.Response{Code: wire.Refused}
 		if q.Type.IsForOneAnswer() {
-			response = resolve(q, local, filter, elsewhere, forwards)
+			response = resolve(q, local, filters, elsewhere, forwards)
 		}
 		response.RecursionAvailable = forwards
 		return response
 	}
 }
 
-func resolve(q wire.Query, local zones.Reader, filter Filter, elsewhere Answerer, forwards bool) wire.Response {
+// Unfiltered answers the node's own questions as if a client asked them for which
+// nothing is filtered, or a blocklist could stop its own updates.
+func Unfiltered(local zones.Reader, elsewhere Answerer) wire.Handler {
+	return func(q wire.Query) wire.Response {
+		return resolve(q, local, func(q wire.Query, ask wire.Handler) wire.Response { return ask(q) }, elsewhere, elsewhere.Enabled())
+	}
+}
+
+func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer, forwards bool) wire.Response {
 	found, elsewhereName := local.Lookup(q)
 	if elsewhereName == "" {
 		return found
@@ -58,7 +69,7 @@ func resolve(q wire.Query, local zones.Reader, filter Filter, elsewhere Answerer
 	}
 	var response wire.Response
 	if len(found.Answer) == 0 {
-		response = filtered(q, filter.RulesFor(q.Client), ask)
+		response = filters(q, ask)
 	} else {
 		// The name asked for is local, so filtering must not break where it leads.
 		response = ask(q)

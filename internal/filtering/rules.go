@@ -22,19 +22,26 @@ const (
 // Rules is a policy in the form that answers queries.
 type Rules struct {
 	Answer       BlockedAnswer
-	block, allow domains
+	block, allow Domains
+	// blocklists has the IDs of those that the policy uses.
+	blocklists []string
 }
 
-// domains holds the Keys of domains, each of which covers every name below it.
-type domains map[wire.Name]bool
+// Domains holds the Keys of domains, each of which covers every name below it.
+type Domains map[wire.Name]bool
+
+// Downloads has what this node downloaded for each blocklist, which can be nothing.
+type Downloads interface {
+	Domains(blocklistID string) Domains
+}
 
 // Judge says whether the policy has an entry for a name. Any allow entry wins
 // over any block entry, even over a more specific one.
-func (r *Rules) Judge(name wire.Name) Verdict {
+func (r *Rules) Judge(name wire.Name, downloads Downloads) Verdict {
 	switch key := name.Key(); {
-	case r.allow.cover(key):
+	case r.allow.Cover(key):
 		return Allowed
-	case r.block.cover(key):
+	case r.block.Cover(key), slices.ContainsFunc(r.blocklists, func(id string) bool { return downloads.Domains(id).Cover(key) }):
 		return Blocked
 	default:
 		return Unlisted
@@ -52,7 +59,8 @@ func (r *Rules) AllowsBelow(name wire.Name) bool {
 	return false
 }
 
-func (d domains) cover(key wire.Name) bool {
+// Cover reports whether the domains have a name, given as its Key, or one above it.
+func (d Domains) Cover(key wire.Name) bool {
 	if len(d) == 0 {
 		return false
 	}
@@ -64,13 +72,18 @@ func (d domains) cover(key wire.Name) bool {
 	return false
 }
 
-// compile also checks that the default policy exists.
+// compile also checks that the default policy and the blocklists exist.
 func (s state) compile() (map[string]*Rules, error) {
 	compiled := map[string]*Rules{}
 	for _, p := range s.policies {
 		rules, err := p.compile()
 		if err != nil {
 			return nil, err
+		}
+		for i, id := range p.BlocklistIDs {
+			if _, err := s.blocklists.Get(id); err != nil {
+				return nil, invalid(fmt.Sprintf("blocklist_ids[%d]", i), err.Error())
+			}
 		}
 		compiled[p.ID] = rules
 	}
@@ -85,11 +98,11 @@ func (s state) compile() (map[string]*Rules, error) {
 func (p Policy) compile() (*Rules, error) {
 	block, blockErr := parseEntries("block", p.Block)
 	allow, allowErr := parseEntries("allow", p.Allow)
-	return &Rules{Answer: p.BlockedAnswer, block: block, allow: allow}, cmp.Or(blockErr, allowErr)
+	return &Rules{Answer: p.BlockedAnswer, block: block, allow: allow, blocklists: p.BlocklistIDs}, cmp.Or(blockErr, allowErr)
 }
 
-func parseEntries(field string, texts []string) (domains, error) {
-	entries := make(domains, len(texts))
+func parseEntries(field string, texts []string) (Domains, error) {
+	entries := make(Domains, len(texts))
 	for i, text := range texts {
 		name, err := wire.ParseName(text)
 		key := name.Key()

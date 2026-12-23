@@ -16,4 +16,4 @@ Raft carries zones, record sets, settings, blocklist subscriptions, users, crede
 ## Consequences
 
 - A lost node's query log is unavailable unless it was shipped elsewhere, which structured logs are for.
-- Each node downloads blocklists itself, so nodes can briefly hold different versions. Metrics show which version each holds.
+- Each node downloads blocklists itself, so nodes can briefly hold different versions. `/v1/blocklist-status` shows what the node that answers holds.

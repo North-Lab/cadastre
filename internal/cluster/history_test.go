@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -289,6 +290,21 @@ func TestHugeValueDoesNotPushOutTheHistory(t *testing.T) {
 	}
 	if entries[1].Omitted {
 		t.Error("a small entry says that its values are omitted")
+	}
+}
+
+func TestPolicyWithoutBlocklistsHasNoneInItsEntry(t *testing.T) {
+	t.Parallel()
+	for _, none := range [][]string{nil, {}} {
+		state := newState()
+		change := filtering.Change{Operation: filtering.CreatePolicy, Policy: &filtering.Policy{ID: "p", Name: "p", BlockedAnswer: filtering.NXDOMAIN, BlocklistIDs: none}}
+		if err := applyEntry(t, state, logEntry{Origin: origin, Time: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Filtering: &change}); err != nil {
+			t.Fatal(err)
+		}
+		entries := state.audit.Snapshot().Entries
+		if len(entries) != 1 || !strings.Contains(string(entries[0].After), `"block":[]`) || strings.Contains(string(entries[0].After), "blocklist_ids") {
+			t.Errorf("a policy with the blocklists %#v has the entries %+v, want one without blocklist_ids", none, entries)
+		}
 	}
 }
 

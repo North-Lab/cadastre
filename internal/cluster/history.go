@@ -269,6 +269,10 @@ func touchedInFiltering(change filtering.Change) ([]audit.Object, error) {
 		}
 	case filtering.CreateDefaultPolicy, filtering.ReplaceDefaultPolicy, filtering.ResetDefaultPolicy, filtering.TakeOverDefaultPolicy:
 		return []audit.Object{defaultPolicyObject}, nil
+	case filtering.CreateBlocklist, filtering.ReplaceBlocklist, filtering.DeleteBlocklist, filtering.TakeOverBlocklist:
+		if change.Blocklist != nil {
+			return []audit.Object{blocklistObject(*change.Blocklist)}, nil
+		}
 	}
 	return nil, noTouched(change.Operation)
 }
@@ -384,9 +388,12 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, group := range groups {
 		owned = append(owned, clientGroupObject(group))
 	}
-	policies, ownsDefault := s.filtering.OwnedBy(owner)
+	policies, lists, ownsDefault := s.filtering.OwnedBy(owner)
 	for _, policy := range policies {
 		owned = append(owned, policyObject(policy))
+	}
+	for _, list := range lists {
+		owned = append(owned, blocklistObject(list))
 	}
 	if ownsDefault {
 		owned = append(owned, defaultPolicyObject)
@@ -429,6 +436,10 @@ func clientGroupObject(g networks.ClientGroup) audit.Object {
 
 func policyObject(p filtering.Policy) audit.Object {
 	return audit.Object{Kind: audit.FilteringPolicy, ID: p.ID}
+}
+
+func blocklistObject(b filtering.Blocklist) audit.Object {
+	return audit.Object{Kind: audit.Blocklist, ID: b.ID}
 }
 
 func tokenObject(t tokens.Token) audit.Object { return audit.Object{Kind: audit.APIToken, ID: t.ID} }
@@ -499,6 +510,11 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		policy, err = s.filtering.Policy(object.ID)
 		object.Name = policy.Name
 		value = policyValue{policy, append([]string{}, policy.Block...), append([]string{}, policy.Allow...)}
+	case audit.Blocklist:
+		var list filtering.Blocklist
+		list, err = s.filtering.Blocklist(object.ID)
+		object.Name = list.Name
+		value = list
 	case audit.DefaultFilteringPolicy:
 		fallback := s.filtering.DefaultPolicy()
 		value = defaultPolicyValue{object.ID, fallback.PolicyID, fallback.Owner}
@@ -587,7 +603,9 @@ type clientGroupValue struct {
 	AddressRanges []string `json:"address_ranges"`
 }
 
-// policyValue always has both lists.
+// policyValue always has both lists of domains. It leaves out the blocklists while
+// there are none, so that only a change which an older node stops at can write
+// them, and no node keeps another history (ADR 0016).
 type policyValue struct {
 	filtering.Policy
 	Block []string `json:"block"`

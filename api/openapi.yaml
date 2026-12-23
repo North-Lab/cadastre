@@ -147,7 +147,7 @@ components:
         id:
           type: string
         kind:
-          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
           examples:
             - record-set
           type: string
@@ -221,6 +221,114 @@ components:
       required:
         - max_age_days
         - max_size_mib
+      type: object
+    Blocklist:
+      additionalProperties: false
+      properties:
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: What people call the blocklist. No other blocklist has it.
+          examples:
+            - ads
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the blocklist or took it over. Nobody else can change or delete it.
+        url:
+          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is."
+          examples:
+            - https://lists.example.com/ads.txt
+          type: string
+      required:
+        - id
+        - name
+        - url
+      type: object
+    BlocklistList:
+      additionalProperties: false
+      properties:
+        blocklists:
+          items:
+            $ref: "#/components/schemas/Blocklist"
+          type: array
+      required:
+        - blocklists
+      type: object
+    BlocklistSettings:
+      additionalProperties: false
+      properties:
+        name:
+          description: What people call the blocklist. No other blocklist has it.
+          examples:
+            - ads
+          maxLength: 63
+          minLength: 1
+          pattern: ^[A-Za-z0-9._-]+$
+          patternDescription: letters, digits, dots, hyphens and underscores
+          type: string
+        url:
+          description: "Where each node downloads the list, over https or http. Another URL makes it another list: the last good copy stays in use until the new list is there, however small that is."
+          examples:
+            - https://lists.example.com/ads.txt
+          type: string
+      required:
+        - name
+        - url
+      type: object
+    BlocklistStatus:
+      additionalProperties: false
+      properties:
+        blocklist_id:
+          type: string
+        checked_at:
+          description: When the node last asked for a new version. Absent until the first time since it started.
+          format: date-time
+          type: string
+        domains:
+          description: How many different domains the last good copy has.
+          format: int64
+          type: integer
+        downloaded_at:
+          description: When the node downloaded the last good copy.
+          format: date-time
+          type: string
+        last_error:
+          description: Why the last check failed. Absent if it did not. The last good copy stays in use.
+          type: string
+        name:
+          type: string
+        skipped_lines:
+          description: How many lines of the last good copy are not supported.
+          format: int64
+          type: integer
+        version:
+          description: The SHA-256 of the file that the last good copy is from, so nodes with the same version have the same list. Absent while the node has none, and then the list blocks nothing.
+          type: string
+      required:
+        - blocklist_id
+        - name
+        - domains
+        - skipped_lines
+      type: object
+    BlocklistStatusList:
+      additionalProperties: false
+      properties:
+        blocklists:
+          items:
+            $ref: "#/components/schemas/BlocklistStatus"
+          type: array
+        node_id:
+          description: The node that answered.
+          type: string
+      required:
+        - node_id
+        - blocklists
       type: object
     ChangedUpdateKey:
       additionalProperties: false
@@ -550,6 +658,11 @@ components:
             - zero-address
             - nxdomain
           type: string
+        blocklist_ids:
+          description: The IDs of the blocklists whose domains to block. Each covers the domain and everything below it, and an allow entry wins over it.
+          items:
+            type: string
+          type: array
         id:
           description: Never changes.
           type: string
@@ -603,6 +716,11 @@ components:
             - zero-address
             - nxdomain
           type: string
+        blocklist_ids:
+          description: The IDs of the blocklists whose domains to block. Each covers the domain and everything below it, and an allow entry wins over it.
+          items:
+            type: string
+          type: array
         name:
           description: What people call the filtering policy. No other filtering policy has it.
           examples:
@@ -2198,6 +2316,512 @@ paths:
       summary: Become the owner of audit retention
       tags:
         - Audit history
+  /v1/blocklist-status:
+    get:
+      description: Each node downloads the blocklists for itself, so nodes can have different versions for a while.
+      operationId: list-blocklist-statuses
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlocklistStatusList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: What the node that answers has of every blocklist
+      tags:
+        - Blocklists
+  /v1/blocklists:
+    get:
+      operationId: list-blocklists
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlocklistList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Every blocklist
+      tags:
+        - Blocklists
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-blocklist
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlocklistSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Blocklist"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Blocklist"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Subscribe to a blocklist
+      tags:
+        - Blocklists
+  /v1/blocklists/{blocklist_id}:
+    delete:
+      description: It is a conflict while a filtering policy has the blocklist.
+      operationId: delete-blocklist
+      parameters:
+        - in: path
+          name: blocklist_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Unsubscribe from a blocklist
+      tags:
+        - Blocklists
+    get:
+      operationId: get-blocklist
+      parameters:
+        - in: path
+          name: blocklist_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Blocklist"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: One blocklist
+      tags:
+        - Blocklists
+    put:
+      operationId: replace-blocklist
+      parameters:
+        - in: path
+          name: blocklist_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlocklistSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Blocklist"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace a blocklist's settings
+      tags:
+        - Blocklists
+  /v1/blocklists/{blocklist_id}/download:
+    post:
+      description: Only the node that answers does it. The answer comes when it is done, and `last_error` says whether it failed.
+      operationId: download-blocklist
+      parameters:
+        - in: path
+          name: blocklist_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlocklistStatus"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Download a new version of a blocklist now, if there is one
+      tags:
+        - Blocklists
+  /v1/blocklists/{blocklist_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-blocklist
+      parameters:
+        - in: path
+          name: blocklist_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Blocklist"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become a blocklist's owner
+      tags:
+        - Blocklists
   /v1/client-access:
     delete:
       description: By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.
