@@ -34,6 +34,10 @@ func (e *Errors) Check(t testing.TB) {
 		t.Errorf("the node logged an error: %s", text)
 	}
 	e.logged = nil
+	select {
+	case <-e.Logged:
+	default:
+	}
 }
 
 type errorHandler struct {

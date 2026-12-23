@@ -79,7 +79,7 @@ func FuzzRecordValue(f *testing.F) {
 				t.Fatalf("%s %q is not served", recordType, value)
 			}
 			answers[i] = got[0]
-			response, err := wire.DecodeAnswer(q, got[0])
+			response, err := wire.DecodeAnswerForTest(q, got[0])
 			if err != nil {
 				t.Fatalf("%s %q is served as %x, which cannot be decoded: %v", recordType, value, got[0], err)
 			}

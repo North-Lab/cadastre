@@ -125,9 +125,10 @@ func decodeAnswer(data []byte, query *dns.Msg) (*dns.Msg, error) {
 	return m, nil
 }
 
-// DecodeAnswer reads a message as the answer to a question, as every Client does
-// with what its server sends. The ID can be any, because only a Client knows it.
-func DecodeAnswer(q Query, message []byte) (Response, error) {
+// DecodeAnswerForTest reads a message as the answer to a question, as every Client
+// does with what its server sends, but takes any ID. That check is a defence against
+// forged answers, so only tests may use this.
+func DecodeAnswerForTest(q Query, message []byte) (Response, error) {
 	query, err := newQuery(q)
 	if err != nil {
 		return Response{}, err

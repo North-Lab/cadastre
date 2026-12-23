@@ -57,7 +57,7 @@ func placesOfNames() map[string]func(suspect []byte) []byte {
 			return message(0, 1, rawRecord(dns.TypeOPT, []byte{0, 10, 0, 1, 9, 0, 18, 0, byte(len(n))}, n))
 		},
 		"DELEG": func(n []byte) []byte {
-			return message(0, 1, rawRecord(dns.TypeDELEG, []byte{0, 1, 0, 1, 9, 0, 3, 0, byte(len(good) + len(n))}, good, n))
+			return message(0, 1, rawRecord(dns.TypeDELEG, []byte{0, 1, 0, 4, 192, 0, 2, 9, 0, 3, 0, byte(len(good) + len(n))}, good, n))
 		},
 		"later record": func(n []byte) []byte {
 			return message(1, 2, good, question, rawRecord(dns.TypeA, skip(4)), rawRecord(dns.TypeNS, n))
@@ -155,13 +155,17 @@ func TestEveryMailboxThatCanBeStoredPassesTheInspection(t *testing.T) {
 	}
 }
 
-func TestDotInsideALabelBehindAPointer(t *testing.T) {
-	t.Parallel()
+// pointerIntoMailbox has a CNAME that points to a mailbox with a dot inside a label.
+func pointerIntoMailbox() []byte {
 	mailboxInSOA := rawRecord(dns.TypeSOA, raw("ns"), raw("joe.north", "example"), make([]byte, 20))
 	mailbox := 12 + 7 + 10 + 4
 	pointer := []byte{3, 'w', 'w', 'w', 0xC0, byte(mailbox)}
-	m := message(0, 2, mailboxInSOA, rawRecord(dns.TypeCNAME, pointer))
-	if err := checkNames(m); !errors.Is(err, errDotInLabel) {
+	return message(0, 2, mailboxInSOA, rawRecord(dns.TypeCNAME, pointer))
+}
+
+func TestDotInsideALabelBehindAPointer(t *testing.T) {
+	t.Parallel()
+	if err := checkNames(pointerIntoMailbox()); !errors.Is(err, errDotInLabel) {
 		t.Errorf("a CNAME that points into a mailbox: %v", err)
 	}
 }
@@ -191,13 +195,17 @@ func TestMalformedNamesAreRefused(t *testing.T) {
 	}
 }
 
-func TestLongestNameBehindAPointerIsAccepted(t *testing.T) {
-	t.Parallel()
+func longestNameBehindAPointer() []byte {
 	label := func(size int) string { return string(slices.Repeat([]byte{'a'}, size)) }
 	suffix := raw(label(63), label(63), label(63))
 	pointing := append(append([]byte{61}, label(61)...), 0xC0, 12)
 	question := []byte{0, 1, 0, 1}
-	if err := checkNames(message(2, 0, suffix, question, pointing, question)); err != nil {
+	return message(2, 0, suffix, question, pointing, question)
+}
+
+func TestLongestNameBehindAPointerIsAccepted(t *testing.T) {
+	t.Parallel()
+	if err := checkNames(longestNameBehindAPointer()); err != nil {
 		t.Error(err)
 	}
 }

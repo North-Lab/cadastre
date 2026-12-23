@@ -51,7 +51,7 @@ func handlers(t testing.TB) wire.Handlers {
 			ID: name + recordType, ZoneID: zone, Name: name, Type: recordType, TTL: 60, Values: values, ReverseRecords: recordType == "A" && name[0] != '*',
 		}})
 	}
-	for _, e := range wire.ValuesOfTests()[:len(wire.StoredTypes())] {
+	for _, e := range wire.StoredExamples() {
 		if e.Type != wire.TypeCNAME {
 			add("home.example", e.Type.String()+".home.example", e.Type.String(), e.Text)
 		}
@@ -127,7 +127,7 @@ func overTCP(t *testing.T, handlers wire.Handlers, log *slog.Logger, stream []by
 		listener.accepted <- serverSide{Conn: fromClient, out: fromServer}
 		unanswered, served := make(chan struct{}, maxQueries), make(chan error, 1)
 		go func() {
-			served <- wire.ServeForTest(listener, handlers, log, func() { unanswered <- struct{}{} })
+			served <- wire.ServeTCPForTest(listener, handlers, log, func() { unanswered <- struct{}{} })
 		}()
 		go func() {
 			// The server may stop reading, after too many queries.

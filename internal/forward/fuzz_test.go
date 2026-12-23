@@ -1,6 +1,7 @@
 package forward
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -11,13 +12,14 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/wire"
+	"github.com/North-Lab/cadastre/internal/wire/wiretest"
 )
 
 // saying is an upstream that answers everything with one message.
 type saying []byte
 
 func (s saying) Exchange(_ context.Context, q wire.Query) (wire.Response, error) {
-	response, err := wire.DecodeAnswer(q, s)
+	response, err := wire.DecodeAnswerForTest(q, s)
 	if err != nil {
 		// Any other error would take it out of use, and start a check.
 		return response, fmt.Errorf("%w: %w", wire.ErrUnusable, err)
@@ -27,7 +29,7 @@ func (s saying) Exchange(_ context.Context, q wire.Query) (wire.Response, error)
 
 // exampleAnswers are messages like those of other tests.
 func exampleAnswers() (messages [][]byte) {
-	const asked = "www.example."
+	const asked, typeHTTPS = "www.example.", 65
 	name := dnsmessage.MustNewName
 	header := func(owner string) dnsmessage.ResourceHeader {
 		return dnsmessage.ResourceHeader{Name: name(owner), Class: dnsmessage.ClassINET, TTL: 3600}
@@ -39,18 +41,18 @@ func exampleAnswers() (messages [][]byte) {
 	server := func(zone string) dnsmessage.Resource {
 		return dnsmessage.Resource{Header: header(zone), Body: &dnsmessage.NSResource{NS: name("ns." + zone)}}
 	}
-	other := func(owner string, recordType dnsmessage.Type, data []byte) dnsmessage.Resource {
-		return dnsmessage.Resource{Header: header(owner), Body: &dnsmessage.UnknownResource{Type: recordType, Data: data}}
+	other := func(owner string, recordType wire.Type, data []byte) dnsmessage.Resource {
+		return dnsmessage.Resource{Header: header(owner), Body: &dnsmessage.UnknownResource{Type: dnsmessage.Type(recordType), Data: data}}
 	}
-	signature := func(owner string, covered byte) dnsmessage.Resource {
+	signature := func(owner string, covered wire.Type) dnsmessage.Resource {
 		data := append(make([]byte, 18), fuzztest.RawName("example")...)
-		data[1] = covered
-		return other(owner, 46, append(data, make([]byte, 64)...))
+		binary.BigEndian.PutUint16(data, uint16(covered))
+		return other(owner, wire.TypeRRSIG, append(data, make([]byte, 64)...))
 	}
-	add := func(recordType dnsmessage.Type, code dnsmessage.RCode, answers, authorities []dnsmessage.Resource) {
+	add := func(recordType wire.Type, code dnsmessage.RCode, answers, authorities []dnsmessage.Resource) {
 		m := dnsmessage.Message{
 			Header:    dnsmessage.Header{Response: true, RecursionAvailable: true, RCode: code, AuthenticData: true},
-			Questions: []dnsmessage.Question{{Name: name(asked), Type: recordType, Class: dnsmessage.ClassINET}},
+			Questions: []dnsmessage.Question{{Name: name(asked), Type: dnsmessage.Type(recordType), Class: dnsmessage.ClassINET}},
 			Answers:   answers, Authorities: authorities,
 			Additionals: []dnsmessage.Resource{address("ns.example.")},
 		}
@@ -61,26 +63,31 @@ func exampleAnswers() (messages [][]byte) {
 		messages = append(messages, packed)
 	}
 	type records = []dnsmessage.Resource
-	const typeA, typeNSEC, typeDNAME, nsec, a = dnsmessage.TypeA, 47, 39, 47, 1
 	soa := soaOf("example.", 300)
-	proof := other("a.example.", typeNSEC, fuzztest.RecordData()["NSEC"].Data)
-	add(typeA, 0, records{address(asked), signature(asked, a), address("bank.example.")}, records{server("example.")})
-	add(typeA, 0, records{address("b.example."), alias("a.example.", "b.example."), alias("WWW.example.", "a.example.")}, nil)
-	add(typeA, 0, records{alias(asked, "a.example."), alias("a.example.", asked)}, records{soa})
-	add(typeA, 0, records{alias(asked, "a.other."), other("example.", typeDNAME, fuzztest.RawName("other"))}, nil)
-	add(typeA, 0, nil, records{server("example.")})
-	add(typeA, 0, nil, nil)
-	add(typeA, 0, nil, records{soa})
-	add(typeA, dnsmessage.RCodeNameError, nil, records{soaOf("other.", 300), soa, proof, signature("a.example.", nsec), signature("example.", 6)})
-	add(typeA, dnsmessage.RCodeNameError, records{alias(asked, "a.example.")}, records{soa})
-	add(typeA, dnsmessage.RCodeServerFailure, nil, nil)
-	add(dnsmessage.TypeALL, 0, records{address(asked), soaOf(asked, 60)}, nil)
+	proof := other("a.example.", wire.TypeNSEC, fuzztest.RecordData()["NSEC"].Data)
+	add(wire.TypeA, 0, records{address(asked), signature(asked, wire.TypeA), address("bank.example.")}, records{server("example.")})
+	add(wire.TypeA, 0, records{address("b.example."), alias("a.example.", "b.example."), alias("WWW.example.", "a.example.")}, nil)
+	add(wire.TypeA, 0, records{alias(asked, "a.example."), alias("a.example.", asked)}, records{soa})
+	add(wire.TypeA, 0, records{alias(asked, "a.other."), other("example.", wire.TypeDNAME, fuzztest.RawName("other"))}, nil)
+	add(wire.TypeA, 0, nil, records{server("example.")})
+	add(wire.TypeA, 0, nil, nil)
+	add(wire.TypeA, 0, nil, records{soa})
+	add(wire.TypeA, dnsmessage.RCodeNameError, nil, records{soaOf("other.", 300), soa, proof, signature("a.example.", wire.TypeNSEC), signature("example.", wire.TypeSOA)})
+	add(wire.TypeA, dnsmessage.RCodeNameError, records{alias(asked, "a.example.")}, records{soa})
+	add(wire.TypeA, dnsmessage.RCodeServerFailure, nil, nil)
+	add(wire.TypeANY, 0, records{address(asked), soaOf(asked, 60)}, nil)
 	for _, data := range fuzztest.RecordData() {
-		add(dnsmessage.Type(data.Type), 0, records{other(asked, dnsmessage.Type(data.Type), data.Data), other(asked, dnsmessage.Type(data.Type), data.Data)}, nil)
+		add(wire.Type(data.Type), 0, records{other(asked, wire.Type(data.Type), data.Data), other(asked, wire.Type(data.Type), data.Data)}, nil)
 	}
 	for _, data := range [][]byte{make([]byte, 5000), slices.Repeat([]byte{2, 1, 2}, 2000)} {
-		add(dnsmessage.TypeTXT, 0, records{other(asked, dnsmessage.TypeTXT, data)}, nil)
+		add(wire.TypeTXT, 0, records{other(asked, wire.TypeTXT, data)}, nil)
 	}
+	parameters := []byte{0, 1, 0}
+	for key := range uint16(1000) {
+		parameters = append(binary.BigEndian.AppendUint16(parameters, 1000+key), 0, 0)
+	}
+	add(typeHTTPS, 0, records{other(asked, typeHTTPS, parameters)}, nil)
+	add(wire.TypeCAA, 0, records{other(asked, wire.TypeCAA, append([]byte("\x00\x05issue"), bytes.Repeat([]byte{1}, 3000)...))}, nil)
 	return messages
 }
 
@@ -129,36 +136,15 @@ func FuzzAnswerFromUpstream(f *testing.F) {
 	})
 }
 
-// checkBelongs finds records that nobody asked for. Unlike the code, it does not
-// choose one chain, but takes every name that CNAMEs can lead to.
+// checkBelongs finds records that nobody asked for.
 func checkBelongs(t *testing.T, q wire.Query, response wire.Response) {
 	t.Helper()
-	reached := []wire.Name{q.Name.Key()}
-	for i := 0; i < len(reached); i++ {
-		for _, r := range response.Answer {
-			if target := r.Data.Target().Key(); r.Data.Type() == wire.TypeCNAME && r.Name.Key() == reached[i] && !slices.Contains(reached, target) {
-				reached = append(reached, target)
-			}
-		}
+	if err := wiretest.CheckAnswer(q, response.Answer); err != nil {
+		t.Error(err)
 	}
+	reached := wiretest.Reachable(q.Name, response.Answer)
 	isAbove := func(domain wire.Name) bool {
 		return slices.ContainsFunc(reached, func(name wire.Name) bool { _, ok := name.LabelsBelow(domain); return ok })
-	}
-	for _, r := range response.Answer {
-		owner, recordType := r.Name.Key(), r.Data.Type()
-		if covered, _, signed := r.Data.Signature(); signed && q.Type != wire.TypeRRSIG && q.Type != wire.TypeANY {
-			if !q.DNSSEC {
-				t.Errorf("there is a signature of %s, and nobody asked for one", owner)
-			}
-			recordType = covered
-		}
-		switch {
-		case recordType == wire.TypeDNAME && isAbove(owner):
-		case !slices.Contains(reached, owner):
-			t.Errorf("%s %s has an answer about %s", q.Name, q.Type, owner)
-		case recordType != q.Type && recordType != wire.TypeCNAME && q.Type != wire.TypeANY:
-			t.Errorf("%s %s has an answer of type %s", q.Name, q.Type, recordType)
-		}
 	}
 	hasSignature := func(owner wire.Name, recordType wire.Type) bool {
 		return slices.ContainsFunc(response.Authority, func(r wire.Record) bool {
@@ -190,7 +176,7 @@ func checkSize(t *testing.T, e *entry) {
 	// A slot of the map with its key, and an element of the list.
 	const around = 200
 	held := around + fuzztest.Held(e)
-	if e.size < held*4/5 || e.size > held*4 {
+	if e.size < held*4/5 || e.size > held*5/2 {
 		t.Errorf("an entry counts as %d bytes, and takes %d: %+v", e.size, held, e.response)
 	}
 }

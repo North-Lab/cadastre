@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func readEverywhere(message []byte) (names, mailboxes map[string]readings) {
 	}
 	for offset := range message {
 		labels, ok := labelsAt(message, offset)
-		if !ok || len(labels) == 0 {
+		if !ok {
 			continue
 		}
 		joined := strings.Join(labels, "")
@@ -80,6 +81,25 @@ func decodedNames(message []byte) (names, mailboxes []string) {
 	return names, mailboxes
 }
 
+// The fuzzer compares only the names that decodedNames returns.
+func TestDecodedNamesHasTheNameOfEveryPlace(t *testing.T) {
+	t.Parallel()
+	const name, mailbox = "www.example.com.", `joe\.north.example.`
+	for place, build := range placesOfNames() {
+		packet := build(raw("www", "example", "com"))
+		names, _ := decodedNames(packet)
+		// The library keeps the data of a type that it does not know as bytes, without a name.
+		if unknown := place == "IPSECKEY" || place == "AMTRELAY"; unknown == slices.Contains(names, name) {
+			t.Errorf("%s: the names are %q", place, names)
+		}
+	}
+	for place, build := range placesOfMailboxes() {
+		if _, mailboxes := decodedNames(message(0, 1, build(raw("joe.north", "example")))); !slices.Contains(mailboxes, mailbox) {
+			t.Errorf("%s: the mailboxes are %q", place, mailboxes)
+		}
+	}
+}
+
 func FuzzDotInsideALabel(f *testing.F) {
 	for _, m := range MessagesOfTests() {
 		f.Add(m)
@@ -99,7 +119,12 @@ func FuzzDotInsideALabel(f *testing.F) {
 		asNames, asMailboxes := readEverywhere(message)
 		check := func(texts []string, all map[string]readings, what string) {
 			for _, text := range texts {
-				if r := all[text]; r.asAnother && !r.asOneName {
+				r, isThere := all[text]
+				switch {
+				case text == "": // The record has no data, as in an update.
+				case !isThere:
+					t.Errorf("%q is decoded, and is nowhere in the message\n%x", text, message)
+				case r.asAnother && !r.asOneName:
 					t.Errorf("%q gets past the check, and comes from %s\n%x", text, what, message)
 				}
 			}

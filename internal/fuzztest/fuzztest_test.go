@@ -33,6 +33,11 @@ func TestOnlyErrorsAreReportedAndOnlyOnce(t *testing.T) {
 	if errors.Check(&got); got.failures != 1 {
 		t.Error("an error is reported twice")
 	}
+	select {
+	case <-errors.Logged:
+		t.Error("an error that was reported is still announced")
+	default:
+	}
 }
 
 type node struct {

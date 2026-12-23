@@ -14,20 +14,23 @@ const (
 	exampleID    = 0x1234
 )
 
-// UDP returns the socket, for a server that ServeForTest starts.
+// UDP returns the socket, for a server that ServeUDPForTest starts.
 func (l *Listener) UDP() *net.UDPConn { return l.udp }
 
-// ServeForTest starts a server on a *net.UDPConn or a net.Listener, and returns when
-// it ends. It calls silent for each message that the server means not to answer.
-func ServeForTest(on any, handlers Handlers, log *slog.Logger, silent func()) error {
+// ServeUDPForTest starts a server, and returns when it ends. It calls silent for each
+// message that the server means not to answer.
+func ServeUDPForTest(connection *net.UDPConn, handlers Handlers, log *slog.Logger, silent func()) error {
 	s := &server{handlers.Query, handlers.Updates, log}
-	var library *dns.Server
-	switch on := on.(type) {
-	case *net.UDPConn:
-		library = s.overUDP(on)
-	case net.Listener:
-		library = s.overTCP(on)
-	}
+	return serveForTest(s.overUDP(connection), silent)
+}
+
+// ServeTCPForTest is ServeUDPForTest for TCP.
+func ServeTCPForTest(listener net.Listener, handlers Handlers, log *slog.Logger, silent func()) error {
+	s := &server{handlers.Query, handlers.Updates, log}
+	return serveForTest(s.overTCP(listener), silent)
+}
+
+func serveForTest(library *dns.Server, silent func()) error {
 	accept := library.MsgAcceptFunc
 	library.MsgAcceptFunc = func(m *dns.Msg) dns.MsgAcceptAction {
 		action := accept(m)
@@ -44,6 +47,7 @@ func ServeForTest(on any, handlers Handlers, log *slog.Logger, silent func()) er
 type Message struct {
 	Response
 	UDPSize   int
+	DNSSEC    bool
 	Truncated bool
 }
 
@@ -56,7 +60,7 @@ func ReadMessage(message []byte) (Message, error) {
 	if err := m.Unpack(); err != nil {
 		return Message{}, err
 	}
-	return Message{received(m), int(m.UDPSize), m.Truncated}, nil
+	return Message{received(m), int(m.UDPSize), m.Security, m.Truncated}, nil
 }
 
 // Example is a value of a record set, which can be a wrong one.
@@ -65,11 +69,17 @@ type Example struct {
 	Text string
 }
 
-// ValuesOfTests has the values of other tests.
-func ValuesOfTests() (examples []Example) {
+// StoredExamples has one good value of each type that can be stored.
+func StoredExamples() (examples []Example) {
 	for _, t := range StoredTypes() {
 		examples = append(examples, Example{t, storedTypes[t].example})
 	}
+	return examples
+}
+
+// ValuesOfTests has the values of other tests, good and wrong ones.
+func ValuesOfTests() []Example {
+	examples := StoredExamples()
 	for _, v := range refusedValues {
 		examples = append(examples, Example{v.recordType, v.text})
 	}
@@ -87,7 +97,7 @@ func StoredTypes() (types []Type) {
 	return types
 }
 
-// MessagesOfTests has the packets of other tests that are not too large for UDP.
+// MessagesOfTests has the packets of other tests. Some are too large for UDP.
 func MessagesOfTests() (messages [][]byte) {
 	add := func(m []byte) { messages = append(messages, m) }
 	for _, name := range [][]byte{raw("www", "example", "com"), raw("www.example", "com")} {
@@ -107,10 +117,10 @@ func MessagesOfTests() (messages [][]byte) {
 		add(m)
 	}
 	for _, r := range recordsThatTakeMuchMemory() {
-		if m := r.message(); len(m) <= udpQuerySize {
-			add(m)
-		}
+		add(r.message())
 	}
+	add(pointerIntoMailbox())
+	add(longestNameBehindAPointer())
 	return messages
 }
 

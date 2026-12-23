@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/wire"
+	"github.com/North-Lab/cadastre/internal/wire/wiretest"
 )
 
 const minUDPSize = 512
@@ -50,22 +52,73 @@ func exampleQueries() [][]byte {
 
 func FuzzMessageOverUDP(f *testing.F) {
 	for _, m := range exampleQueries() {
-		f.Add(m)
+		if len(m) <= wire.UDPQuerySize {
+			f.Add(m)
+		}
 	}
+	node, err := startUDPNode(handlers(f))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { node.stop() })
+
+	f.Fuzz(func(t *testing.T, message []byte) {
+		fuzztest.EndIfHung(t)
+		message = message[:min(len(message), wire.UDPQuerySize)]
+		answer, silent := node.ask(t, message)
+		switch {
+		case t.Failed():
+		case silent:
+			if !mayBeSilent(message) {
+				t.Errorf("nothing explains why this has no answer: %x", message)
+			}
+		default:
+			checkAnswer(t, message, answer)
+			if limit := udpLimit(message); len(answer) > limit {
+				t.Errorf("the answer has %d bytes, and the client takes %d", len(answer), limit)
+			}
+		}
+	})
+}
+
+// udpNode is a node with one client, which sends one message at a time.
+type udpNode struct {
+	handlers wire.Handlers
+	*udpSockets
+}
+
+type udpSockets struct {
+	listener *wire.Listener
+	client   net.Conn
+	errs     *fuzztest.Errors
+	answers  chan []byte
+	silent   chan struct{}
+	stopped  chan struct{}
+}
+
+func startUDPNode(handlers wire.Handlers) (*udpNode, error) {
+	n := &udpNode{handlers: handlers}
+	return n, n.start()
+}
+
+func (n *udpNode) start() error {
 	listener, err := wire.Listen(netip.MustParseAddrPort("127.0.0.1:0"))
 	if err != nil {
-		f.Fatal(err)
+		return err
 	}
-	f.Cleanup(listener.Close)
-	errs := fuzztest.NewErrors()
-	silent := make(chan struct{}, 1)
-	go wire.ServeForTest(listener.UDP(), handlers(f), errs.Log(), func() { silent <- struct{}{} })
 	client, err := net.Dial("udp", listener.Addr())
 	if err != nil {
-		f.Fatal(err)
+		listener.Close()
+		return err
 	}
-	f.Cleanup(func() { client.Close() })
-	answers := make(chan []byte)
+	s := &udpSockets{listener, client, fuzztest.NewErrors(), make(chan []byte), make(chan struct{}), make(chan struct{})}
+	n.udpSockets = s
+	go wire.ServeUDPForTest(listener.UDP(), n.handlers, s.errs.Log(), func() {
+		select {
+		case s.silent <- struct{}{}:
+		case <-s.stopped:
+		}
+	})
 	go func() {
 		buffer := make([]byte, 1<<16)
 		for {
@@ -73,29 +126,140 @@ func FuzzMessageOverUDP(f *testing.F) {
 			if err != nil {
 				return
 			}
-			answers <- bytes.Clone(buffer[:n])
+			select {
+			case s.answers <- bytes.Clone(buffer[:n]):
+			case <-s.stopped:
+				return
+			}
 		}
 	}()
+	return nil
+}
 
-	f.Fuzz(func(t *testing.T, message []byte) {
-		fuzztest.EndIfHung(t)
-		message = message[:min(len(message), wire.UDPQuerySize)]
-		if _, err := client.Write(message); err != nil {
-			t.Fatal(err)
+func (s *udpSockets) stop() {
+	close(s.stopped)
+	s.client.Close()
+	s.listener.Close()
+}
+
+// ask returns the answer to a message, or that the node means to give none. After a
+// failure it starts the node again: an answer or error of this message that is still on
+// its way would otherwise count for the next one.
+func (n *udpNode) ask(t testing.TB, message []byte) (answer []byte, silent bool) {
+	t.Helper()
+	if _, err := n.client.Write(message); err != nil {
+		t.Errorf("the message cannot be sent: %v", err)
+	}
+	select {
+	case answer = <-n.answers:
+	case <-n.silent:
+		silent = true
+	case <-n.errs.Logged:
+	case <-time.After(5 * time.Second):
+		t.Error("there is no answer")
+	}
+	n.errs.Check(t)
+	if t.Failed() {
+		n.stop()
+		if err := n.start(); err != nil {
+			panic(err)
 		}
-		select {
-		case answer := <-answers:
-			checkAnswer(t, message, answer)
-			if limit := udpLimit(message); len(answer) > limit {
-				t.Errorf("the answer has %d bytes, and the client takes %d", len(answer), limit)
+	}
+	return answer, silent
+}
+
+type failures struct {
+	testing.TB
+	count int
+}
+
+func (*failures) Helper()                 {}
+func (f *failures) Error(...any)          { f.count++ }
+func (f *failures) Errorf(string, ...any) { f.count++ }
+func (f *failures) Failed() bool          { return f.count > 0 }
+
+func TestFailureOfOneMessageDoesNotCountForTheNext(t *testing.T) {
+	t.Parallel()
+	node, err := startUDPNode(wire.Handlers{Query: func(q wire.Query) wire.Response {
+		if q.Name == "good." {
+			return wire.Response{}
+		}
+		tooLong := wire.Name(strings.Repeat("a", 64) + ".")
+		return wire.Response{Answer: []wire.Record{{Name: tooLong, Data: wire.Alias("b.")}}}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { node.stop() }()
+	good := wire.PackQuery(wire.Query{Name: "good.", Type: wire.TypeA})
+	for range 50 {
+		var bad failures
+		if node.ask(&bad, wire.PackQuery(wire.Query{Name: "bad.", Type: wire.TypeA})); bad.count == 0 {
+			t.Fatal("a response that cannot be packed is no failure")
+		}
+		for range 2 {
+			var next failures
+			answer, _ := node.ask(&next, good)
+			if err := isAnswerTo(good, answer); next.count > 0 || err != nil {
+				t.Fatalf("the next message has %d failures, and its answer: %v", next.count, err)
 			}
-		case <-silent:
-		case <-errs.Logged:
-		case <-time.After(5 * time.Second):
-			t.Error("there is no answer")
 		}
-		errs.Check(t)
-	})
+	}
+}
+
+// mayBeSilent reports whether a node may leave a message without an answer: an answer
+// to a response could go on forever, and without a question there is nothing to say.
+func mayBeSilent(message []byte) bool {
+	var p dnsmessage.Parser
+	header, err := p.Start(message)
+	if err != nil || header.Response {
+		return true
+	}
+	questions, err := p.AllQuestions()
+	return err != nil || pointsForwards(message, len(questions))
+}
+
+// pointsForwards reports whether the name of a question has a pointer that does not go
+// back. RFC 1035, section 4.1.4, has none of those, but dnsmessage reads them.
+func pointsForwards(message []byte, questions int) bool {
+	next := 12
+	for range questions {
+		at, end := next, 0
+		for message[at] != 0 {
+			if message[at] < 64 {
+				at += 1 + int(message[at])
+				continue
+			}
+			target := int(message[at]&0x3F)<<8 | int(message[at+1])
+			if target >= at {
+				return true
+			}
+			end = cmp.Or(end, at+2)
+			at = target
+		}
+		next = cmp.Or(end, at+1) + 4
+	}
+	return false
+}
+
+func TestOnlyAResponseOrAnUnreadableQuestionMayBeSilent(t *testing.T) {
+	t.Parallel()
+	query := wire.PackQuery(wire.Query{Name: "www.example.", Type: wire.TypeA})
+	response := bytes.Clone(query)
+	response[2] |= 0x80
+	for name, test := range map[string]struct {
+		message []byte
+		may     bool
+	}{
+		"query": {query, false}, "mistake after the question": {query[:len(query)-1], false},
+		"pointer back":     {[]byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 6, 0, 1, 0, 1}, false},
+		"pointer forwards": {[]byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 14, 0, 0, 1, 0, 1}, true},
+		"response":         {response, true}, "half a header": {query[:11], true}, "half a question": {query[:15], true},
+	} {
+		if mayBeSilent(test.message) != test.may {
+			t.Errorf("%s: want %t", name, test.may)
+		}
+	}
 }
 
 func udpLimit(query []byte) int {
@@ -133,8 +297,17 @@ func FuzzStreamOverTCP(f *testing.F) {
 		if len(answers)+silent != len(queries) {
 			t.Errorf("%d queries got %d answers, and %d were left without one", len(queries), len(answers), silent)
 		}
-		// One without a question could belong to any query with its ID.
-		slices.SortStableFunc(answers, func(a, b []byte) int { return cmp.Compare(questionCount(b), questionCount(a)) })
+		// The pickiest answers choose first, and those that need an answer are chosen first.
+		slices.SortStableFunc(answers, func(a, b []byte) int { return cmp.Compare(fitsMore(a), fitsMore(b)) })
+		slices.SortStableFunc(queries, func(a, b []byte) int {
+			switch mayA, mayB := mayBeSilent(a), mayBeSilent(b); {
+			case mayA == mayB:
+				return 0
+			case mayB:
+				return -1
+			}
+			return 1
+		})
 		for _, answer := range answers {
 			i := slices.IndexFunc(queries, func(q []byte) bool { return isAnswerTo(q, answer) == nil })
 			if i < 0 {
@@ -143,6 +316,11 @@ func FuzzStreamOverTCP(f *testing.F) {
 			}
 			checkAnswer(t, queries[i], answer)
 			queries = slices.Delete(queries, i, i+1)
+		}
+		for _, q := range queries {
+			if !mayBeSilent(q) {
+				t.Errorf("nothing explains why this has no answer: %x", q)
+			}
 		}
 	})
 }
@@ -216,40 +394,20 @@ func checkAnswer(t *testing.T, query, answer []byte) {
 		fail("there are records without a question")
 		return
 	}
-	asked := wire.Name(questions[0].Name.String()).Key()
-	reached := reachable(asked, m.Answer)
-	for _, r := range m.Answer {
-		owner, recordType := r.Name.Key(), r.Data.Type()
-		switch {
-		case recordType == wire.TypeDNAME && slices.ContainsFunc(reached, func(name wire.Name) bool { return isBelow(name, owner) }):
-		case !slices.Contains(reached, owner):
-			fail(fmt.Sprintf("%s does not lead to the owner %q", asked, owner))
-		case recordType != wire.TypeCNAME && recordType != wire.Type(questions[0].Type) && questions[0].Type != dnsmessage.TypeALL:
-			fail(fmt.Sprintf("nobody asked for type %s", recordType))
-		}
+	sent, _ := wire.ReadMessage(query)
+	asked := wire.Query{Name: wire.Name(questions[0].Name.String()), Type: wire.Type(questions[0].Type), DNSSEC: sent.DNSSEC}
+	if err := wiretest.CheckAnswer(asked, m.Answer); err != nil {
+		fail(err)
 	}
 }
 
-// reachable returns a name and those that CNAMEs lead to from there.
-func reachable(name wire.Name, records []wire.Record) []wire.Name {
-	names := []wire.Name{name}
-	for i := 0; i < len(names); i++ {
-		for _, r := range records {
-			target := r.Data.Target().Key()
-			if r.Data.Type() == wire.TypeCNAME && r.Name.Key() == names[i] && !slices.Contains(names, target) {
-				names = append(names, target)
-			}
-		}
+// fitsMore is higher for an answer that isAnswerTo takes for more queries.
+func fitsMore(answer []byte) int {
+	switch header, questions, _ := walk(answer); {
+	case len(questions) > 0:
+		return 0
+	case header.RCode != dnsmessage.RCodeFormatError:
+		return 1
 	}
-	return names
-}
-
-func isBelow(name, domain wire.Name) bool {
-	labels, ok := name.LabelsBelow(domain)
-	return ok && len(labels) > 0
-}
-
-func questionCount(message []byte) int {
-	_, questions, _ := walk(message)
-	return len(questions)
+	return 2
 }
