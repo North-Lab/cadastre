@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/wire/wiretest"
@@ -114,7 +115,7 @@ func FuzzAnswerFromUpstream(f *testing.F) {
 		binary.BigEndian.PutUint16(message[2:], binary.BigEndian.Uint16(message[2:])|1<<15)
 		q := wire.Query{Name: wire.Name(asked.Name.String()), Type: wire.Type(asked.Type), DNSSEC: dnssec, RecursionDesired: true}
 
-		answerer := New(t.Context(), settings, errs.Log())
+		answerer := New(t.Context(), settings, events.NewStream(), errs.Log())
 		answerer.upstreams.known[server] = &upstream{server: server, client: saying(message)}
 		response := answerer.Answer(q)
 		errs.Check(t)

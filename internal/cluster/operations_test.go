@@ -98,6 +98,9 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 	stale := func(operation settings.Operation, maxAge uint32) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, StaleAnswers: &settings.StaleAnswers{MaxAge: maxAge}}}
 	}
+	queryLog := func(operation settings.Operation, enabled bool) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, QueryLog: &settings.QueryLog{Enabled: enabled}}}
+	}
 	clientAccess := func(operation settings.Operation, ranges string) logEntry {
 		return logEntry{Settings: &settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}}
 	}
@@ -175,6 +178,10 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, stale(settings.ReplaceStaleAnswers, 2), audit.StaleAnswers},
 		{other, stale(settings.TakeOverStaleAnswers, 2), audit.StaleAnswers},
 		{other, stale(settings.ResetStaleAnswers, 2), audit.StaleAnswers},
+		{origin, queryLog(settings.CreateQueryLog, true), audit.QueryLog},
+		{origin, queryLog(settings.ReplaceQueryLog, false), audit.QueryLog},
+		{other, queryLog(settings.TakeOverQueryLog, false), audit.QueryLog},
+		{other, queryLog(settings.ResetQueryLog, false), audit.QueryLog},
 		{other, upstream(settings.TakeOverUpstream, "192.0.2.2"), audit.Upstream},
 		{other, upstream(settings.DeleteUpstream, "192.0.2.2"), audit.Upstream},
 		{origin, clientAccess(settings.CreateClientAccess, "192.0.2.0/24"), audit.ClientAccess},

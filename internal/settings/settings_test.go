@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,10 +90,10 @@ func TestEachProtocolHasItsOwnDefaults(t *testing.T) {
 	apply(t, store, encrypted(settings.CreateUpstream, "3", "3", func(u *settings.Upstream) {
 		u.Protocol, u.Address, u.Path = wire.DoH, "[2001:db8::1]:8443", "/joe"
 	}))
-	want := []wire.Server{
-		{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "dns.example"},
-		{Address: netip.MustParseAddrPort("192.0.2.1:443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/dns-query"},
-		{Address: netip.MustParseAddrPort("[2001:db8::1]:8443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"},
+	want := []wire.NamedServer{
+		{Name: "1", Server: wire.Server{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "dns.example"}},
+		{Name: "2", Server: wire.Server{Address: netip.MustParseAddrPort("192.0.2.1:443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/dns-query"}},
+		{Name: "3", Server: wire.Server{Address: netip.MustParseAddrPort("[2001:db8::1]:8443"), Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"}},
 	}
 	if got := store.Servers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("servers %v, want %v", got, want)
@@ -143,21 +144,35 @@ func TestUpstreamsAreUsedInTheOrderOfTheirNames(t *testing.T) {
 	store := settings.NewStore()
 	apply(t, store, upstream(settings.CreateUpstream, "1", "second", "[2001:db8::1]:5353"))
 	apply(t, store, upstream(settings.CreateUpstream, "2", "first", "192.0.2.1"))
-	plain := func(address string) wire.Server {
-		return wire.Server{Address: netip.MustParseAddrPort(address), Protocol: wire.Plain}
+	plain := func(name, address string) wire.NamedServer {
+		return wire.NamedServer{Name: name, Server: wire.Server{Address: netip.MustParseAddrPort(address), Protocol: wire.Plain}}
 	}
-	want := []wire.Server{plain("192.0.2.1:53"), plain("[2001:db8::1]:5353")}
+	want := []wire.NamedServer{plain("first", "192.0.2.1:53"), plain("second", "[2001:db8::1]:5353")}
 	if got := store.Servers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("servers %v, want %v", got, want)
 	}
 	apply(t, store, upstream(settings.ReplaceUpstream, "2", "third", "2001:db8::2"))
-	want = []wire.Server{want[1], plain("[2001:db8::2]:53")}
+	want = []wire.NamedServer{want[1], plain("third", "[2001:db8::2]:53")}
 	if got := store.Servers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a change, servers %v, want %v", got, want)
 	}
 	apply(t, store, settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: "1"}})
 	if got := store.Servers(); !reflect.DeepEqual(got, want[1:]) {
 		t.Errorf("after a deletion, servers %v, want %v", got, want[1:])
+	}
+}
+
+func TestUpstreamsWithTheSameServerAreBothAsked(t *testing.T) {
+	t.Parallel()
+	store := storeWith(t)
+	apply(t, store, onlyForRules(upstream(settings.CreateUpstream, "4", "same", "192.0.2.1")))
+	apply(t, store, rule(settings.CreateForwardingRule, "r", "ts.net", "4"))
+	var names []string
+	for _, s := range store.Servers() {
+		names = append(names, s.Name)
+	}
+	if want := []string{"c", "same"}; !slices.Equal(names, want) {
+		t.Errorf("the servers are of %q, want %q", names, want)
 	}
 }
 

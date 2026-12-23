@@ -218,6 +218,8 @@ func TestExpiredAnswerIsServedWhileEveryUpstreamIsDown(t *testing.T) {
 	}
 	requireAnswer(t, ask(), "www.example. 30 A 192.0.2.1")
 
+	requireCounted(t, node, queries("NOERROR", "stale"))
+
 	response, err := node.AdminClient().CreateStaleAnswersWithResponse(t.Context(), client.StaleAnswersSettings{MaxAge: 0})
 	requireStatus(t, "forbidding stale answers", http.StatusCreated, "stale-answers")(response, err)
 	if got := ask(); got.RCode != dnsmessage.RCodeServerFailure {

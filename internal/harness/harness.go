@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -88,13 +89,17 @@ type Node struct {
 	Address   string
 	// DNSAddresses take both UDP and TCP.
 	DNSAddresses []string
+	// MetricsAddresses is empty if the bootstrap file has none.
+	MetricsAddresses []string
 	// ClusterAddress is where other nodes reach it, if they can.
 	ClusterAddress string
 
-	t      testing.TB
-	cmd    *exec.Cmd
-	log    LogBuffer
-	exited chan struct{}
+	t   testing.TB
+	cmd *exec.Cmd
+	log LogBuffer
+	// reading is held while a test keeps the log from being read.
+	reading sync.Mutex
+	exited  chan struct{}
 }
 
 // Start runs a node and returns once it says it is ready. The test's failure
@@ -137,7 +142,7 @@ func (n *Node) startUntil(message string) {
 
 	select {
 	case at := <-ready:
-		n.Addresses, n.DNSAddresses = at.api, at.dns
+		n.Addresses, n.DNSAddresses, n.MetricsAddresses = at.api, at.dns, at.metrics
 		n.Address = n.Addresses[0]
 		if at.cluster != "" {
 			// The others know the node by this address, so it keeps it.
@@ -152,8 +157,8 @@ func (n *Node) startUntil(message string) {
 }
 
 type listening struct {
-	api, dns []string
-	cluster  string
+	api, dns, metrics []string
+	cluster           string
 }
 
 func (n *Node) follow(stderr io.Reader, message string, ready chan<- listening) {
@@ -162,7 +167,9 @@ func (n *Node) follow(stderr io.Reader, message string, ready chan<- listening) 
 	lines := bufio.NewReader(stderr)
 	for {
 		line, err := lines.ReadBytes('\n')
+		n.reading.Lock()
 		n.log.Write(line)
+		n.reading.Unlock()
 		var event struct{ Msg, Address string }
 		if json.Unmarshal(line, &event) == nil {
 			switch event.Msg {
@@ -172,6 +179,8 @@ func (n *Node) follow(stderr io.Reader, message string, ready chan<- listening) 
 				at.cluster = event.Address
 			case "DNS listening":
 				at.dns = append(at.dns, event.Address)
+			case "metrics listening":
+				at.metrics = append(at.metrics, event.Address)
 			}
 			if event.Msg == message {
 				select {
@@ -255,6 +264,13 @@ func (n *Node) HTTPClient() *http.Client {
 		Timeout:   deadline,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true},
 	}
+}
+
+// StopReadingLog leaves the node's standard error unread, as a stuck log
+// collector does, until the returned function is called. The test must call it.
+func (n *Node) StopReadingLog() (resume func()) {
+	n.reading.Lock()
+	return sync.OnceFunc(n.reading.Unlock)
 }
 
 // Log is what the node has logged so far.

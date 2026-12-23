@@ -91,6 +91,9 @@ func (c *cache) get(k key) (wire.Response, bool) {
 	c.mu.Unlock()
 
 	response := e.response
+	if !isFailure(response) {
+		response.Reason = FromCache
+	}
 	response.Answer = aged(response.Answer, age)
 	response.Authority = aged(response.Authority, age)
 	return response, true
@@ -120,7 +123,7 @@ func (c *cache) stale(k key, maxAge time.Duration) (staleAnswer, bool) {
 		c.mu.Unlock()
 		return staleAnswer{}, false
 	}
-	if expiredFor >= maxAge || e.response.Code == wire.ServerFailure {
+	if expiredFor >= maxAge || isFailure(e.response) {
 		c.remove(element)
 		c.mu.Unlock()
 		return staleAnswer{}, false
@@ -129,6 +132,7 @@ func (c *cache) stale(k key, maxAge time.Duration) (staleAnswer, bool) {
 	found := staleAnswer{k, e.response, e.stored, now.Before(e.heldUntil)}
 	c.mu.Unlock()
 
+	found.response.Reason = Stale
 	found.response.Answer = withStaleTTL(found.response.Answer)
 	found.response.Authority = withStaleTTL(found.response.Authority)
 	// The upstream's verdict held for the TTL, and nothing has confirmed it since.
@@ -178,6 +182,13 @@ func (c *cache) put(k key, response wire.Response, seconds uint32) {
 	for c.size += size; c.size > c.limit; {
 		c.remove(c.recent.Back())
 	}
+}
+
+// use returns how many entries there are, and about how many bytes they take.
+func (c *cache) use() (entries, size int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries), c.size
 }
 
 func (c *cache) remove(element *list.Element) {
