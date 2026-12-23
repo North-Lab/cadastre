@@ -28,4 +28,4 @@ To run one failed input again, use the command that the output gives, such as `g
 A new fuzzer needs no registration. Give it these, from `internal/fuzztest`:
 
 - `Errors.Log` as the log of the code under test, and `Errors.Check` after each input. A node recovers from a panic and only logs it, so the fuzzer would not notice.
-- `EndIfHung` at the start of each input, because Go does not limit how long one takes.
+- `EndIfHung` at the start of each input, because Go does not limit how long one takes. It ends one after 10 seconds, so a run must be longer than that to notice.
