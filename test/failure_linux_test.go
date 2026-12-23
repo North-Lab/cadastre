@@ -3,6 +3,7 @@ package test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,70 +14,78 @@ import (
 
 func TestSplitNetworkLosesNoAcknowledgedChange(t *testing.T) {
 	t.Parallel()
-	network := harness.NewNetwork(t)
-	nodes := harness.StartClusterOf(t, network.NewConfig(t, "node-1"), network.NewConfig(t, "node-2"), network.NewConfig(t, "node-3"))
-	zone, token := createEverywhere(t, nodes)
-	reader := createToken(t, nodes[0], "reader", "read-only", inAnHour())
-	waitForSame(t, nodes, func(n *harness.Node) any { tokens, _ := listTokens(t, n); return tokens })
-	alone, others := leaderOf(t, nodes)
-	id := status(t, alone).NodeId
-	changes := startTraffic(t, zone.Id, token.Value, "during", nodes...)
-	changes.waitForMore(t, 10)
+	for _, leads := range []bool{true, false} {
+		t.Run(fmt.Sprintf("leads=%v", leads), func(t *testing.T) {
+			t.Parallel()
+			network := harness.NewNetwork(t)
+			nodes := harness.StartClusterOf(t, network.NewConfig(t, "node-1"), network.NewConfig(t, "node-2"), network.NewConfig(t, "node-3"))
+			zone, token := createEverywhere(t, nodes)
+			reader := createToken(t, nodes[0], "reader", "read-only", inAnHour())
+			waitForSame(t, nodes, func(n *harness.Node) any { tokens, _ := listTokens(t, n); return tokens })
+			alone, others := leaderOf(t, nodes)
+			if !leads {
+				alone, others = others[0], []*harness.Node{alone, others[1]}
+			}
+			id := status(t, alone).NodeId
+			changes := startTraffic(t, zone.Id, token.Value, "during", nodes...)
+			changes.waitForMore(t, 10)
 
-	network.CutOff(t, id)
-	harness.Eventually(t, func() error {
-		if s := status(t, alone); s.Quorum {
-			return fmt.Errorf("the status of the node that is cut off is %+v", s)
-		}
-		return nil
-	})
-	changes.waitForMore(t, 10)
-	www := recordSet("www.home.example", "A", 60, "192.0.2.2")
-	var changed bool
-	for _, set := range listRecordSets(t, others[0], zone.Id) {
-		if set.Name == www.Name {
-			requireStatus(t, "a change on the larger side", http.StatusOK, "")(others[0].AdminClient().ReplaceRecordSetWithResponse(t.Context(), zone.Id, set.Id, www))
-			changed = true
-		}
-	}
-	if !changed {
-		t.Fatal("the larger side has no www.home.example")
-	}
-	requireStatus(t, "revoking a token on the larger side", http.StatusNoContent, "")(others[0].AdminClient().DeleteApiTokenWithResponse(t.Context(), reader.Id))
-	requireAddress(t, "on the larger side", others[0], "www.home.example", "192.0.2.2")
+			network.CutOff(t, id)
+			harness.Eventually(t, func() error {
+				if s := status(t, alone); s.Quorum {
+					return fmt.Errorf("the status of the node that is cut off is %+v", s)
+				}
+				return nil
+			})
+			changes.waitForMore(t, 10)
+			www := recordSet("www.home.example", "A", 60, "192.0.2.2")
+			var changed bool
+			for _, set := range listRecordSets(t, others[0], zone.Id) {
+				if set.Name == www.Name {
+					requireStatus(t, "a change on the larger side", http.StatusOK, "")(others[0].AdminClient().ReplaceRecordSetWithResponse(t.Context(), zone.Id, set.Id, www))
+					changed = true
+				}
+			}
+			if !changed {
+				t.Fatal("the larger side has no www.home.example")
+			}
+			requireStatus(t, "revoking a token on the larger side", http.StatusNoContent, "")(others[0].AdminClient().DeleteApiTokenWithResponse(t.Context(), reader.Id))
+			requireAddress(t, "on the larger side", others[0], "www.home.example", "192.0.2.2")
 
-	requireAddress(t, "cut off", alone, "www.home.example", "192.0.2.1")
-	alone.RequireLogged("this node has no quorum")
-	asked := time.Now()
-	api := alone.Client(harness.WithToken(token.Value))
-	requireStatus(t, "removing a node through the one that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
-		api.RemoveNodeWithResponse(t.Context(), status(t, others[0]).NodeId))
-	requireStatus(t, "a DNS name on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
-		api.CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("alone.home.example", "A", 60, "192.0.2.5")))
-	// Asking the others first would take 3 seconds for each of them.
-	if took := time.Since(asked); took > 3*time.Second {
-		t.Errorf("a node that is cut off takes %s to refuse", took)
-	}
-	requireStatus(t, "a change on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
-		alone.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "alone.example"}))
-	// It cannot know that the token was revoked (ADR 0021).
-	requireStatus(t, "reading with a revoked token on the node that is cut off", http.StatusOK, "")(
-		alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context()))
+			requireAddress(t, "cut off", alone, "www.home.example", "192.0.2.1")
+			alone.RequireLogged("this node has no quorum")
+			asked := time.Now()
+			api := alone.Client(harness.WithToken(token.Value))
+			requireStatus(t, "removing a node through the one that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+				api.RemoveNodeWithResponse(t.Context(), status(t, others[0]).NodeId))
+			requireStatus(t, "a DNS name on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+				api.CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("alone.home.example", "A", 60, "192.0.2.5")))
+			// Asking the others first would take 3 seconds for each of them.
+			if took := time.Since(asked); took > 3*time.Second {
+				t.Errorf("a node that is cut off takes %s to refuse", took)
+			}
+			requireStatus(t, "a change on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+				alone.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "alone.example"}))
+			// It cannot know that the token was revoked (ADR 0023).
+			requireStatus(t, "reading with a revoked token on the node that is cut off", http.StatusOK, "")(
+				alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context()))
 
-	network.Reconnect(t, id)
-	harness.Eventually(t, func() error {
-		response, err := alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context())
-		if err != nil || response.StatusCode() != http.StatusUnauthorized {
-			return fmt.Errorf("after the split, the revoked token gives %+v, %v", response, err)
-		}
-		return nil
-	})
-	changes.waitForMore(t, 10)
-	acknowledged := changes.end()
-	requireSameState(t, nodes, zone.Id)
-	requireHeld(t, alone, zone.Id, acknowledged)
-	requireAddress(t, "after the split", alone, "www.home.example", "192.0.2.2")
-	createZone(t, alone, client.ZoneSettings{Name: "together.example"})
+			network.Reconnect(t, id)
+			harness.Eventually(t, func() error {
+				response, err := alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context())
+				if err != nil || response.StatusCode() != http.StatusUnauthorized {
+					return fmt.Errorf("after the split, the revoked token gives %+v, %v", response, err)
+				}
+				return nil
+			})
+			changes.waitForMore(t, 10)
+			acknowledged := changes.end()
+			requireSameState(t, nodes, zone.Id)
+			requireHeld(t, alone, zone.Id, acknowledged)
+			requireAddress(t, "after the split", alone, "www.home.example", "192.0.2.2")
+			createZone(t, alone, client.ZoneSettings{Name: "together.example"})
+		})
+	}
 }
 
 const (
@@ -152,6 +161,7 @@ func TestFollowerWithAFullDiskDoesNotCountForTheQuorum(t *testing.T) {
 	if s := status(t, leader); s.Quorum {
 		t.Errorf("the status is %+v", s)
 	}
+	leader.RequireLogged("this node has no quorum")
 	requireAddress(t, "without a quorum", leader, "www.home.example", "192.0.2.1")
 
 	full.Config.EmptyDisk(t)
@@ -163,6 +173,18 @@ func TestFollowerWithAFullDiskDoesNotCountForTheQuorum(t *testing.T) {
 	})
 	created, err := create("third.example")
 	requireStatus(t, "a change with room again", http.StatusCreated, "")(created, err)
+	leader.RequireLogged("this node has a quorum again")
+	both := []*harness.Node{leader, full}
+	waitForSame(t, both, func(n *harness.Node) any { return listZones(t, n) })
+	var names []string
+	for _, zone := range listZones(t, full) {
+		names = append(names, zone.Name)
+	}
+	slices.Sort(names)
+	// The leader kept the first change in its log, and refused the second.
+	if want := []string{"first.example", "home.example", "third.example"}; !slices.Equal(names, want) {
+		t.Errorf("the zones are %q, want %q", names, want)
+	}
 }
 
 func TestFirstStartWithAFullDiskCanBeRepeated(t *testing.T) {

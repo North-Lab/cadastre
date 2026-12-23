@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -131,14 +132,80 @@ func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node = openReady(t, dataDir)
-	defer node.Close()
+	var logged bytes.Buffer
+	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.WaitUntilReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if got := node.state.current(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the state is %+v, want %+v", got, want)
 	}
 	change(node, address("3", "n3.home.example", "192.0.2.1"))
 	if err := node.raft.Snapshot().Error(); err != nil {
 		t.Errorf("a new snapshot gives %v", err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	newest, older := filepath.Base(filepath.Dir(taken[1])), filepath.Base(filepath.Dir(taken[0]))
+	if text := logged.String(); !strings.Contains(text, "starts from an older snapshot") || !strings.Contains(text, newest) || !strings.Contains(text, older) || strings.Contains(text, "the replicated state stopped") {
+		t.Errorf("the log has %s", text)
+	}
+}
+
+func TestSnapshotOfANewerVersionIsPassedOverForAnOlderOne(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	node := openReady(t, dataDir)
+	if _, err := node.ChangeZones(origin, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.raft.Snapshot().Error(); err != nil {
+		t.Fatal(err)
+	}
+	want := node.state.current()
+	configuration := node.raft.GetConfiguration().Configuration()
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snapshots, err := raft.NewFileSnapshotStore(dataDir, snapshotsRetained, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := snapshots.List()
+	if err != nil || len(taken) != 1 {
+		t.Fatalf("the snapshots are %+v, %v", taken, err)
+	}
+	_, transport := raft.NewInmemTransport("")
+	newer, err := snapshots.Create(raft.SnapshotVersionMax, taken[0].Index, taken[0].Term+1, configuration, taken[0].ConfigurationIndex, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(newer, `{"from_a_newer_version":{}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged bytes.Buffer
+	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := node.state.current(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the state is %+v, want %+v", got, want)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if text := logged.String(); !strings.Contains(text, "starts from an older snapshot") || !strings.Contains(text, "from_a_newer_version") || strings.Contains(text, "the replicated state stopped") {
+		t.Errorf("the log has %s", text)
 	}
 }
 
@@ -211,19 +278,48 @@ func TestLongLogIsRestored(t *testing.T) {
 	first := node.raft.LastIndex() + 1
 	node.Close()
 	s := openTestStore(t, dataDir)
-	const changes = 10_000
+	const changes, uncommitted = 10_000, 3
 	var all []*raft.Log
-	for i := range uint64(changes) {
-		all = append(all, &raft.Log{Index: first + i, Term: 2, Type: raft.LogCommand, Data: []byte(`{"login":{},"writer":{"kind":"api-token","name":"tool"},"route":"api","time":"2027-01-01T00:00:00Z"}`)})
+	for i := range uint64(changes + uncommitted) {
+		writer := "tool"
+		if i >= changes {
+			writer = "uncommitted"
+		}
+		all = append(all, &raft.Log{Index: first + i, Term: 2, Type: raft.LogCommand, Data: fmt.Appendf(nil, `{"login":{},"writer":{"kind":"api-token","name":%q},"route":"api","time":"2027-01-01T00:00:00Z"}`, writer)})
 	}
 	if err := errors.Join(s.StoreLogs(all), s.saveCommitted(func() uint64 { return first + changes - 1 }), s.Close()); err != nil {
 		t.Fatal(err)
 	}
 	node = open(t, dataDir, 1)
 	defer node.Close()
-	if applied, _ := node.state.progress.now(); applied != first+changes-1 {
+	hasUncommitted := func() bool {
+		return slices.Contains(objectNames(node.state), "uncommitted")
+	}
+	// Nobody agreed on the changes after the recorded one, as far as the node knows.
+	if applied, _ := node.state.progress.now(); applied != first+changes-1 || hasUncommitted() {
 		t.Errorf("before there is a leader, the state is at change %d, want %d", applied, first+changes-1)
 	}
+	if servers := node.servers(); len(servers) != 1 {
+		t.Errorf("Raft has the servers %+v", servers)
+	}
+	if err := node.WaitUntilReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !hasUncommitted() {
+		t.Error("once the node leads, the changes after the recorded one are missing")
+	}
+}
+
+func TestStartThatWasKilledWhileItCreatedTheClusterCanBeRepeated(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	s := openTestStore(t, dataDir)
+	// Raft writes this before the first entry.
+	if err := errors.Join(s.SetUint64([]byte(termKey), 1), s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	node := openReady(t, dataDir)
+	defer node.Close()
 	if servers := node.servers(); len(servers) != 1 {
 		t.Errorf("Raft has the servers %+v", servers)
 	}

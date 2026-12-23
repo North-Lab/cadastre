@@ -133,7 +133,7 @@ While a node is cut off, it does not hear what the others change. So it can give
 
 **A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one.
 
-**Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what), so keep them right with NTP.
+**Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what). A node whose clock is off by more than about 5 minutes refuses signed DNS updates and zone transfers with [`BADTIME`](#let-dns-software-change-records), so a tool such as external-dns stops working through it. With more than a month between them, the nodes refuse each other. So keep the clocks right with NTP.
 
 ## The encryption key
 
@@ -211,7 +211,7 @@ People log in with an identity provider that speaks OpenID Connect and offers th
    cadastre status
    ```
 
-`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+`cadastre status` shows the node, whether it has a [quorum](#when-nodes-fail), and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
 
 | `cadastre login` flag | Environment variable | Meaning |
 |---|---|---|

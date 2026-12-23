@@ -142,6 +142,23 @@ func requireAddress(t *testing.T, when string, node *harness.Node, name, address
 	}
 }
 
+// eventuallyCreatesZone waits until the node takes changes after another one died.
+func eventuallyCreatesZone(t *testing.T, node *harness.Node, name string) {
+	t.Helper()
+	harness.Eventually(t, func() error {
+		response, err := node.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: name})
+		if err != nil {
+			return err
+		}
+		switch response.StatusCode() {
+		// A conflict means that an earlier attempt worked although its answer was lost.
+		case http.StatusCreated, http.StatusConflict:
+			return nil
+		}
+		return fmt.Errorf("after a node died, a change gives %s: %s", response.Status(), response.Body)
+	})
+}
+
 func TestAnyNodeCanDie(t *testing.T) {
 	t.Parallel()
 	for _, leads := range []bool{true, false} {
@@ -160,13 +177,7 @@ func TestAnyNodeCanDie(t *testing.T) {
 			killed := time.Now()
 			for i, node := range others {
 				requireAddress(t, "right after a node died", node, "www.home.example", "192.0.2.1")
-				harness.Eventually(t, func() error {
-					response, err := node.Client(harness.WithToken(token.Value)).CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: fmt.Sprintf("after-%d.example", i)})
-					if err != nil || response.JSON201 == nil && response.StatusCode() != http.StatusConflict {
-						return fmt.Errorf("after a node died, a change gives %+v, %v", response, err)
-					}
-					return nil
-				})
+				eventuallyCreatesZone(t, node, fmt.Sprintf("after-%d.example", i))
 				requireAddress(t, "after a change", node, "www.home.example", "192.0.2.1")
 			}
 			if took := time.Since(killed); took > failoverTime {
@@ -232,13 +243,7 @@ func TestDeadNodeIsReplacedWhileTheClusterRuns(t *testing.T) {
 	}
 	// The new ones count, so another one can die.
 	others[0].Kill()
-	harness.Eventually(t, func() error {
-		response, err := others[2].AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "again.example"})
-		if err != nil || response.JSON201 == nil && response.StatusCode() != http.StatusConflict {
-			return fmt.Errorf("after another node died, a change gives %+v, %v", response, err)
-		}
-		return nil
-	})
+	eventuallyCreatesZone(t, others[2], "again.example")
 }
 
 func TestNodeWithoutQuorumAnswersFromItsLastKnownStateAfterARestart(t *testing.T) {

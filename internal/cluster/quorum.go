@@ -14,15 +14,28 @@ const leaderPatience = 5 * time.Second
 
 const leaderPoll = 200 * time.Millisecond
 
-// followLeader keeps track of how long this node has had no leader.
-func (n *Node) followLeader(ctx context.Context) {
-	changes := make(chan raft.Observation, 1)
-	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
+// leaderChanges has a value after the leader changed, until stop is called.
+func (n *Node) leaderChanges() (changes <-chan raft.Observation, stop func()) {
+	observed := make(chan raft.Observation, 1)
+	observer := raft.NewObserver(observed, false, func(o *raft.Observation) bool {
 		_, ok := o.Data.(raft.LeaderObservation)
 		return ok
 	})
 	n.raft.RegisterObserver(observer)
-	defer n.raft.DeregisterObserver(observer)
+	return observed, func() { n.raft.DeregisterObserver(observer) }
+}
+
+// hasQuorum reports whether the cluster can make changes, as far as this node knows.
+func (n *Node) hasQuorum() bool {
+	_, leader := n.raft.LeaderWithID()
+	return leader != "" && n.stalled.Load() == 0
+}
+
+// followLeader keeps track of how long this node has had no leader, and logs when it
+// loses its quorum and has one again. An election is no loss yet.
+func (n *Node) followLeader(ctx context.Context) {
+	changes, stop := n.leaderChanges()
+	defer stop()
 	ticker := time.NewTicker(leaderPoll)
 	defer ticker.Stop()
 	var reported bool
@@ -32,13 +45,17 @@ func (n *Node) followLeader(ctx context.Context) {
 		} else {
 			n.leaderlessSince.CompareAndSwap(nil, new(time.Now()))
 		}
-		switch missing := n.leaderless() >= leaderPatience; {
-		case missing && !reported:
-			n.log.Warn("this node has no quorum: it reaches no leader, so it takes no changes")
-			reported = true
-		case n.leaderless() == 0 && reported:
+		switch hasQuorum := n.hasQuorum(); {
+		case hasQuorum && reported:
 			n.log.Info("this node has a quorum again")
 			reported = false
+		case hasQuorum || reported:
+		case n.leaderless() >= leaderPatience:
+			n.log.Warn("this node has no quorum, so it takes no changes", "reason", "it reaches no leader")
+			reported = true
+		case n.stalled.Load() > 0:
+			n.log.Warn("this node has no quorum, so it takes no changes", "reason", "it leads the cluster, but too few nodes take its changes")
+			reported = true
 		}
 		select {
 		case <-changes:
@@ -66,7 +83,7 @@ func (n *Node) isCutOff() bool {
 // WaitUntilReady returns once the node may answer. That is when it has applied every
 // change that was committed before it started, or when it cannot get that far, because
 // no leader appears or its disk is full. It then has the last state that it knows was
-// committed, and catches up in the background as soon as it can (ADR 0021).
+// committed, and catches up in the background as soon as it can (ADR 0023).
 // A node that cannot read one of the changes never becomes ready, and gets an
 // error, and so does one that cannot decrypt a secret or was removed.
 func (n *Node) WaitUntilReady(ctx context.Context) error {
@@ -132,13 +149,8 @@ func (n *Node) hasLastState() bool { return n.store.lastCommitted() > 0 }
 // state. Any other node asks the leader how far it has to come, because it cannot
 // know that itself (ADR 0002).
 func (n *Node) loadAll(ctx context.Context) error {
-	changes := make(chan raft.Observation, 1)
-	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
-		_, ok := o.Data.(raft.LeaderObservation)
-		return ok
-	})
-	n.raft.RegisterObserver(observer)
-	defer n.raft.DeregisterObserver(observer)
+	changes, stop := n.leaderChanges()
+	defer stop()
 	var last string
 	for {
 		err := n.load(ctx)
@@ -206,7 +218,11 @@ func (n *Node) saveCommitted() {
 		applied, _ := n.state.progress.now()
 		return max(applied, n.raft.AppliedIndex())
 	})
-	if failed := err != nil; n.saveFailed.Swap(failed) != failed && failed {
+	if err == nil {
+		n.saveFailed.Store(false)
+		return
+	}
+	if alreadyLogged := n.saveFailed.Swap(true); !alreadyLogged {
 		n.log.Error("the node could not record which changes are committed, so without a quorum it would start from an older state", "error", err)
 	}
 }

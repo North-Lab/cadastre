@@ -162,7 +162,7 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 }
 
 func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id string) (index uint64, err error) {
-	if err := n.checkLeads(); err != nil {
+	if err := n.leadOrHandOver(); err != nil {
 		return 0, err
 	}
 	if err := n.checkLoaded(); err != nil {
@@ -172,9 +172,7 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	n.taking.Lock()
 	defer n.taking.Unlock()
 	// A leader that was just elected can lack the latest changes to the roster.
-	if err := n.await(n.raft.Barrier(applyTimeout)); isNotLeader(err) {
-		return 0, n.elsewhere()
-	} else if err != nil {
+	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
 		return 0, err
 	}
 	term := n.raft.CurrentTerm()
@@ -203,9 +201,7 @@ func (n *Node) removeAsLeader(ctx context.Context, origin audit.Origin, id strin
 	// then off the roster. The other way around, a leader that stops in between could
 	// need the vote of a node that nobody talks to any more. This way the removal can
 	// just be asked for again.
-	if err := n.dropServer(raft.ServerID(id)); isNotLeader(err) {
-		return 0, n.elsewhere()
-	} else if err != nil {
+	if err := n.dropServer(raft.ServerID(id)); err != nil {
 		return 0, err
 	}
 	if !listed {
@@ -265,7 +261,7 @@ func (n *Node) dropServer(id raft.ServerID) error {
 // attend lets a node of the cluster take part. It gets a vote only once it has
 // caught up, because the others could not make changes without it from then on.
 func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
-	if err := n.checkLeads(); err != nil {
+	if err := n.leadOrHandOver(); err != nil {
 		return attended{}, err
 	}
 	if err := n.checkLoaded(); err != nil {
@@ -279,9 +275,6 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	voting, err := n.takeIn(from, raft.ServerAddress(asked.Address), asked.CaughtUp)
 	if err == nil {
 		err = n.await(n.raft.Barrier(applyTimeout))
-	}
-	if isNotLeader(err) {
-		return attended{}, n.elsewhere()
 	}
 	return attended{n.raft.AppliedIndex(), voting}, err
 }

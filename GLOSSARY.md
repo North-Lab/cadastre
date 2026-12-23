@@ -19,7 +19,7 @@ Everything every **Node** must agree on: zones, record sets, settings, credentia
 _Avoid_: database, config
 
 **Quorum**:
-More than half of a **Cluster's** **Nodes** in contact with each other. Changes need it; answering queries does not.
+More than half of a **Cluster's** **Nodes** in contact with each other and able to take changes, which one with a full disk is not. Changes need it; answering queries does not.
 _Avoid_: majority
 
 **Bootstrap file**:

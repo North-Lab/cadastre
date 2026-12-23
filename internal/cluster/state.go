@@ -296,9 +296,13 @@ func (s *replicatedState) current() snapshot {
 func (s *replicatedState) Restore(from io.ReadCloser) error {
 	err := s.restore(from)
 	if err != nil {
-		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
+		s.stop(unreadableSnapshot(err))
 	}
 	return err
+}
+
+func unreadableSnapshot(err error) error {
+	return fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err)
 }
 
 func (s *replicatedState) stop(fault error) {

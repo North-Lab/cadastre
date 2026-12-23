@@ -48,12 +48,17 @@ func (n *Node) restoreNewest(snapshots raft.SnapshotStore, taken []*raft.Snapsho
 	for _, meta := range taken {
 		_, content, err := snapshots.Open(meta.ID)
 		if err == nil {
-			err = n.state.Restore(content)
+			err = n.state.restore(content)
 		}
 		if err == nil {
+			if len(failed) > 0 {
+				n.log.Warn("the node starts from an older snapshot and its log, because it cannot read a newer one", "snapshot", meta.ID, "error", errors.Join(failed...))
+			}
 			return meta.Index, nil
 		}
 		failed = append(failed, fmt.Errorf("the snapshot %s: %w", meta.ID, err))
 	}
-	return 0, errors.Join(failed...)
+	err = unreadableSnapshot(errors.Join(failed...))
+	n.state.stop(err)
+	return 0, err
 }

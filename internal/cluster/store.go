@@ -145,6 +145,29 @@ func (s *store) Set(key, value []byte) error {
 	return s.BoltStore.Set(key, value)
 }
 
+// forgetUnfinishedStart makes the store empty again if the node was stopped while it
+// created its cluster. Raft then writes its first term before the first entry, and
+// takes a store that has only the term for one in use. This is not for a node that
+// joined, which may have promised something in that term.
+func (s *store) forgetUnfinishedStart(snapshots raft.SnapshotStore) error {
+	term, err := s.GetUint64([]byte(termKey))
+	if errors.Is(err, raftboltdb.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	last, err := s.LastIndex()
+	if err != nil {
+		return err
+	}
+	taken, err := snapshots.List()
+	if err != nil || term != 1 || last != 0 || len(taken) > 0 {
+		return err
+	}
+	return s.BoltStore.SetUint64([]byte(termKey), 0)
+}
+
 func (s *store) StoreLog(entry *raft.Log) error { return s.StoreLogs([]*raft.Log{entry}) }
 
 func (s *store) StoreLogs(entries []*raft.Log) error {

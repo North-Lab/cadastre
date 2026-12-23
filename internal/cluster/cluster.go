@@ -168,18 +168,19 @@ func (n *Node) startRaft(dataDir string) error {
 		return err
 	}
 	address, transport := n.transport(config.Logger)
+	// Once Raft runs, it can replace the roster at any time.
+	hasRoster := n.roster != nil
+	if !hasRoster {
+		if err := n.store.forgetUnfinishedStart(snapshots); err != nil {
+			return err
+		}
+	}
 	exists, err := raft.HasExistingState(n.store, n.store, snapshots)
 	if err != nil {
 		return err
 	}
-	// Once Raft runs, it can replace the roster at any time.
-	hasRoster := n.roster != nil
 	// A node that has just joined waits for the leader to send it everything.
 	if !exists && !hasRoster {
-		// A start that fails halfway leaves a directory that cannot be used.
-		if err := n.store.checkRoom(); err != nil {
-			return err
-		}
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
 		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
@@ -495,7 +496,7 @@ func NewID() string { return strings.ToLower(rand.Text()) }
 
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()
-	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: leader != "" && n.stalled.Load() == 0}
+	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: n.hasQuorum()}
 	configuration := n.raft.GetConfiguration()
 	for _, server := range configuration.Configuration().Servers {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))

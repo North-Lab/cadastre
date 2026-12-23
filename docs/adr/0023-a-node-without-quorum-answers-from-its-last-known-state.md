@@ -1,11 +1,11 @@
 ---
 type: adr
-id: cadastre/adr/0021-a-node-without-quorum-answers-from-its-last-known-state
+id: cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state
 project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, raft, storage, access]
-related: ["#23", "#34", "#12", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0014-the-command-line-logs-in-and-the-node-checks", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
+related: ["#23", "#34", "#12", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0014-the-command-line-logs-in-and-the-node-checks", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
 supersedes: []
 ---
 
@@ -35,7 +35,12 @@ Such a node still answers the leader, which therefore keeps its place even if no
 
 ## Clocks
 
-No clock decides which changes there are, their order, or who leads. Raft measures only how long something takes, and a zone's serial counts changes. The clock of the node that takes a change gives its time in the audit history. What does depend on a clock is when a token or a session expires, on the node that checks it, and which audit entries are too old, on the node that takes the next change (ADR 0016).
+No clock decides which changes there are, their order, or who leads. Raft measures only how long something takes, and a zone's serial counts changes. The clock of the node that takes a change gives its time in the audit history. This does depend on a clock:
+
+- When a token or a session expires, on the node that checks it.
+- Which audit entries are too old, on the node that takes the next change (ADR 0016).
+- Whether a signed DNS request is accepted. A node whose clock is off by more than the client allows, usually 5 minutes, refuses its updates and zone transfers with BADTIME. Used signatures are kept 5 minutes longer than they are good, for clocks that differ (ADR 0017).
+- Whether nodes accept each other's certificates. Clocks that differ by more than a month can so cost the quorum (ADR 0019).
 
 ## Considered options
 

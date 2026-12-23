@@ -70,21 +70,28 @@ func (n *Node) proposeAsLeader(encoded []byte) (result, error) {
 	return future.Response().(result), nil
 }
 
-// checkLeads returns where to ask instead if this node does not lead the cluster. A
-// leader whose disk is full passes that on to another node.
-func (n *Node) checkLeads() error {
+// leadOrHandOver returns where to ask instead if this node does not lead the cluster. A
+// leader whose disk is full starts to hand that over to another node.
+func (n *Node) leadOrHandOver() error {
 	if n.raft.State() != raft.Leader {
 		return n.elsewhere()
 	}
 	if err := n.store.checkRoom(); err != nil {
 		n.log.Warn("this node lets another one lead the cluster", "reason", err)
-		n.raft.LeadershipTransfer()
+		handover := n.raft.LeadershipTransfer()
+		go func() {
+			if err := handover.Error(); err != nil && !isNotLeader(err) {
+				n.log.Warn("no other node took over the lead of the cluster", "error", err)
+			}
+		}()
 		return &leaderElsewhere{}
 	}
 	return nil
 }
 
-// await returns what became of an entry, but does not wait longer than applyTimeout.
+// await returns what became of an entry: errNotLeader if nothing did, because this node
+// does not lead, and errOutcomeUnknown if it stopped leading before it could know. It
+// does not wait longer than applyTimeout.
 // Raft only limits how long an entry waits for its turn, and keeps its leader while
 // the others answer, even if they have no room for the entry.
 func (n *Node) await(entry raft.Future) error {
@@ -92,6 +99,12 @@ func (n *Node) await(entry raft.Future) error {
 	go func() { done <- entry.Error() }()
 	select {
 	case err := <-done:
+		switch {
+		case isNotLeader(err):
+			return n.elsewhere()
+		case errors.Is(err, raft.ErrLeadershipLost):
+			return errOutcomeUnknown
+		}
 		return err
 	case <-time.After(applyTimeout):
 	}
@@ -105,19 +118,15 @@ func (n *Node) await(entry raft.Future) error {
 
 // logAsLeader returns once the change is committed and applied here.
 func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
-	if err := n.checkLeads(); err != nil {
+	if err := n.leadOrHandOver(); err != nil {
 		return nil, err
 	}
 	if n.stalled.Load() > 0 {
 		return nil, errStalled
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
-	if err := n.await(future); isNotLeader(err) {
-		return nil, n.elsewhere()
-	} else if errors.Is(err, raft.ErrLeadershipLost) {
-		return nil, errOutcomeUnknown
-	} else if err != nil {
-		return nil, unavailable(err)
+	if err := n.await(future); err != nil {
+		return nil, err
 	}
 	return future, nil
 }
@@ -125,7 +134,7 @@ func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
 // changeForAnother puts the change of another node in the log. That node gets the
 // result from its own state.
 func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
-	if err := n.checkLeads(); err != nil {
+	if err := n.leadOrHandOver(); err != nil {
 		return committed{}, err
 	}
 	if err := n.checkLoaded(); err != nil {

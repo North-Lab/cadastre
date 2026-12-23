@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, storage, raft]
-related: ["cadastre/adr/0021-a-node-without-quorum-answers-from-its-last-known-state"]
+related: ["cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state"]
 supersedes: []
 ---
 
@@ -23,7 +23,7 @@ Raft names a leader before the changes on disk are in memory, and an answer from
 
 A leader is ready when a Raft barrier passes. Any other node asks the leader how far the log is committed, because a node that is behind does not know it, and is ready once it has applied that much.
 
-A node that restarts without quorum cannot do either. It answers from the last state that it knows was committed (ADR 0021).
+A node that restarts without quorum cannot do either. It answers from the last state that it knows was committed (ADR 0023).
 
 ## A change that a node cannot read
 
