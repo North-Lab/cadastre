@@ -171,6 +171,22 @@ func TestReplicatedChangesAreEventsOncePerNode(t *testing.T) {
 	}
 }
 
+func TestEachNodeOfAClusterCountsAReplicatedChangeOnce(t *testing.T) {
+	t.Parallel()
+	nodes := harness.StartCluster(t, 2)
+	createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
+	for _, node := range nodes {
+		requireMetrics(t, node, map[string]float64{changes("zone", "api", "applied"): 1})
+	}
+
+	nodes[1].Restart()
+	createNetwork(t, nodes[0], "lan", "192.0.2.0/24")
+	requireMetrics(t, nodes[1], map[string]float64{changes("network", "api", "applied"): 1})
+	if scraped := scrape(t, nodes[1]); strings.Contains(scraped, `cadastre_changes_total{object="zone"`) {
+		t.Errorf("a change from before the restart is counted again:\n%s", scraped)
+	}
+}
+
 func TestMetricsShowBlocklistVersionsAndUpstreamsOutOfUse(t *testing.T) {
 	t.Parallel()
 	const file = "ads.example\ntracker.example\n"

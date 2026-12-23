@@ -29,6 +29,8 @@ type Route string
 const (
 	API       Route = "api"
 	DNSUpdate Route = "dns-update"
+	// Join is how a new node reaches the cluster.
+	Join Route = "join"
 )
 
 // Origin is where a change comes from. It is stored with every change.
@@ -59,6 +61,9 @@ const (
 	UpdateKey              Kind = "update-key"
 	IdentityProvider       Kind = "identity-provider"
 	Session                Kind = "session"
+	Node                   Kind = "node"
+	JoinToken              Kind = "join-token"
+	ClusterCA              Kind = "cluster-ca"
 )
 
 // Object says which object an entry is about, also once the object is gone.

@@ -12,6 +12,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -45,9 +46,13 @@ func (s *replicatedState) applyAndRecord(entry logEntry, publish bool) (any, err
 	if entry.Time.IsZero() {
 		return s.applyChange(entry)
 	}
+	action, _, err := entry.kind()
+	if err != nil {
+		return nil, err
+	}
 	defer s.prune(entry.Time)
 	record := func(e audit.Entry) {
-		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, entry.action()
+		e.Time, e.Origin, e.Action = entry.Time, entry.Origin, action
 		if recorded, added := s.audit.Record(e); added && publish {
 			s.events.Publish(recorded)
 		}
@@ -147,29 +152,6 @@ func unlessNotFound(err error) error {
 	return nil
 }
 
-func (e logEntry) action() string {
-	switch {
-	case e.Zones != nil:
-		return string(e.Zones.Operation)
-	case e.Settings != nil:
-		return string(e.Settings.Operation)
-	case e.Networks != nil:
-		return string(e.Networks.Operation)
-	case e.Filtering != nil:
-		return string(e.Filtering.Operation)
-	case e.Tokens != nil:
-		return string(e.Tokens.Operation)
-	case e.UpdateKeys != nil:
-		return string(e.UpdateKeys.Operation)
-	case e.Update != nil:
-		return updateAction
-	case e.Identity != nil:
-		return string(e.Identity.Operation)
-	default:
-		return loginAction
-	}
-}
-
 // touchedBy returns every object that the change can make different, in the
 // same order on every node. The first is the one that the change names. A login
 // touches none. Any other change without one is an error, or it would be applied
@@ -190,6 +172,8 @@ func (s *replicatedState) touchedBy(entry logEntry) ([]audit.Object, error) {
 		return s.touchedWithUpdateKeys(*entry.UpdateKeys)
 	case entry.Identity != nil:
 		return s.touchedInIdentity(*entry.Identity, entry.Time)
+	case entry.Nodes != nil:
+		return s.touchedInNodes(*entry.Nodes)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -361,6 +345,25 @@ func (s *replicatedState) touchedInIdentity(change identity.Change, now time.Tim
 	return touched, nil
 }
 
+func (s *replicatedState) touchedInNodes(change nodes.Change) ([]audit.Object, error) {
+	if err := change.Check(); err != nil {
+		return nil, err
+	}
+	switch change.Operation {
+	case nodes.CreateAuthority:
+		return []audit.Object{clusterCAObject, nodeObject(*change.Node)}, nil
+	case nodes.CreateJoinToken, nodes.DeleteJoinToken:
+		return []audit.Object{joinTokenObject(*change.Token)}, nil
+	case nodes.JoinNode:
+		token, _ := s.nodes.TokenWithHash(change.Token.Hash)
+		return []audit.Object{nodeObject(*change.Node), joinTokenObject(token)}, nil
+	case nodes.RemoveNode:
+		return []audit.Object{nodeObject(*change.Node)}, nil
+	default:
+		return nil, noTouched(change.Operation)
+	}
+}
+
 func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	var owned []audit.Object
 	ownedZones, sets := s.zones.OwnedBy(owner)
@@ -456,11 +459,18 @@ func updateKeyObject(k updatekeys.Key) audit.Object {
 	return audit.Object{Kind: audit.UpdateKey, ID: k.ID}
 }
 
+func nodeObject(n nodes.Node) audit.Object { return audit.Object{Kind: audit.Node, ID: n.ID} }
+
+func joinTokenObject(t nodes.JoinToken) audit.Object {
+	return audit.Object{Kind: audit.JoinToken, ID: t.ID}
+}
+
 func sessionObject(s identity.Session) audit.Object {
 	return audit.Object{Kind: audit.Session, ID: s.ID}
 }
 
 var (
+	clusterCAObject        = audit.Object{Kind: audit.ClusterCA, ID: nodes.AuthorityID}
 	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
 	staleAnswersObject     = audit.Object{Kind: audit.StaleAnswers, ID: settings.StaleAnswersID}
@@ -552,6 +562,27 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		session, err = s.identity.Session(object.ID)
 		object.Name, secret = session.Identity().Name, session.Hash
 		value = sessionValue{session.Subject, session.ExpiresAt}
+	case audit.Node:
+		node, ok := s.nodes.Roster().Named(object.ID)
+		if !ok {
+			return held{object: object}, nil
+		}
+		object.Name = node.ID
+		value = nodeValue{node.ID, node.JoinedAt}
+	case audit.JoinToken:
+		token, ok := s.nodes.Token(object.ID)
+		if !ok {
+			return held{object: object}, nil
+		}
+		secret, token.Hash = token.Hash, ""
+		value = token
+	case audit.ClusterCA:
+		authority := s.nodes.Roster().Authority
+		if authority.SealedKey == "" {
+			return held{object: object}, nil
+		}
+		secret = authority.SealedKey
+		value = authorityValue{object.ID, nodes.Fingerprint(authority.Certificate)}
 	default:
 		return held{}, fmt.Errorf("the audit history does not know the kind of object %q", object.Kind)
 	}
@@ -652,4 +683,14 @@ type queryLogValue struct {
 type auditRetentionValue struct {
 	ID string `json:"id"`
 	settings.AuditRetention
+}
+
+type nodeValue struct {
+	ID       string    `json:"id"`
+	JoinedAt time.Time `json:"joined_at"`
+}
+
+type authorityValue struct {
+	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
 }

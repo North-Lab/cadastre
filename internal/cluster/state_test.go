@@ -46,7 +46,7 @@ func open(t *testing.T, dataDir string, encryptionKey byte) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := Open(dataDir, "node-1", secrets, events.NewStream(), slog.New(slog.DiscardHandler))
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: secrets, Events: events.NewStream(), Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

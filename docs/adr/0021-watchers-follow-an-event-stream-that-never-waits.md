@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [events, metrics, logging, audit, raft]
-related: ["#21", "#23", "cadastre/adr/0018-forwarding-rules-name-upstreams", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change"]
+related: ["#21", "#22", "#23", "cadastre/adr/0018-forwarding-rules-name-upstreams", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0006-iac-native", "cadastre/adr/0008-no-in-process-plugins", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
 supersedes: []
 ---
 
@@ -36,6 +36,7 @@ What happens in a node goes into one stream of events inside the process: each a
 
 ## Consequences
 
-- A node that gets a snapshot from the leader instead of single changes publishes nothing about what is in it. That cannot happen in a cluster of one. Joining nodes (#22) can bring it about, and webhooks must then decide whether the gap matters.
-- The changes on disk at a start are not only those that the node published before. Once nodes can join, a follower can stop with changes on disk that the cluster had not committed yet. When they are committed after the restart, the node applies them without an event. The leader can also replace them with other changes at the same indexes, and those are no events on this node either. No metric counts this. A cluster of one has only the case of a crash, above. Working out something better, such as remembering on disk which change was published last, is for #23.
+- A node that gets a snapshot from the leader instead of single changes publishes nothing about what is in it. A node that joins or was off for long can get one (ADR 0019). Webhooks must decide whether the gap matters.
+- A node that joins and gets single changes publishes each of them, also those from long before. They are new to that node, so its counters start with the cluster's past.
+- The changes on disk at a start are not only those that the node published before. A follower can stop with changes on disk that the cluster had not committed yet. When they are committed after the restart, the node applies them without an event. The leader can also replace them with other changes at the same indexes, and those are no events on this node either. No metric counts this. A cluster of one has only the case of a crash, above. Working out something better, such as remembering on disk which change was published last, is for #23.
 - `prometheus/client_golang` is a dependency. It also provides the metrics of the Go runtime and the process.

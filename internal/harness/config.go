@@ -74,6 +74,11 @@ func (c *Config) Set(name string, value any) {
 	table[key] = value
 }
 
+func (c *Config) Get(name string) any {
+	table, key := c.locate(name)
+	return table[key]
+}
+
 func (c *Config) Unset(name string) {
 	table, key := c.locate(name)
 	delete(table, key)

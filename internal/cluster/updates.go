@@ -112,6 +112,11 @@ func (n *Node) secretOf(key updatekeys.Key) ([]byte, error) {
 
 // checkSecrets finds a secret that this node cannot decrypt.
 func (n *Node) checkSecrets() error {
+	if authority := n.state.nodes.Roster().Authority; authority.SealedKey != "" {
+		if _, err := authorityKey(authority, n.secrets); err != nil {
+			return err
+		}
+	}
 	for _, key := range n.state.updateKeys.Keys() {
 		if _, err := n.secretOf(key); err != nil {
 			return err

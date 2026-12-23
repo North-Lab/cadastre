@@ -103,7 +103,7 @@ components:
           description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
           type: string
         route:
-          description: "The way the request came in: api, or dns-update for a signed DNS update. Later versions have more routes."
+          description: "The way the request came in: api, dns-update for a signed DNS update, or join for a node that joined the cluster. Later versions have more routes."
           examples:
             - api
           type: string
@@ -147,7 +147,7 @@ components:
         id:
           type: string
         kind:
-          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+          description: zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
           examples:
             - record-set
           type: string
@@ -535,6 +535,23 @@ components:
         - role
         - expires_at
       type: object
+    CreatedJoinToken:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the token no longer works.
+          format: date-time
+          type: string
+        id:
+          type: string
+        value:
+          description: The secret to give to cadastre join on the new node. No other request shows it, and Cadastre keeps only its hash.
+          type: string
+      required:
+        - value
+        - id
+        - expires_at
+      type: object
     CreatedSession:
       additionalProperties: false
       properties:
@@ -867,6 +884,40 @@ components:
         - issuer
         - client_id
       type: object
+    JoinToken:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the token no longer works.
+          format: date-time
+          type: string
+        id:
+          type: string
+      required:
+        - id
+        - expires_at
+      type: object
+    JoinTokenList:
+      additionalProperties: false
+      properties:
+        join_tokens:
+          items:
+            $ref: "#/components/schemas/JoinToken"
+          type: array
+      required:
+        - join_tokens
+      type: object
+    JoinTokenSettings:
+      additionalProperties: false
+      properties:
+        valid_minutes:
+          default: 60
+          description: How long the token can be used, in minutes.
+          format: int32
+          maximum: 1440
+          minimum: 1
+          type: integer
+      type: object
     Login:
       additionalProperties: false
       properties:
@@ -1000,6 +1051,40 @@ components:
         - name
         - zones
       type: object
+    Node:
+      additionalProperties: false
+      properties:
+        address:
+          description: Where the other nodes reach it. Absent for a node that has not started since it joined, and for one without a cluster.address.
+          examples:
+            - 192.0.2.2:8444
+          type: string
+        id:
+          description: The node.id of its bootstrap file.
+          examples:
+            - dns-2
+          type: string
+        state:
+          description: A joined node has used its join token and has not started yet. One that is catching up does not answer yet. An active node counts for the quorum, whether it can be reached now or not.
+          enum:
+            - joined
+            - catching-up
+            - active
+          type: string
+      required:
+        - id
+        - state
+      type: object
+    NodeList:
+      additionalProperties: false
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/Node"
+          type: array
+      required:
+        - nodes
+      type: object
     NodeStatus:
       additionalProperties: false
       properties:
@@ -1012,7 +1097,7 @@ components:
       additionalProperties: false
       properties:
         kind:
-          description: "What the owner is: emergency-admin, api-token, update-key or person. Later versions have more kinds."
+          description: "What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID. Later versions have more kinds."
           examples:
             - api-token
           type: string
@@ -4908,6 +4993,181 @@ paths:
       summary: Become the identity provider's owner
       tags:
         - Logging in
+  /v1/join-tokens:
+    get:
+      description: Leaves out those that were used or have expired.
+      operationId: list-join-tokens
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinTokenList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The join tokens that can still be used
+      tags:
+        - Nodes
+    post:
+      description: Lets one new node into the cluster, once. Only this answer has the token's value. Each request makes another token. It is a conflict if the node has no cluster.address in its bootstrap file.
+      operationId: create-join-token
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinTokenSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedJoinToken"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Create a join token
+      tags:
+        - Nodes
+  /v1/join-tokens/{join_token_id}:
+    delete:
+      description: The token stops working at once. Any admin can delete it, because join tokens have no owner.
+      operationId: delete-join-token
+      parameters:
+        - in: path
+          name: join_token_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Delete a join token
+      tags:
+        - Nodes
   /v1/login:
     get:
       operationId: get-login
@@ -5331,6 +5591,121 @@ paths:
       summary: Become a network's owner
       tags:
         - Networks
+  /v1/nodes:
+    get:
+      operationId: list-nodes
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Every node of the cluster
+      tags:
+        - Nodes
+  /v1/nodes/{node_id}:
+    delete:
+      description: The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+      operationId: remove-node
+      parameters:
+        - in: path
+          name: node_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Remove a node from the cluster
+      tags:
+        - Nodes
   /v1/query-log:
     delete:
       description: By default, no query is logged.
