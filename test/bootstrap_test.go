@@ -64,6 +64,7 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		"cluster address with a name": {set("cluster.address", "localhost:8444"), "cluster.address", "is not the IP address and port"},
 		"cluster address for all":     {set("cluster.address", "0.0.0.0:8444"), "cluster.address", "is not the IP address and port"},
 		"cluster address on a link":   {set("cluster.address", "[fe80::1%eth0]:8444"), "cluster.address", "is not the IP address and port"},
+		"virtual IP interface name":   {set("virtual_ip.interface", "eth0/1"), "virtual_ip.interface", "is not the name of a network interface"},
 		"no snapshot directory":       {set("snapshots", map[string]any{}), "snapshots.directory", "required"},
 		"relative snapshot directory": {set("snapshots.directory", "snapshots"), "snapshots.directory", "not an absolute path"},
 		"snapshots in data_dir":       {func(_ *testing.T, c *harness.Config) { c.Set("snapshots.directory", c.Path("data/snapshots")) }, "snapshots.directory", "must not be in data_dir"},

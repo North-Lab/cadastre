@@ -4,10 +4,15 @@
 version: 1
 environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
+  # nsd is the server that ours is compared with. iproute2 splits the network between
+  # nodes, and gives those that share a virtual IP a network. nftables breaks the DNS of
+  # the one that holds it.
   # Java runs TLC, for the check model.
-  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, openjdk-25-default-jvm-headless]
+  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables, nsd, openjdk-25-default-jvm-headless]
   vars:
     TMPDIR: /var/tmp
+    # The tests that split networks and fill disks fail without root instead of being skipped.
+    CADASTRE_TEST_AS_ROOT: "1"
     # Use the packaged Go; never download a toolchain go.mod might ask for.
     GOTOOLCHAIN: local
     GOPATH: /var/tmp/go
@@ -25,7 +30,9 @@ checks:
     description: All Go tests, including those that start the real binary and use it over the network and with OpenTofu, but not those of dns-tools.
     timeout: 20m
     network: *goproxy
-    cmd: [go, test, -skip, "^Test(ExternalDNS|HashicorpDNS)", ./...]
+    # Most tests with real nodes wait, so more of them than there are CPUs run at once.
+    # Go's own limit for a package is 10 minutes.
+    cmd: [go, test, -parallel, "4", -timeout, 15m, -skip, "^Test(ExternalDNS|HashicorpDNS)", ./...]
   dns-tools:
     description: The released external-dns and hashicorp/dns provider, at the versions in internal/harness/released/go.mod, work with the real binary.
     timeout: 20m

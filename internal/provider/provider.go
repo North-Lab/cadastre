@@ -164,6 +164,7 @@ func (cadastre) Resources(context.Context) []func() resource.Resource {
 		func() resource.Resource { return &defaultFilteringPolicyResource{} },
 		func() resource.Resource { return &tokenResource{} },
 		newUpdateKeyResource,
+		newVirtualIPResource,
 		func() resource.Resource { return &identityProviderResource{} },
 	}
 }

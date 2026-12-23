@@ -343,10 +343,10 @@ HandOver(l, m) ==
     /\ log' = [log EXCEPT ![m] = InTerm(State(log[m]), term + 1)]
     /\ UNCHANGED <<known, number, stage, up, asks, works, wanted>>
 
-\* checkQuorumWithout, and the comparison of the terms before and after it.
+\* The Barrier, checkQuorumWithout, and the comparison of the terms before and after it.
 CheckRemove(w) ==
     /\ w.kind = "remove" /\ w.step = "check"
-    /\ leader = w.at
+    /\ Leads(w.at) /\ known[w.at].length = log[w.at].length
     /\ works' = (works \ {w}) \cup
          (IF term = w.term /\ CanRemove(w.at, w.id) /\ Majority(Reached(w.at, w.id), Others(w.at, w.id))
           THEN {[w EXCEPT !.step = "drop", !.reached = Reached(w.at, w.id)]} ELSE {})

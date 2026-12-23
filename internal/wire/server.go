@@ -13,8 +13,8 @@ import (
 	"codeberg.org/miekg/dns"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
-	"golang.org/x/net/netutil"
 
+	"github.com/North-Lab/cadastre/internal/bounded"
 	"github.com/North-Lab/cadastre/internal/logs"
 )
 
@@ -25,11 +25,10 @@ const (
 	// What fits in one IPv4 packet with its headers.
 	maxUDPPayload = 65507
 	// Queries wait here while the node is busy for a moment. The system can allow less.
-	udpReceiveBuffer  = 1 << 20
-	maxTCPConnections = 512
-	tcpReadTimeout    = 5 * time.Second
-	tcpIdleTimeout    = 10 * time.Second
-	portAttempts      = 20
+	udpReceiveBuffer = 1 << 20
+	tcpReadTimeout   = 5 * time.Second
+	tcpIdleTimeout   = 10 * time.Second
+	portAttempts     = 20
 )
 
 type Code uint16
@@ -39,6 +38,7 @@ const (
 	FormatError      = Code(dns.RcodeFormatError)
 	ServerFailure    = Code(dns.RcodeServerFailure)
 	NameError        = Code(dns.RcodeNameError)
+	NotImplemented   = Code(dns.RcodeNotImplemented)
 	Refused          = Code(dns.RcodeRefused)
 	NameTooLong      = Code(dns.RcodeYXDomain)
 	NameInUse        = Code(dns.RcodeYXDomain)
@@ -144,6 +144,9 @@ func listen(address netip.AddrPort) (*Listener, error) {
 
 func (l *Listener) Addr() string { return l.tcp.Addr().String() }
 
+// AddrPort is the same as Addr. A wildcard address for both IPv4 and IPv6 is [::].
+func (l *Listener) AddrPort() netip.AddrPort { return l.tcp.Addr().(*net.TCPAddr).AddrPort() }
+
 // Close releases an address that is not being served.
 func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 
@@ -211,7 +214,9 @@ func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
 
 func (s *server) overTCP(listener net.Listener) *dns.Server {
 	server := s.forLibrary()
-	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
+	// halfCloseConn limits how many queries are in progress instead.
+	server.MaxTCPQueries = -1
+	server.Listener = halfCloseListener{bounded.NewListener(listener, s.log)}
 	return server
 }
 
@@ -228,6 +233,14 @@ func (s *server) forLibrary() *dns.Server {
 // accept sees each message when the library has decoded no more than its
 // question, and before anything has used that.
 func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
+	action := s.judge(m)
+	if action == dns.MsgReject || action == dns.MsgRejectNotImplemented {
+		m.UDPSize = ednsSize(m)
+	}
+	return action
+}
+
+func (s *server) judge(m *dns.Msg) dns.MsgAcceptAction {
 	if m.Response {
 		return dns.MsgIgnore
 	}
@@ -264,8 +277,11 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		}
 	}()
 	received := time.Now()
+	if stream, ok := streamOf(w); ok {
+		defer stream.serve()()
+	}
 	if err := m.Unpack(); err != nil {
-		m.UDPSize = 0
+		m.UDPSize = ednsSize(m)
 		m.Security = false
 		s.reply(w, m, received, queryOf(w, m), Response{Code: FormatError, Reason: Malformed}, dns.MinMsgSize)
 		return
@@ -286,6 +302,9 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		return
 	}
 	q := queryOf(w, m)
+	// Only the question counts. The rest can take many times the message's own size
+	// while the answer waits for an upstream.
+	m.Answer, m.Ns, m.Extra, m.Pseudo = nil, nil, nil, nil
 	s.reply(w, m, received, q, s.answer(m, q), limit)
 }
 
@@ -313,11 +332,27 @@ func queryOf(w dns.ResponseWriter, m *dns.Msg) Query {
 	return q
 }
 
+// streamOf returns the connection of a message that came over TCP.
+func streamOf(w dns.ResponseWriter) (*halfCloseConn, bool) {
+	stream, ok := w.Conn().(*halfCloseConn)
+	return stream, ok
+}
+
 func questionType(question dns.RR) Type {
 	if unknown, ok := question.(*dns.RFC3597); ok {
 		return Type(unknown.RRType)
 	}
 	return Type(dns.RRToType(question))
+}
+
+// ednsSize is the UDPSize of the reply to a message that the library has not decoded.
+// Without an OPT record, the reply would say that we do not know EDNS (RFC 6891,
+// section 7).
+func ednsSize(m *dns.Msg) uint16 {
+	if usesEDNS(m.Data[dns.MsgPrefixSize:]) {
+		return udpQuerySize
+	}
+	return 0
 }
 
 // becomeResponse turns a request into the start of its response, because the
@@ -328,13 +363,20 @@ func becomeResponse(m *dns.Msg) {
 	m.Truncated = false
 	m.Zero = false
 	m.CompactAnswers, m.Delegation, m.Flags, m.Version = false, false, 0, 0
-	m.Pseudo = nil
+	m.Answer, m.Ns, m.Extra, m.Pseudo = nil, nil, nil, nil
 }
 
 func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, received time.Time, q Query, response Response, limit int) {
 	isQuery := m.Opcode == dns.OpcodeQuery
-	response, err := s.pack(m, response, limit)
+	becomeResponse(m)
 	took := time.Since(received)
+	if stream, ok := streamOf(w); ok {
+		defer stream.startReply()()
+	}
+	// The wait for a client that does not read is not part of the time that it took.
+	packing := time.Now()
+	response, err := s.pack(m, response, limit)
+	took += time.Since(packing)
 	if err != nil {
 		s.logUnpackable(m, err)
 	} else {
@@ -349,7 +391,6 @@ func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, received time.Time, q Q
 // message has, which is a failure if the wanted one cannot be packed.
 func (s *server) pack(m *dns.Msg, response Response, limit int) (Response, error) {
 	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
-	becomeResponse(m)
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()

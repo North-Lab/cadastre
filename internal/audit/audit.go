@@ -60,6 +60,7 @@ const (
 	SnapshotSchedule       Kind = "snapshot-schedule"
 	APIToken               Kind = "api-token"
 	UpdateKey              Kind = "update-key"
+	VirtualIP              Kind = "virtual-ip"
 	IdentityProvider       Kind = "identity-provider"
 	Session                Kind = "session"
 	Node                   Kind = "node"

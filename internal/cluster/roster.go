@@ -31,7 +31,7 @@ type savedRoster struct {
 }
 
 // readRoster returns nil if the cluster has never had an authority.
-func readRoster(store *raftboltdb.BoltStore) (*savedRoster, error) {
+func readRoster(store *store) (*savedRoster, error) {
 	encoded, err := store.Get(rosterKey)
 	if errors.Is(err, raftboltdb.ErrKeyNotFound) {
 		return nil, nil
@@ -46,7 +46,7 @@ func readRoster(store *raftboltdb.BoltStore) (*savedRoster, error) {
 	return &saved, nil
 }
 
-func (r *savedRoster) write(store *raftboltdb.BoltStore) error {
+func (r *savedRoster) write(store *store) error {
 	encoded, err := json.Marshal(r)
 	if err != nil {
 		return err

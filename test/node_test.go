@@ -80,7 +80,7 @@ func TestStatusShowsAClusterOfOneAndSurvivesARestart(t *testing.T) {
 	node := harness.Start(t, config)
 
 	leader := "dns-1"
-	want := client.Status{NodeId: "dns-1", LeaderId: &leader, Nodes: []client.NodeStatus{{Id: "dns-1"}}}
+	want := client.Status{NodeId: "dns-1", LeaderId: &leader, Quorum: true, Nodes: []client.NodeStatus{{Id: "dns-1"}}}
 	if got := status(t, node); !reflect.DeepEqual(got, want) {
 		t.Fatalf("status %+v, want %+v", got, want)
 	}

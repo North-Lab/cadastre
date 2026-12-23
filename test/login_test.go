@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,6 +92,31 @@ func (c *commandLine) sessionFile() string {
 	return filepath.Join(c.home, ".config", "cadastre", "session.json")
 }
 
+func TestCommandLineShowsThatTheQuorumIsLost(t *testing.T) {
+	t.Parallel()
+	provider := harness.NewIdentityProvider(t)
+	var configs []*harness.Config
+	for _, id := range []string{"node-1", "node-2"} {
+		config := harness.NewClusterConfig(t, id)
+		config.Env = provider.Trust()
+		configs = append(configs, config)
+	}
+	nodes := harness.StartClusterOf(t, configs...)
+	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(
+		nodes[0].AdminClient().CreateIdentityProviderWithResponse(t.Context(), mapping(provider)))
+	joe := newCommandLine(t, nodes[0], provider)
+	if got := joe.login(joe.approveAs(claims{"sub": "stable-id", "groups": []string{"dns_admins"}})); got.Code != 0 {
+		t.Fatalf("the login gave %+v", got)
+	}
+	nodes[1].Kill()
+	harness.Eventually(t, func() error {
+		if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, "Quorum:   no\n") || !strings.Contains(got.Stdout, "Leader:   none\n") {
+			return fmt.Errorf("with one of two nodes, the status is %+v", got)
+		}
+		return nil
+	})
+}
+
 func TestSomeoneLogsInUsesTheCommandLineAndLogsOut(t *testing.T) {
 	t.Parallel()
 	node, provider := startWithIdentityProvider(t)
@@ -122,7 +148,7 @@ func TestSomeoneLogsInUsesTheCommandLineAndLogsOut(t *testing.T) {
 
 	// The session remembers the node, so nothing else needs to be set.
 	joe.env = append(provider.Trust(), "HOME="+joe.home)
-	if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, "node-1") || !strings.Contains(got.Stdout, "stable-id") || strings.Contains(got.Stdout, saved.Value) {
+	if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, "node-1") || !strings.Contains(got.Stdout, "Quorum:   yes\n") || !strings.Contains(got.Stdout, "stable-id") || strings.Contains(got.Stdout, saved.Value) {
 		t.Errorf("the status is %+v", got)
 	}
 	if got := joe.run("logout"); got.Code != 0 {

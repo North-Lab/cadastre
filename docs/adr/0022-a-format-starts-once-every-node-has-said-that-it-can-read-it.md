@@ -43,9 +43,9 @@ The log is what counts, and not what the node has applied. A leader that was jus
 
 ## Going back
 
-Until the format starts, a node can go back to the previous version: nothing on its disk is new. Once it is ready, no start can leave it behind. After the start, the way back is `cadastre restore` with the snapshot, into a new cluster (#24).
+Until the format starts, a node can go back to the previous version: nothing on its disk is new. Once it is ready, no start can leave it behind. After the start, the way back is `cadastre restore` with the snapshot, into a new cluster (ADR 0025).
 
-A node without a leader can answer from its last known state before it is ready in this sense (#23). A start can still leave that one behind.
+A node without a leader can answer from its last known state before it is ready in this sense (ADR 0023). A start can still leave that one behind.
 
 ## What the model found
 

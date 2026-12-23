@@ -128,7 +128,7 @@ func serveTCP(listener net.Listener, respond func(packet []byte) []byte) {
 				return
 			}
 			if response := respond(query); response != nil {
-				connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(response))), response...))
+				connection.Write(framed(response))
 			}
 		}()
 	}

@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, storage, raft]
-related: []
+related: ["cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state"]
 supersedes: []
 ---
 
@@ -23,7 +23,7 @@ Raft names a leader before the changes on disk are in memory, and an answer from
 
 A leader is ready when a Raft barrier passes. Any other node asks the leader how far the log is committed, because a node that is behind does not know it, and is ready once it has applied that much.
 
-A node that restarts without quorum cannot do either, so it waits. Losing nodes (#23) must replace that, because such a node should answer from the last state it knows was committed. Raft can restore that by itself (`RestoreCommittedLogs`), but only from a log store that records the commit index, and `raft-boltdb` does not. Until one does, such a node cannot tell committed changes on disk from uncommitted ones.
+A node that restarts without quorum cannot do either. It answers from the last state that it knows was committed (ADR 0023).
 
 ## A change that a node cannot read
 
@@ -32,6 +32,8 @@ A node on an older version can meet a committed change that it does not know. Sk
 A field that a node does not know, in a change or in a snapshot, counts as one that it cannot read, because ignoring it would lose what the newer version meant by it. A zone whose `overlay` is ignored, for example, would deny every public name that it does not hold. So a new field stops older nodes as a new operation does, but only when it is written: leave it out of the JSON (`omitempty`) while it has the value that older versions assume. A field that was ever stored must stay known, even once nothing uses it.
 
 The node that wrote a change checked it first. So a committed change of any kind (to a zone, a record set, an API token, an update key, a DNS update, the identity provider, a session or a setting, which is an upstream, a forwarding rule, client access, stale answers or audit retention) that fails those checks, such as one with an unknown record type or role, or an invalid value, is also one that this version cannot read. Making a check stricter would therefore stop every node that has an older change on disk which now fails it, so later versions must accept whatever an earlier one accepted.
+
+There is one exception, made before the first release, when no node ran anywhere and so none could have such a change. `DELEG` and `DELEGPARAM` could be stored at first, and are now refused everywhere, also in the log and in snapshots. The DNS library still has the private numbers of a draft for them, 65432 and 65433, and not those that IANA assigned, 61440 and 54. Records stored now would be served under the wrong type, which would be worse to undo later. They can be stored once the library has the assigned numbers.
 
 At a start, such a node never becomes ready, and `cadastre serve` stops with an error. A node that was already ready keeps answering DNS from its last known state, and refuses zone requests. A complete snapshot from its leader, or a version that knows the change, puts it right.
 

@@ -54,7 +54,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required except `metrics.listen`, `cluster.address` and `snapshots.directory`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `metrics.listen`, `cluster.address`, `virtual_ip.interface` and `snapshots.directory`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -66,6 +66,7 @@ Every setting is required except `metrics.listen`, `cluster.address` and `snapsh
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
 | `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
+| `virtual_ip.interface` | The network interface, such as `eth0`, on which this node can hold a [virtual IP](#share-a-virtual-ip). Without it, the node holds none. |
 | `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
@@ -127,7 +128,87 @@ Removing a node does not protect against someone who has stolen its disk with th
 
 **Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
 
-**Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
+## When nodes fail
+
+**When one of three nodes is lost,** the other two go on. If it was the leader, a change waits a few seconds until they have another one. You need not do anything. When the node comes back, it catches up by itself. An answer of 503 that says that a change may have been made or not is for one that was under way at that moment: read the object, and send the change again if it is not there.
+
+**Without quorum,** which is when a node reaches too few others or too few of them can take changes, it keeps answering from its last known state, and refuses changes with 503. `/v1/status` then has `"quorum": false`, [`cadastre_node_has_quorum`](#metrics) is 0, and the log has `this node has no quorum`. That is also so after a restart: the node waits 5 seconds for the others, and then answers. Only a node that has just joined, and never had the whole state, waits until it reaches the leader.
+
+While a node is cut off, it does not hear what the others change. So it can give old answers, and accept an API token that was revoked or a session that was ended, until it is back or they expire. Nobody can change anything with them there, only read. If a token has leaked and that matters, stop the node.
+
+**After a split of the network** the larger side goes on, and the smaller one is without quorum. When they are together again, the smaller side gets what it missed. No change that was acknowledged is lost.
+
+**Replace a dead node** while the others run. [Remove it](#run-three-nodes) through one of them, then join a new one with a new token. It can have the same `node.id`, with an empty `data_dir`. Do that soon, because with two nodes left, both are needed for changes.
+
+**A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one. If too few nodes with room are left, only the leader reports that there is no quorum, once a change has waited 10 seconds. The others still report one, because they reach the leader, so ask every node.
+
+**Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what). A node whose clock is off by more than about 5 minutes refuses signed DNS updates and zone transfers with [`BADTIME`](#let-dns-software-change-records), so a tool such as external-dns stops working through it. With more than a month between them, the nodes refuse each other. So keep the clocks right with NTP.
+
+## Share a virtual IP
+
+A virtual IP is one address for clients that always leads to a node that answers. One node holds it. When that node is lost, or its DNS stops answering, another takes the address, and clients get answers again within 3 seconds. This works without quorum, down to the last node. The nodes must share one network segment, such as a VLAN, and run on Linux.
+
+1. Choose a free address in the subnet of the nodes, outside every DHCP range. No machine may have it as its own.
+2. Name the network interface for it in the [bootstrap file](#the-bootstrap-file) of each node, and restart them one at a time. It can differ between nodes. A node without it never holds the address:
+
+   ```toml
+   [virtual_ip]
+   interface = "eth0"
+   ```
+
+3. Give `cadastre serve` the capabilities `CAP_NET_ADMIN`, to add the address, and `CAP_NET_RAW`, for VRRP. As root it has them. In a systemd unit that runs it as another user:
+
+   ```ini
+   AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
+   ```
+
+4. Let IP protocol 112, which is VRRP, through any firewall between the nodes, in both directions. With `nft`, that is `ip protocol 112 accept` and `ip6 nexthdr 112 accept`.
+5. Create the virtual IP, and give its address to your clients as their DNS server:
+
+   ```sh
+   curl --user admin --json '{"name": "lan", "address": "192.0.2.53", "virtual_router_id": 53}' https://dns-1.example.com:8443/v1/virtual-ips
+   ```
+
+For IPv4 and IPv6, create two. A second DNS server in the clients' settings is not needed.
+
+| Setting | Meaning |
+|---|---|
+| `name` | What you call it. |
+| `address` | One IPv4 or IPv6 address. Link-local ones are refused. |
+| `virtual_router_id` | A number from 1 to 255 that nothing else on the segment uses for VRRP. Routers and keepalived often have 1 or 51. An IPv4 and an IPv6 address can share one. |
+| `node_addresses` | The own address of every node on that interface, this one included, all of the same kind as `address`. Set it where the network does not carry multicast, as in many clouds. It is empty at first, and the nodes then find each other by multicast. Add a new node here before it can take part. |
+| `preferred_nodes` | The IDs of up to 10 nodes that should hold the address, the most preferred first. It is empty at first, and the address then stays where it is until its holder stops. |
+| `take_back_after` | For how many seconds, from 1 to 86400, a more preferred node must have worked without a fault before it takes the address back. 300 at first. |
+
+A `PUT` with another `address`, `virtual_router_id` or `node_addresses` starts a new election, during which nobody holds the address for about 2 seconds. The other settings change without one.
+
+**Which node holds it?** Each node knows only about itself, so ask each one:
+
+```sh
+curl --user admin https://dns-1.example.com:8443/v1/virtual-ip-status
+```
+
+| `state` | Meaning |
+|---|---|
+| `holding` | This node has the address. |
+| `ready` | It takes the address when the holder stops. A `problem` here says why other nodes come before it. |
+| `unable` | It cannot, and `problem` says why. It still answers DNS on its own addresses. |
+
+**When the address moves.** Each node asks its own DNS four times a second for a name that it never forwards. After three failures it gives the address up. An upstream that is down is no reason to move, because it is down for the other nodes too. A holder that was killed or is stuck loses the address by itself after about 2 seconds, because the kernel removes it. A node that is stopped with SIGTERM hands it over at once, so an upgrade of one node at a time costs clients well under a second.
+
+**An unstable node** does not make the address bounce. Nobody takes it back from a node that works, except a more preferred one after `take_back_after`, and every fault starts that time again.
+
+**A node whose replicated state stopped,** because it met a [change it cannot read](#logs), still answers DNS, but from old zones and settings. So any node whose state works takes the address from it within about 2 seconds, without waiting for `take_back_after`. If no other node can hold the address, it keeps or takes it. `/v1/virtual-ip-status` still answers there, with the reason in `problem`, but only for the emergency admin, because the node can no longer check tokens and sessions. A node that only lacks quorum counts as working.
+
+Such a node goes by the settings that it last knew. It notices a new `virtual_router_id`, and still leaves the address to a node that works. But it can hold a virtual IP that was deleted or given another `address` since, and with other `node_addresses` it may not hear the node that has the address. So run the newer version on it before you change these, or stop it.
+
+**If the network splits,** each side has a holder and answers. When it is whole again, the holder that lost the cluster's leader gives way. In a cluster of two, both lose the leader, so either can.
+
+**`dns.listen`** needs no change. If it has only certain addresses, the node also listens on the virtual IP, at the same ports, for as long as it holds it.
+
+**Security.** VRRP version 3 has no authentication, so any machine on the segment can claim the address, as it can with ARP. Packets from other segments are ignored.
+
+The virtual IP uses the MAC address of its holder's interface, and the holder announces each move with ARP or neighbor discovery. A switch or hypervisor that lets a machine use only its assigned IP addresses must allow the virtual IP on every node.
 
 ## The encryption key
 
@@ -173,7 +254,7 @@ time() - cadastre_snapshot_scheduled_timestamp_seconds > 2 * 24 * 3600
 
 Restoring makes a new cluster of one node, which others can then join. Use it when the whole cluster is lost, or to go back to an earlier state. If only one node is lost, [join another](#run-three-nodes) instead.
 
-1. Stop every node of the old cluster that still runs. They cannot connect to the new one, but they would go on answering DNS from the old state.
+1. Stop every node of the old cluster that still runs. They cannot connect to the new one, but they would go on answering DNS from the old state, and could keep a [virtual IP](#share-a-virtual-ip) from it.
 2. Write a [bootstrap file](#the-bootstrap-file), or take that of an old node. `encryption_key_file` must have the key of the old cluster. `data_dir` must be empty or missing, so move an old one away. `node.id` and the addresses can be the old ones or others.
 3. Restore, as the user that the service runs as, and start the node:
 
@@ -185,7 +266,7 @@ Restoring makes a new cluster of one node, which others can then join. Use it wh
    `-bootstrap FILE`, before the snapshot, names a bootstrap file elsewhere.
 4. Empty the `data_dir` of each other node, and [join it](#run-three-nodes) with a new join token.
 
-API tokens, update keys, sessions and the history work as they did when the snapshot was taken. Whatever was changed later is gone, so a token that you revoked after that works again: revoke it once more. The emergency admin's password comes from the bootstrap file. Old join tokens do not work.
+API tokens, update keys, sessions and the history work as they did when the snapshot was taken. Whatever was changed later is gone, so a token that you revoked after that works again: revoke it once more. The emergency admin's password comes from the bootstrap file. Old join tokens do not work. [Virtual IPs](#share-a-virtual-ip) come back with their settings, so if the nodes have other IDs or addresses now, change `preferred_nodes` and `node_addresses`.
 
 Servers that [copied a zone](#let-dns-software-read-a-whole-zone) may have a version from after the snapshot. Restoring raises the serial number of every zone by the seconds since the snapshot and an hour more, so that they fetch the restored one. If the clock is wrong while you restore, or a zone changed more often than once a second, delete their copies.
 
@@ -203,7 +284,7 @@ Replace the certificate and key files. New connections use them at once, with no
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
-`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. `/v1/status` leaves out `leader_id` while there is no leader. Every other request without valid credentials answers 401.
+`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the cluster can make changes, as far as the node knows, and `leader_id` is left out while the node reaches no leader. Every other request without valid credentials answers 401.
 
 ## Create an API token
 
@@ -227,7 +308,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
-**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once, but on a node that is [cut off](#when-nodes-fail) only when that is back. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
 
 ```sh
 curl --user admin -X POST https://dns-1.example.com:8443/v1/api-tokens/TOKEN_ID/takeover
@@ -259,7 +340,7 @@ People log in with an identity provider that speaks OpenID Connect and offers th
    cadastre status
    ```
 
-`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+`cadastre status` shows the node, whether it has a [quorum](#when-nodes-fail), and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
 
 | `cadastre login` flag | Environment variable | Meaning |
 |---|---|---|
@@ -329,6 +410,7 @@ Every other type that holds data works too, such as `LOC`, `OPENPGPKEY`, `SMIMEA
 | `SOA` | The zone's `soa` settings make it. |
 | `RRSIG`, `NSEC`, `NSEC3`, `NSEC3PARAM`, `SIG`, `NXT` | Signing a zone makes them, and Cadastre does not sign its zones. |
 | `ZONEMD` | It is a digest of one version of the zone, and storing it already makes a new version. |
+| `DELEG`, `DELEGPARAM` | They have assigned numbers only since recently, and Cadastre does not know those yet. |
 | `NULL` | RFC 1035 does not allow it in a zone. |
 | `ANY`, `AXFR`, `IXFR` | They only exist in questions. |
 | `OPT`, `TSIG`, `TKEY`, `NXNAME` | They only exist in messages. |
@@ -398,7 +480,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token, an update key or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token, an update key, a virtual IP or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -740,6 +822,23 @@ curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.
 
 Devices often ask over IPv6 from a public address. If yours do, add your network's prefix. `DELETE` on the same address brings the first list back.
 
+## Limits for each client
+
+One client that is broken, slow or hostile cannot use up a node. No setting changes these limits:
+
+| Limit | What happens above it |
+|---|---|
+| 64 open connections from one address, for DNS over TCP, for the API and for the metrics, each counted by itself | The node closes a new one at once, and logs `a client has too many connections, and gets no more`. |
+| 256 open connections from one IPv6 prefix (`/64`), counted the same way, because one machine can use every address in it | The same. |
+| 512 open connections in all, for each address and port of DNS, the API and the metrics | A new one waits until another ends. |
+| 128 connections to the cluster's port that have not shown a certificate yet, for 10 seconds each, and 16 of machines that want to join | The node closes a new one at once. |
+| 16 questions in progress on one DNS connection | The node reads the next one after an answer. |
+| 10 seconds without a question on a DNS connection | The node closes it, as RFC 7766 allows. |
+| 4 seconds for a client to take a DNS answer, or 30 seconds for each part of an API answer | The node closes the connection. |
+| 10 seconds for a client of the API to finish the TLS handshake, and then the header of its request | The node closes the connection. |
+
+All clients behind one router with NAT, or behind one proxy, share an address and so its 64 connections. DNS over UDP needs no connection and has no such limit.
+
 ## Filter by client group
 
 A filtering policy says which names to block, itself or with [blocklists](#subscribe-to-blocklists), a client group says who gets that policy, and a network is an address range with a name, which groups can use:
@@ -912,7 +1011,7 @@ If a zone of the server has the name as a CNAME, `behind` and its target follow,
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, the snapshot schedule, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, the snapshot schedule, networks, client groups, filtering policies, blocklists, API tokens, update keys, virtual IPs and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -1168,6 +1267,17 @@ There is only one, so use one block for it. Deleting it, or changing `issuer` or
 
 Another `zone_id`, name or type replaces a zone or record set. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
 
+**[Virtual IPs](#share-a-virtual-ip)** take `name`, `address` and `virtual_router_id`, all required, and optionally `node_addresses`, `preferred_nodes` and `take_back_after`. The order of `node_addresses` has no meaning, while `preferred_nodes` has the most preferred node first. Each node's network interface stays in its bootstrap file:
+
+```hcl
+resource "cadastre_virtual_ip" "lan" {
+  name              = "lan"
+  address           = "192.0.2.53"
+  virtual_router_id = 53
+  preferred_nodes   = ["dns-1"]
+}
+```
+
 **Take over** an object that has another [owner](#owners) with `takeover = true` on its resource. OpenTofu then takes it over before it changes or deletes it. Without it, such a change is refused:
 
 ```hcl
@@ -1203,9 +1313,10 @@ tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_update_key.external_dns external-dns
 tofu import cadastre_identity_provider.pocket_id identity-provider
+tofu import cadastre_virtual_ip.lan lan
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist, token or update key, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist, token, update key or virtual IP, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. An imported update key has no `secret`, so the next plan shows a change, which sends yours to the node. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
@@ -1220,7 +1331,7 @@ scrape_configs:
       - targets: ["192.0.2.1:9153"]
 ```
 
-Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. No label has a client's address or a name that a client asked for. Upstreams and blocklists have the names that you gave them. Counters start at zero when the node does. Those of `cadastre_changes_total` on a node that has just joined can include older changes of the cluster, which are new to that node.
+Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. The questions with which a node checks its own DNS for a [virtual IP](#share-a-virtual-ip) do not count, and are not in the query log. No label has a client's address or a name that a client asked for. Upstreams, blocklists and virtual IPs have the names that you gave them. Counters start at zero when the node does. Those of `cadastre_changes_total` on a node that has just joined can include older changes of the cluster, which are new to that node.
 
 Two upstreams can have the same server, under two names. A question then counts for the upstream that it was meant for: the default one, or the one that the forwarding rule names. Whether a server is in use concerns both, so `cadastre_upstream_in_use` is the same for them. An upstream with a new name starts new series. The log names the server of an upstream, not its name.
 
@@ -1241,9 +1352,12 @@ Two upstreams can have the same server, under two names. A question then counts 
 | `cadastre_snapshot_scheduled_timestamp_seconds` | When the node took its latest scheduled snapshot. |
 | `cadastre_node_ready` | 1 once the node has loaded its state. |
 | `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
+| `cadastre_node_has_quorum` | 1 while the cluster can make changes, as far as the node knows. It is the `quorum` of `/v1/status`. When [disks are full](#when-nodes-fail), only the leader may know that there is none. |
 | `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
 | `cadastre_raft_has_leader`, `cadastre_cluster_nodes`, `cadastre_raft_term` | Whether the node knows a leader, how many nodes there are, and a number that rises with each election. |
 | `cadastre_raft_commit_index`, `cadastre_raft_applied_index` | The last change that the cluster committed and that the node applied. |
+| `cadastre_virtual_ip_held{virtual_ip}` | 1 if this node holds the [virtual IP](#share-a-virtual-ip). |
+| `cadastre_virtual_ip_able{virtual_ip}` | 1 if this node holds the virtual IP, or could take it if its holder stopped. It is 0 in the state `unable`. |
 | `cadastre_events_lost_total{consumer}` | Events that `metrics` or `query-log` was too slow for. While it rises for `metrics`, the counters are too low. |
 | `cadastre_log_lines_lost_total` | Lines missing in the log, because nothing read standard error fast enough. |
 | `cadastre_build_info{version}` | The version that the node runs. Always 1. |
@@ -1256,6 +1370,15 @@ The share of queries that were blocked, and that the cache answered:
 sum(rate(cadastre_queries_total{reason="blocked"}[5m])) / sum(rate(cadastre_queries_total[5m]))
 sum(rate(cadastre_queries_total{reason="cache"}[5m])) / sum(rate(cadastre_queries_total{reason=~"cache|stale|upstream|upstreams-failed"}[5m]))
 ```
+
+The virtual IPs that no node holds, and those that would have no holder if one more node failed:
+
+```promql
+sum by (virtual_ip) (cadastre_virtual_ip_held) == 0
+sum by (virtual_ip) (cadastre_virtual_ip_able) < 2
+```
+
+During a move the first can be true for a moment, so let an alert wait for a minute.
 
 ### Reasons
 
@@ -1309,4 +1432,4 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 
 ## Logs
 
-The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `the node could not record which changes are committed` means that a write to `data_dir` failed: if the node starts without a quorum before one works again, its answers are older than they need to be. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `this node holds the virtual IP` and `this node no longer holds the virtual IP` say when a [virtual IP](#share-a-virtual-ip) moved, and `this node cannot hold the virtual IP, and still answers DNS on its own addresses` gives the reason. `ignored a VRRP packet` names a machine that uses the same virtual router ID for something else, or sends broken packets, at most once a minute. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version. `the node starts from an older snapshot and its log, because it cannot read a newer one` has the reason in `error`. This is about a snapshot that the node keeps for itself in `data_dir`, not one [that you take](#take-snapshots). If it is from a newer version of Cadastre, run that. Otherwise it is damaged: the node made up for it from its log, but check the disk, which may be failing.

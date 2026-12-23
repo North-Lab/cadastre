@@ -50,7 +50,7 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 	}
 	question := m.Question[0]
 	isIncremental := questionType(question) == TypeIXFR
-	stream, isStream := w.Conn().(*halfCloseConn)
+	stream, isStream := streamOf(w)
 	held, hasSOA := heldSOA(m)
 	switch {
 	case question.Header().Class != dns.ClassINET:
@@ -117,7 +117,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r sign
 		return
 	}
 	// A client that stops reading must not keep the node from stopping.
-	defer context.AfterFunc(ctx, func() { stream.breakOff() })()
+	defer context.AfterFunc(ctx, stream.breakOff)()
 
 	becomeResponse(m)
 	fill(m, Response{Authoritative: true})

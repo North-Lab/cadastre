@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [oidc, access, cli]
-related: ["#20", "#18", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
+related: ["#20", "#18", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state"]
 supersedes: []
 ---
 
@@ -13,7 +13,7 @@ supersedes: []
 
 `cadastre login` asks a node for the issuer and client ID, then runs the OIDC device-code flow with the identity provider itself. It sends the ID token that it gets to the node. The node checks the token with the provider's keys and answers with a session of its own, which works like an API token for 8 hours.
 
-A session is replicated state, stored with only the hash of its value, so every node accepts it and a logout ends it everywhere. The node asks the provider only during a login. Nothing else can fail or wait because the provider is down.
+A session is replicated state, stored with only the hash of its value, so every node accepts it and a logout ends it everywhere. The exception is a node that is cut off from the others: the session still reads there, until the node is back or the session expires (ADR 0023). The node asks the provider only during a login. Nothing else can fail or wait because the provider is down.
 
 - **The client at the provider is a public one.** The command line runs on people's computers, where a client secret would not be secret.
 - **A person is the issuer and the subject**, never a name or an email address, which can move to someone else. The two together own what the person creates (ADR 0013). The session keeps no other personal data.

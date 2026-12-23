@@ -19,7 +19,7 @@ go run ./internal/model -large           # the larger bounds
 
 It needs Java 11 or later. The first run downloads TLC 1.7.4 and checks its SHA-256. `-java` names another Java, and `-memory 12g` gives TLC more memory than 2 GB.
 
-Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones are the code of `nodes.go` as it is, and the others have a repair that it does not have yet ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it.
+Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones show a fault that `nodes.go` has, some of them with a part of the repair so that no other fault comes first. The ones that must pass have the whole repair, which the code does not have yet ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it.
 
 ## Bounds
 
@@ -65,7 +65,7 @@ A **machine** is one data directory. Two machines can have the same node ID, whi
 | `CheckAttend` | `takeIn`: the `Barrier` and the look at the roster |
 | `Add` | `takeIn`: `AddNonvoter`, or `AddVoter` for a node that has caught up |
 | `Want`, `WantOrphan`, `Gone` | Someone asks for a removal until the API no longer lists the node |
-| `Remove`, `CheckRemove` | `removeAsLeader` up to the second look at the term, with `checkQuorumWithout` |
+| `Remove`, `CheckRemove` | `removeAsLeader` up to the second look at the term, with the `Barrier` and `checkQuorumWithout` |
 | `HandOver` | `removeAsLeader` for the leader itself: `LeadershipTransfer` |
 | `Drop` | `dropServer` |
 | `Strike` | `RemoveNode`, with `commitWith` and `proposeAsLeader` |
@@ -82,9 +82,9 @@ A **machine** is one data directory. Two machines can have the same node ID, whi
 | `LeaderReturns` | The cluster gets a leader again, unless too many voters are lost for good |
 | `OneHistory` | Nodes agree on what is committed, so the picture of Raft is sound |
 
-The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted` and `CutFirst` switch rules of the code on and off.
+The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted` and `CutFirst` switch rules on and off. The code has the first and `Unlisted`. The others are the repair.
 
-**Left out:** what is in a token and when it expires, certificates, a node that moves to another address, snapshots, and `CreateJoinToken`, which is a change like any other. A removed machine never stops, which is worse than what happens. A change that would be refused when it is applied is not in the log at all, because it alters nothing. Two leaders that are both to go could pass the lead on for ever, so `Handovers` limits that. `Admit` waits until nobody asks for the removal of that ID any more. In the code, `RemoveNode` asks again for up to 20 seconds and knows only the ID, so it can remove a node that has joined again meanwhile. That breaks no rule, but nobody asked for it.
+**Left out:** what is in a token and when it expires, certificates, a node that moves to another address, snapshots, full disks (such a node is like one that does not run, and a leader that hands over is like one that loses its place), and `CreateJoinToken`, which is a change like any other. A removed machine never stops, which is worse than what happens. A change that would be refused when it is applied is not in the log at all, because it alters nothing. Two leaders that are both to go could pass the lead on for ever, so `Handovers` limits that. `Admit` waits until nobody asks for the removal of that ID any more. In the code, `RemoveNode` asks again for up to 20 seconds and knows only the ID, so it can remove a node that has joined again meanwhile. That breaks no rule, but nobody asked for it.
 
 **Not promised:** a node that gets a vote and is then lost for good can leave too few voters, as any lost voter can. With one or two nodes that stops all changes.
 
@@ -127,18 +127,17 @@ Both models take the log and the election as given. A leader sends its whole log
 | More than half of the voters in a node's own latest list elect it. They refuse a node that is not in theirs or has no vote there, and one with an older log. A node with an empty list votes for anyone. One without a vote in its own list does not stand for election. | `electSelf`, `requestVote`, `runFollower` |
 | A leader that removes a node also tries to send it the entry that does so. That node can be the only other one that gets it. | `startStopReplication`, `replicateTo` |
 | A new leader first commits an empty entry. What `Barrier`, `Apply` or a change of the servers returned after is applied here. | `runLeader`, `runFSM` |
-| `LeadershipTransfer` picks the voter with the most of the log. The leader takes no changes meanwhile, and goes on leading if it fails. If nothing was written since a voter died, that one can be picked, again and again, until something is. The model leaves this out: `HandOver` goes only to a node that can be reached. | `pickServer`, `leaderLoop` |
+| `LeadershipTransfer` picks the voter with the most of the log. The leader takes no changes meanwhile, and goes on leading if it fails. If nothing was written since a voter died, that one can be picked, again and again, until something is. The `Barrier` in `removeAsLeader` writes something, so `HandOver` goes only to a node that can be reached. | `pickServer`, `leaderLoop` |
 
 ## What it found
 
-The code as #22 left it breaks the rules in two ways. All but the last two need **a leader that loses its place and gets it back while one of its removals or attendances is between two steps**. Its checks are then from before another leader's changes, and nothing notices. The last two need **a leader that stops leading just after it wrote a removal**, when only the removed node has got it.
+The code breaks the rules in two ways, also after #23. The first four need **a leader that loses its place and gets it back while one of its removals or attendances is between two steps**. Its checks are then from before another leader's changes, and nothing notices. The last two need **a leader that stops leading just after it wrote a removal**, when only the removed node has got it.
 
 | Configuration | What happens |
 |---|---|
 | `Nodes-found-attend` | `takeIn` adds a node to Raft that was removed after the check |
 | `Nodes-found-voter` | A removal takes a node off the roster although Raft has it again, as a voter |
 | `Nodes-found-quorum` | A removal goes on after another one, and too few voters are left |
-| `Nodes-found-stuck` | A node that only Raft has cannot be removed any more |
 | `Nodes-found-strike` | With `GuardRaft` alone, an old removal still takes a node off the roster that has joined again |
 | `Nodes-found-last-word` | Only the removed node has the entry that removes it. It refuses its vote to the others, whose logs are older, and does not stand for election. Without its vote, two of four nodes are too few once the leader is lost for good |
 | `Nodes-found-behind` | The same with three nodes, all of them alive. The one that is behind refuses its vote to the old leader, because it does not know yet that this one has a vote. The removed node refuses its own to the one that is behind |
@@ -147,9 +146,6 @@ The repair that the other configurations have is not in the code yet:
 
 - **`GuardRaft`:** before its checks, a removal or attendance writes Raft's servers once more, unchanged, with `AddVoter` for the leader itself. It passes the index of that entry as `prevIndex` to the change that follows. Any other change in between has then moved the index, and Raft refuses.
 - **`GuardRoster`:** the entry that takes a node off the roster has the term of the checks. Applying it does nothing if the entry's own term in the log is another one.
-- **`Unlisted`:** a node that Raft has and the roster does not can be removed.
 - **`CutFirst`:** the leader's link refuses Raft to a node before `RemoveServer`, and allows it again if the removal fails. The removed node then never gets the entry.
 
-Reading Raft showed one more, which the model leaves out: `LeadershipTransfer` can pick a dead node, so that removing the leader fails until something is written (above). A `Barrier` before it avoids that.
-
-Once the code has the repair, delete the `found` configurations that it makes pointless, or keep them as `broken` ones.
+Once the code has the repair, rename the `found` configurations to `broken`. They then show what each part is for, as `Nodes-broken-unlisted` does.

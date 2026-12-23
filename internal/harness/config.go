@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,8 +33,18 @@ const (
 type Config struct {
 	Dir string
 	// Env is added to the environment of the node.
-	Env      []string
+	Env []string
+	// Prefix comes before the binary in the command line of the node.
+	Prefix   []string
 	settings map[string]any
+	// binary replaces the one that Main built, if it is not empty.
+	binary string
+	// namespace is the network namespace of the node, if it has one of its own.
+	namespace string
+	// start starts the node's process in another way than usual, if it is not nil.
+	start func(*exec.Cmd) error
+	// dial reaches the node from beside it. It is nil without a namespace.
+	dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 func NewConfig(t testing.TB) *Config {

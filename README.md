@@ -1,6 +1,6 @@
 # Cadastre
 
-> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, takes signed DNS updates for them, sends them by zone transfer, forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, to upstreams that can differ by domain, caches the answers, answers private and other special names itself, and blocks names by client group, with its own entries and with blocklists that it downloads. It has metrics for Prometheus and an optional query log. Several nodes can form a cluster, in which each takes changes and gives the same answers. Nodes take snapshots on a schedule, from which a new cluster can be created.
+> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, takes signed DNS updates for them, sends them by zone transfer, forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, to upstreams that can differ by domain, caches the answers, answers private and other special names itself, and blocks names by client group, with its own entries and with blocklists that it downloads. It has metrics for Prometheus and an optional query log. Several nodes can form a cluster, in which each takes changes and gives the same answers, and share a virtual IP that moves to a node that answers. Nodes take snapshots on a schedule, from which a new cluster can be created.
 
 Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
 
@@ -21,5 +21,6 @@ Public authoritative DNS is not a goal.
 - `docs/fuzzing.md`: how to look for input that breaks a node.
 - `model/`: TLA+ models of how nodes join, leave and are upgraded, and how to check them.
 - `docs/performance.md`: how fast a node is, and how to measure it.
+- `test/differences_test.go`: where Cadastre's answers differ from those of NSD, and why. The test that compares them needs `nsd` on the `PATH`.
 - `api/openapi.yaml`: the API, generated from the code by `go generate ./...`.
 - GitHub Issues: the Spec for the current milestone, and its Tickets.

@@ -274,7 +274,7 @@ func TestConnectionIsUsableDuringAndAfterATransfer(t *testing.T) {
 	if !bytes.Equal(first[:2], together[0].request[:2]) {
 		slices.Reverse(together)
 	}
-	from := io.MultiReader(bytes.NewReader(append(binary.BigEndian.AppendUint16(nil, uint16(len(first))), first...)), connection)
+	from := io.MultiReader(bytes.NewReader(framed(first)), connection)
 	for _, s := range together {
 		requireRecords(t, "one of two transfers", key.readTransfer(t, from, s.request, s.mac), want...)
 	}

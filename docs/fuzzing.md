@@ -28,8 +28,11 @@ To run one failed input again, use the command that the output gives, such as `g
 | `FuzzCanonicalText` | A type and the bytes of a value, as a server sends them | A replay writes it as one line that is not empty. A type that Cadastre stores reads back as the same text, or is marked as one that cannot be written. |
 | `FuzzAnswerFromUpstream` | An upstream's answer | The client and the cache get only records that belong to the question, and the cache counts about the memory that they take. |
 | `FuzzList` | A blocklist file | It is refused, or read within its limits of size, domains and memory, and the same domains are read from every form of list. |
+| `FuzzAdvertisement` | A VRRP packet | It is refused, or read as what the same packet says when it is written again. |
+| `FuzzJoinRequest` | All that a machine without a certificate sends to the cluster's port over one connection, after the TLS handshake | Without a good join token nothing changes and no token is used up. With one, one node joins. |
+| `FuzzChangeFromAnotherNode` | A change that a node of the cluster sends to the leader | It is refused, or every node can apply it, and the state is the same after a restart. |
 
 A new fuzzer needs no registration. Give it these, from `internal/fuzztest`:
 
-- `Errors.Log` as the log of the code under test, and `Errors.Check` after each input. A node recovers from a panic and only logs it, so the fuzzer would not notice.
+- `Errors.Log` as the log of the code under test, and `Errors.Check` after each input. A node recovers from a panic and only logs it, as Go's HTTP server does, so the fuzzer would not notice.
 - `EndIfHung` at the start of each input, because Go does not limit how long one takes. It ends one after 10 seconds, so a run must be longer than that to notice.

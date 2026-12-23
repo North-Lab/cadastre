@@ -4,7 +4,9 @@
 package query
 
 import (
+	"crypto/rand"
 	"net/netip"
+	"strings"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -36,10 +38,26 @@ type Answerer interface {
 	Answer(q wire.Query) wire.Response
 }
 
+// SelfCheck is a name with which a node asks itself whether its DNS works. It takes the
+// same way as any other, but no upstream is asked. Nobody can own a name below
+// invalid (RFC 6761), but a forwarding rule could still send this one away. No client
+// can know it, because these questions are in no metric and in no query log.
+var SelfCheck = wire.Name(strings.ToLower(rand.Text()) + ".self-check.cadastre.invalid.")
+
+type withSelfCheck struct{ Answerer }
+
+func (a withSelfCheck) Answer(q wire.Query) wire.Response {
+	if q.Name == SelfCheck {
+		return wire.Response{Code: wire.NameError}
+	}
+	return a.Answerer.Answer(q)
+}
+
 // Handler answers allowed clients from the local zones first, and then from
 // elsewhere, which knows the special names and asks upstreams for the others, if
 // the filter does not block the name. A local CNAME can lead from one to the other.
 func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
+	elsewhere = withSelfCheck{elsewhere}
 	return func(q wire.Query) wire.Response {
 		if !access.Allows(q.Client) {
 			return wire.Response{Code: wire.Refused, Reason: ClientRefused}
@@ -47,9 +65,15 @@ func Handler(access Access, local zones.Reader, filter Filter, downloads filteri
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
 		}
-		response := wire.Response{Code: wire.Refused, Reason: wire.Unsupported}
-		if q.Type.IsForOneAnswer() {
+		response := wire.Response{Reason: wire.Unsupported}
+		switch {
+		case q.Type.IsForOneAnswer():
 			response = resolve(q, local, filters, elsewhere)
+		case q.Type == wire.TypeAXFR || q.Type == wire.TypeIXFR:
+			response.Code = wire.Refused
+		default:
+			// RFC 8906, section 7. REFUSED would say that we know the type.
+			response.Code = wire.NotImplemented
 		}
 		response.RecursionAvailable = elsewhere.Enabled()
 		return response

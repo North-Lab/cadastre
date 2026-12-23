@@ -19,11 +19,11 @@ Everything every **Node** must agree on: zones, record sets, settings, credentia
 _Avoid_: database, config
 
 **Quorum**:
-More than half of a **Cluster's** **Nodes** in contact with each other. Changes need it; answering queries does not.
+More than half of a **Cluster's** **Nodes** in contact with each other and able to take changes, which one with a full disk is not. Changes need it; answering queries does not.
 _Avoid_: majority
 
 **Bootstrap file**:
-The small local file holding only what a **Node** needs before it can serve its API, and the addresses it listens on.
+The small local file holding only what a **Node** needs before it can serve its API, the addresses it listens on, and the network interface for a **Virtual IP**.
 _Avoid_: config file, settings file
 
 **Roster**:
@@ -49,6 +49,14 @@ _Avoid_: backup job, rotation, retention policy
 **Virtual IP**:
 An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.
 _Avoid_: VIP, floating IP, failover address
+
+**Holder**:
+The **Node** that has a **Virtual IP** now. The Nodes elect it among themselves, without a **Quorum**, and it need not be the **Cluster's** leader.
+_Avoid_: master, active node, owner
+
+**Preferred node**:
+A **Node** that should be the **Holder** of a **Virtual IP** whenever it has worked without a fault for long enough.
+_Avoid_: primary, priority
 
 ### Watching it
 

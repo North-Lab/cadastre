@@ -53,7 +53,9 @@ func TestStepsOfAQuery(t *testing.T) {
 		noUpstream  = answered{wire.Refused, forward.NoUpstream}
 		leadsAway   = answered{wire.Success, forward.NoUpstream}
 		unsupported = answered{wire.Refused, wire.Unsupported}
+		unknown     = answered{wire.NotImplemented, wire.Unsupported}
 		denied      = answered{wire.Refused, query.ClientRefused}
+		selfChecked = answered{code: wire.NameError}
 	)
 	for _, test := range []struct {
 		client     string
@@ -75,10 +77,13 @@ func TestStepsOfAQuery(t *testing.T) {
 		{inside, "home.example.", wire.TypeAXFR, unsupported, unsupported},
 		{inside, "home.example.", wire.TypeIXFR, unsupported, unsupported},
 		{inside, "elsewhere.example.", wire.TypeAXFR, unsupported, unsupported},
-		{inside, "elsewhere.example.", wire.TypeOPT, unsupported, unsupported},
-		{inside, "elsewhere.example.", 249, unsupported, unsupported},
+		{inside, "elsewhere.example.", wire.TypeOPT, unknown, unknown},
+		{inside, "home.example.", 0, unknown, unknown},
+		{inside, "elsewhere.example.", 249, unknown, unknown},
+		{outside, "elsewhere.example.", 249, denied, denied},
 		{outside, "home.example.", wire.TypeSOA, denied, denied},
 		{outside, "elsewhere.example.", wire.TypeA, denied, denied},
+		{inside, query.SelfCheck, wire.TypeA, selfChecked, selfChecked},
 	} {
 		for enabled, want := range map[bool]answered{false: test.alone, true: test.forwarding} {
 			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})

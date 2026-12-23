@@ -24,6 +24,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/updatekeys"
+	"github.com/North-Lab/cadastre/internal/virtualips"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -42,14 +43,15 @@ type replicatedState struct {
 	updateKeys *updatekeys.Store
 	identity   *identity.Store
 	nodes      *nodes.Store
+	virtualIPs *virtualips.Store
 	audit      *audit.Store
-	events     *events.Stream
+	events     *unpublished
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
-	// replayedUntil is the index of the last change that the node had on disk when
-	// it started. Applying those again is no event (ADR 0021).
-	replayedUntil uint64
-	progress      *progress
+	// restoredTo is the last change that the state had before Raft ran, and 0 once Raft
+	// has come that far too.
+	restoredTo uint64
+	progress   *progress
 	// changing is held while the state changes, so that a copy is of one moment.
 	changing sync.Mutex
 	// nodesChanged is called after each change to the nodes. It can be nil.
@@ -60,8 +62,8 @@ func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedStat
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), audit: audit.NewStore(),
-		events: stream, log: log, progress: newProgress(),
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), virtualIPs: virtualips.NewStore(), audit: audit.NewStore(),
+		events: &unpublished{stream: stream}, log: log, progress: newProgress(),
 	}
 }
 
@@ -92,6 +94,7 @@ type logEntry struct {
 	Update     *signedUpdate      `json:"update,omitempty"`
 	Identity   *identity.Change   `json:"identity,omitempty"`
 	Nodes      *nodes.Change      `json:"nodes,omitempty"`
+	VirtualIPs *virtualips.Change `json:"virtual_ips,omitempty"`
 	Login      *login             `json:"login,omitempty"`
 }
 
@@ -110,12 +113,19 @@ type snapshot struct {
 	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
 	Identity   identity.Snapshot   `json:"identity,omitzero"`
 	Nodes      nodes.Snapshot      `json:"nodes,omitzero"`
+	VirtualIPs virtualips.Snapshot `json:"virtual_ips,omitzero"`
 	Audit      audit.Snapshot      `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
 	s.changing.Lock()
 	defer s.changing.Unlock()
+	if log.Index <= s.restoredTo {
+		if log.Index == s.restoredTo {
+			s.restoredTo = 0
+		}
+		return result{err: errUnseen}
+	}
 	applied := s.applyLog(log)
 	s.progress.record(log.Index, applied)
 	return applied
@@ -131,7 +141,7 @@ func (s *replicatedState) applyLog(log *raft.Log) result {
 	if err := s.unreadable(); err != nil {
 		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
-	change, err := s.apply(log.Data, log.Index > s.replayedUntil)
+	change, err := s.apply(log.Data, log.Index)
 	var refusal *problem.Problem
 	if err != nil && !errors.As(err, &refusal) {
 		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
@@ -157,12 +167,12 @@ func decode(from io.Reader, into any) error {
 	return nil
 }
 
-func (s *replicatedState) apply(data []byte, publish bool) (any, error) {
+func (s *replicatedState) apply(data []byte, index uint64) (any, error) {
 	var entry logEntry
 	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
-	return s.applyAndRecord(entry, publish)
+	return s.applyAndRecord(entry, index)
 }
 
 func (s *replicatedState) applyChange(entry logEntry) (any, error) {
@@ -187,6 +197,8 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 	case entry.Nodes != nil:
 		defer s.reportNodes()
 		return s.nodes.Apply(*entry.Nodes, entry.Time)
+	case entry.VirtualIPs != nil:
+		return s.virtualIPs.Apply(entry.Writer, *entry.VirtualIPs)
 	case entry.Login != nil:
 		return nil, nil
 	default:
@@ -219,6 +231,7 @@ func (s *replicatedState) renameOwner(from, to owners.Owner) {
 	s.tokens.RenameOwner(from, to)
 	s.updateKeys.RenameOwner(from, to)
 	s.identity.RenameOwner(from, to)
+	s.virtualIPs.RenameOwner(from, to)
 }
 
 // applyToUpdateKeys lets a key that gets another name keep what it owns.
@@ -278,13 +291,17 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
+	if s.restoredTo != 0 {
+		// Raft would label it with an earlier change, and later apply some twice.
+		return nil, errors.New("Raft has not yet come to the last change that the state has")
+	}
 	return s.current(), nil
 }
 
 func (s *replicatedState) current() snapshot {
 	return snapshot{
 		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
-		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.audit.Snapshot(),
+		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.virtualIPs.Snapshot(), s.audit.Snapshot(),
 	}
 }
 
@@ -295,9 +312,13 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	defer s.changing.Unlock()
 	err := s.restore(from)
 	if err != nil {
-		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
+		s.stop(unreadableSnapshot(err))
 	}
 	return err
+}
+
+func unreadableSnapshot(err error) error {
+	return fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err)
 }
 
 func (s *replicatedState) stop(fault error) {
@@ -321,7 +342,8 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
 	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes)
-	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr); err != nil {
+	replaceVirtualIPs, virtualIPsErr := s.virtualIPs.PrepareRestore(saved.VirtualIPs)
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr, virtualIPsErr); err != nil {
 		return err
 	}
 	replaceZones()
@@ -332,8 +354,10 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	replaceUpdateKeys()
 	replaceIdentity()
 	replaceNodes()
+	replaceVirtualIPs()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
+	s.restoredTo = 0
 	s.reportNodes()
 	return nil
 }
@@ -369,6 +393,8 @@ func (e logEntry) kind() (action string, check func() error, err error) {
 		return string(e.Identity.Operation), e.Identity.Check, nil
 	case e.Nodes != nil:
 		return string(e.Nodes.Operation), e.Nodes.Check, nil
+	case e.VirtualIPs != nil:
+		return string(e.VirtualIPs.Operation), e.VirtualIPs.Check, nil
 	case e.Login != nil:
 		return loginAction, func() error { return nil }, nil
 	default:

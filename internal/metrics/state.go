@@ -11,6 +11,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/forward"
 	"github.com/North-Lab/cadastre/internal/logs"
 	"github.com/North-Lab/cadastre/internal/snapshots"
+	"github.com/North-Lab/cadastre/internal/vrrp"
 )
 
 // Sources are the parts of a node whose state the metrics show.
@@ -21,6 +22,7 @@ type Sources struct {
 	Events     *events.Stream
 	Log        *logs.Writer
 	Version    string
+	VirtualIPs *vrrp.Manager
 }
 
 // state reads its values at each scrape, so that nothing is shown any more about
@@ -41,6 +43,7 @@ var (
 	stateStopped = describe("replicated_state_stopped", "Whether the node met a change that it cannot read, and applies no more.")
 	raftState    = describe("raft_state", "1 for the state that Raft has on this node, and 0 for the others.", "state")
 	raftLeader   = describe("raft_has_leader", "Whether the node knows a leader.")
+	nodeQuorum   = describe("node_has_quorum", "Whether the cluster can make changes, as far as the node knows.")
 	raftTerm     = describe("raft_term", "The current Raft term, which rises with each election.")
 	raftCommit   = describe("raft_commit_index", "The index of the last committed change that the node knows.")
 	raftApplied  = describe("raft_applied_index", "The index of the last change that the node applied.")
@@ -57,6 +60,8 @@ var (
 	listChecked    = describe("blocklist_checked_timestamp_seconds", "When a blocklist was last checked since the node started.", "blocklist")
 	listFailed     = describe("blocklist_check_failed", "Whether the last check of a blocklist failed.", "blocklist")
 
+	virtualIPHeld  = describe("virtual_ip_held", "Whether this node holds a virtual IP.", "virtual_ip")
+	virtualIPAble  = describe("virtual_ip_able", "Whether this node holds a virtual IP or could take it if its holder stopped.", "virtual_ip")
 	snapshotFailed = describe("snapshot_failed", "Whether the last scheduled snapshot of this node failed. Absent without a snapshots.directory.")
 	snapshotTaken  = describe("snapshot_scheduled_timestamp_seconds", "When this node took its latest scheduled snapshot. Absent while it has none.")
 
@@ -83,6 +88,7 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 		gauge(raftState, truth(name == health.State), name)
 	}
 	gauge(raftLeader, truth(health.HasLeader))
+	gauge(nodeQuorum, truth(health.HasQuorum))
 	gauge(raftTerm, float64(health.Term))
 	gauge(raftCommit, float64(health.CommitIndex))
 	gauge(raftApplied, float64(health.AppliedIndex))
@@ -98,6 +104,7 @@ func (s *state) Collect(collected chan<- prometheus.Metric) {
 		}
 	}
 	s.collectBlocklists(gauge)
+	s.collectVirtualIPs(gauge)
 	if s.sources.Snapshots.Directory != "" {
 		status := s.sources.Snapshots.Status()
 		gauge(snapshotFailed, truth(status.LastError != ""))
@@ -128,6 +135,18 @@ func (s *state) collectBlocklists(gauge func(d *prometheus.Desc, value float64, 
 			gauge(listChecked, float64(status.CheckedAt.Unix()), list.Name)
 			gauge(listFailed, truth(status.LastError != ""), list.Name)
 		}
+	}
+}
+
+func (s *state) collectVirtualIPs(gauge func(d *prometheus.Desc, value float64, labels ...string)) {
+	known, err := s.sources.Node.LastVirtualIPs()
+	if err != nil {
+		return
+	}
+	for _, v := range known.VirtualIPs() {
+		status := s.sources.VirtualIPs.Status(v.ID)
+		gauge(virtualIPHeld, truth(status.State == vrrp.Holding), v.Name)
+		gauge(virtualIPAble, truth(status.State != vrrp.Unable), v.Name)
 	}
 }
 

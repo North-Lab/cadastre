@@ -11,8 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,9 +18,6 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
-	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
-	"go.etcd.io/bbolt"
-	bbolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
@@ -34,6 +29,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/virtualips"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -45,6 +41,8 @@ const (
 	transportTimeout  = 10 * time.Second
 	loadTimeout       = time.Minute
 	forwardTimeout    = 15 * time.Second
+	// dialTimeout leaves time to ask another node when one does not answer at all.
+	dialTimeout = 3 * time.Second
 )
 
 var (
@@ -62,18 +60,29 @@ var (
 type Node struct {
 	id    raft.ServerID
 	raft  *raft.Raft
-	store *raftboltdb.BoltStore
+	store *store
 	state *replicatedState
 	// secrets encrypts and decrypts the secrets in the state.
 	secrets *sealed.Box
 	log     *slog.Logger
+	now     func() time.Time
 	ready   atomic.Bool
+	// leaderlessSince is nil while there is a leader.
+	leaderlessSince atomic.Pointer[time.Time]
+	saveFailed      atomic.Bool
+	// stalled counts the entries of this leader that too few nodes took in time, and
+	// that Raft still tries to commit.
+	stalled atomic.Int32
 
 	// link is nil for a node that others cannot reach.
 	link      *link.Link
 	requester *http.Client
-	// stop ends what runs beside Raft.
-	stop func()
+	server    *http.Server
+
+	// running ends when the node closes, and background is what runs beside Raft until then.
+	running    context.Context
+	stop       context.CancelFunc
+	background sync.WaitGroup
 
 	rosterLock sync.Mutex
 	// roster is nil while the cluster has no certificate authority.
@@ -88,7 +97,10 @@ type Status struct {
 	NodeID string
 	// LeaderID is empty while the cluster has no leader.
 	LeaderID string
-	NodeIDs  []string
+	// HasQuorum is false while the node reaches no leader, or leads too few others that
+	// take changes.
+	HasQuorum bool
+	NodeIDs   []string
 }
 
 type Options struct {
@@ -100,6 +112,8 @@ type Options struct {
 	// Listener is where other nodes reach this one. The node closes it. Without
 	// one, the node can only be a cluster of one.
 	Listener net.Listener
+	// Now is the node's clock. Without one it is time.Now.
+	Now func() time.Time
 }
 
 // Open starts the node on its data directory. An empty directory becomes a new
@@ -108,17 +122,21 @@ type Options struct {
 func Open(options Options) (node *Node, err error) {
 	n := &Node{
 		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
-		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), stop: func() {},
+		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), now: options.Now,
 	}
+	if n.now == nil {
+		n.now = time.Now
+	}
+	n.running, n.stop = context.WithCancel(context.Background())
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, n.Close())
 		}
 	}()
 	if options.Listener != nil {
-		n.link = link.New(options.Listener, options.Log)
+		n.link = link.New(options.Listener, options.Log, n.now)
 	}
-	if n.store, err = openStore(options.DataDir); err != nil {
+	if n.store, err = openStore(options.DataDir, options.Log); err != nil {
 		return nil, err
 	}
 	if n.roster, err = readRoster(n.store); err != nil {
@@ -131,55 +149,52 @@ func Open(options Options) (node *Node, err error) {
 		return nil, err
 	}
 	n.state.nodesChanged = n.nodesChanged
-	if n.state.replayedUntil, err = n.store.LastIndex(); err != nil {
+	if n.state.events.before, err = n.publishedBefore(); err != nil {
 		return nil, err
 	}
 	if err := n.startRaft(options.DataDir); err != nil {
 		return nil, err
 	}
+	n.background.Go(func() { n.followLeader(n.running) })
+	n.background.Go(func() { n.followCommitted(n.running) })
 	if n.link != nil {
 		n.startRequests()
 	}
 	return n, nil
 }
 
-func openStore(dataDir string) (*raftboltdb.BoltStore, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, err
-	}
-	store, err := raftboltdb.New(raftboltdb.Options{
-		Path:                    filepath.Join(dataDir, "raft.db"),
-		BoltOptions:             &bbolt.Options{Timeout: lockTimeout},
-		MsgpackUseNewTimeFormat: true,
-	})
-	if errors.Is(err, bbolterrors.ErrTimeout) {
-		return nil, fmt.Errorf("%s is in use by another process", dataDir)
-	}
-	return store, err
-}
-
 func (n *Node) startRaft(dataDir string) error {
 	config := raft.DefaultConfig()
 	config.LocalID = n.id
 	config.Logger = raftLogger(n.log)
+	// restoreState does it.
+	config.NoSnapshotRestoreOnStart = true
 
 	snapshots, err := raft.NewFileSnapshotStoreWithLogger(dataDir, snapshotsRetained, config.Logger)
 	if err != nil {
 		return err
 	}
 	address, transport := n.transport(config.Logger)
+	// Once Raft runs, it can replace the roster at any time.
+	hasRoster := n.roster != nil
+	if !hasRoster {
+		if err := n.store.forgetUnfinishedStart(snapshots); err != nil {
+			return err
+		}
+	}
 	exists, err := raft.HasExistingState(n.store, n.store, snapshots)
 	if err != nil {
 		return err
 	}
-	// Once Raft runs, it can replace the roster at any time.
-	hasRoster := n.roster != nil
 	// A node that has just joined waits for the leader to send it everything.
 	if !exists && !hasRoster {
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
 		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
 		}
+	}
+	if err := n.restoreState(snapshots); err != nil {
+		return err
 	}
 	if n.raft, err = raft.NewRaft(config, n.state, n.store, n.store, snapshots, transport); err != nil {
 		return err
@@ -215,18 +230,12 @@ func (s raftStream) Dial(address raft.ServerAddress, timeout time.Duration) (net
 
 func (n *Node) startRequests() {
 	n.requester = newRequester(func(ctx context.Context, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+		defer cancel()
 		return n.link.Dial(ctx, link.Requests, address)
 	})
-	server := n.serveRequests()
-	ctx, cancel := context.WithCancel(context.Background())
-	var watching sync.WaitGroup
-	watching.Go(func() { n.watch(ctx) })
-	n.stop = func() {
-		cancel()
-		server.Close()
-		watching.Wait()
-		n.requester.CloseIdleConnections()
-	}
+	n.server = n.serveRequests()
+	n.background.Go(func() { n.watch(n.running) })
 }
 
 // checkRoster finds out from the saved roster whether this node can start here.
@@ -261,69 +270,6 @@ func otherNode(dataDir, owner string, id raft.ServerID) error {
 	return fmt.Errorf("%w: %s belongs to node %q, not %q", ErrOtherNode, dataDir, owner, id)
 }
 
-// WaitUntilReady returns once the node has applied every change that was
-// committed before it started. Raft names a leader earlier than that, while
-// the changes on disk are still missing from the state. Any other node asks the
-// leader how far it has to come, because it cannot know that itself (ADR 0002).
-// A node that cannot read one of the changes never becomes ready, and gets an
-// error, and so does one that cannot decrypt a secret or was removed.
-func (n *Node) WaitUntilReady(ctx context.Context) error {
-	changes := make(chan raft.Observation, 1)
-	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
-		_, ok := o.Data.(raft.LeaderObservation)
-		return ok
-	})
-	n.raft.RegisterObserver(observer)
-	defer n.raft.DeregisterObserver(observer)
-	var last string
-	for {
-		err := n.load(ctx)
-		if unreadable := n.state.unreadable(); unreadable != nil {
-			return unreadable
-		}
-		if err == nil {
-			if err := n.state.checkSecrets(n.secrets); err != nil {
-				return err
-			}
-			n.ready.Store(true)
-			return nil
-		}
-		if errors.Is(err, ErrRemoved) || n.isRemoved() {
-			return ErrRemoved
-		}
-		if text := err.Error(); text != last && ctx.Err() == nil && !errors.Is(err, errNoLeader) {
-			n.log.Warn("the node cannot load its state yet, and tries again", "error", err)
-			last = text
-		}
-		var again <-chan time.Time
-		if n.link != nil {
-			again = time.After(retryInterval)
-		}
-		select {
-		case <-changes:
-		case <-again:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-}
-
-// load returns once the state has every change that is committed now.
-func (n *Node) load(ctx context.Context) error {
-	if n.raft.State() == raft.Leader {
-		if err := n.raft.Barrier(0).Error(); err != nil {
-			return err
-		}
-		return n.announceAddress()
-	}
-	if n.link == nil {
-		return errNoLeader
-	}
-	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
-	defer cancel()
-	return n.catchUp(ctx)
-}
-
 // announceAddress replaces the address that a node had when it started its cluster,
 // before another node dials that.
 func (n *Node) announceAddress() error {
@@ -332,7 +278,7 @@ func (n *Node) announceAddress() error {
 	}
 	for _, server := range n.servers() {
 		if server.ID == n.id && string(server.Address) != n.link.Address() {
-			return n.raft.AddVoter(n.id, raft.ServerAddress(n.link.Address()), 0, applyTimeout).Error()
+			return n.await(n.raft.AddVoter(n.id, raft.ServerAddress(n.link.Address()), 0, applyTimeout))
 		}
 	}
 	return nil
@@ -382,6 +328,27 @@ func (n *Node) Filtering() (filtering.Reader, error) {
 	return n.state.filtering, nil
 }
 
+// VirtualIPs returns the virtual IPs as this node knows them.
+func (n *Node) VirtualIPs() (virtualips.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.virtualIPs, nil
+}
+
+// LastVirtualIPs also works once the state has stopped, because the node still takes
+// part in the elections for the virtual IPs that it knew then.
+func (n *Node) LastVirtualIPs() (virtualips.Reader, error) {
+	if !n.ready.Load() {
+		return nil, errLoading
+	}
+	return n.state.virtualIPs, nil
+}
+
+// StateFault returns the change or snapshot at which the replicated state stopped
+// (ADR 0002), or nil while it works. A node without quorum has none.
+func (n *Node) StateFault() error { return n.state.unreadable() }
+
 // Tokens returns the API tokens as this node knows them.
 func (n *Node) Tokens() (tokens.Reader, error) {
 	if err := n.checkLoaded(); err != nil {
@@ -397,7 +364,7 @@ func (n *Node) AuditHistory(q audit.Query) (entries []audit.Entry, more bool, er
 	if err := n.checkLoaded(); err != nil {
 		return nil, false, err
 	}
-	if oldest := time.Now().Add(-n.state.settings.AuditRetention().MaxAge()); q.Since.Before(oldest) {
+	if oldest := n.now().Add(-n.state.settings.AuditRetention().MaxAge()); q.Since.Before(oldest) {
 		q.Since = oldest
 	}
 	entries, more = n.state.audit.Find(q)
@@ -420,6 +387,13 @@ func (n *Node) checkLoaded() error {
 		return errLoading
 	}
 	return nil
+}
+
+func (n *Node) checkTakesChanges() error {
+	if err := n.checkLoaded(); err != nil {
+		return err
+	}
+	return unavailable(n.store.checkRoom())
 }
 
 // ChangeZones returns once the change is committed and this node has applied
@@ -457,6 +431,14 @@ func (n *Node) ChangeFiltering(origin audit.Origin, change filtering.Change) (fi
 	return apply[filtering.Change](n, logEntry{Origin: origin, Filtering: &change})
 }
 
+// ChangeVirtualIPs does for the virtual IPs what ChangeZones does for the zones.
+func (n *Node) ChangeVirtualIPs(origin audit.Origin, change virtualips.Change) (virtualips.Change, error) {
+	if err := change.Check(); err != nil {
+		return virtualips.Change{}, err
+	}
+	return apply[virtualips.Change](n, logEntry{Origin: origin, VirtualIPs: &change})
+}
+
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It
 // also refuses a new or changed expiry that has passed, which a node that
 // applies the change later cannot check.
@@ -487,7 +469,7 @@ func (n *Node) checkNewExpiry(change tokens.Change) error {
 			return nil
 		}
 	}
-	return tokens.CheckExpiry(change.Token.ExpiresAt, time.Now())
+	return tokens.CheckExpiry(change.Token.ExpiresAt, n.now())
 }
 
 // RecordLogin adds a login to the audit history. It does not wait for a node
@@ -526,10 +508,10 @@ func (n *Node) commitWith(entry logEntry, propose func(encoded []byte) (result, 
 	if entry.Writer == (owners.Owner{}) && entry.Update == nil {
 		return nil, errors.New("the change has no writer")
 	}
-	if err := n.checkLoaded(); err != nil {
+	if err := n.checkTakesChanges(); err != nil {
 		return nil, err
 	}
-	entry.Time = time.Now().UTC()
+	entry.Time = n.now().UTC()
 	if latest := n.state.audit.Latest(); latest.Sub(entry.Time) > clockTolerance {
 		n.log.Warn("the clock of this node is behind, or that of the node that made an earlier change was ahead, so the audit history has wrong times", "now", entry.Time, "latest_entry", latest)
 	}
@@ -541,6 +523,7 @@ func (n *Node) commitWith(entry logEntry, propose func(encoded []byte) (result, 
 	if err != nil {
 		return nil, err
 	}
+	n.saveCommitted()
 	return applied.change, applied.err
 }
 
@@ -549,7 +532,7 @@ func NewID() string { return strings.ToLower(rand.Text()) }
 
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()
-	status := Status{NodeID: string(n.id), LeaderID: string(leader)}
+	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: n.hasQuorum()}
 	configuration := n.raft.GetConfiguration()
 	for _, server := range configuration.Configuration().Servers {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))
@@ -569,6 +552,8 @@ type Health struct {
 	// State is one of States.
 	State     string
 	HasLeader bool
+	// HasQuorum is that of Status.
+	HasQuorum bool
 	NodeCount int
 	Term      uint64
 	// CommitIndex and AppliedIndex are of the last change that the cluster
@@ -583,7 +568,7 @@ func (n *Node) Health() Health {
 	status := n.Status()
 	return Health{
 		State:     stateName(n.raft.State()),
-		HasLeader: status.LeaderID != "", NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
+		HasLeader: status.LeaderID != "", HasQuorum: status.HasQuorum, NodeCount: len(status.NodeIDs), Term: n.raft.CurrentTerm(),
 		CommitIndex: n.raft.CommitIndex(), AppliedIndex: n.raft.AppliedIndex(),
 		Ready: n.ready.Load(), Stopped: n.state.unreadable() != nil,
 	}
@@ -591,6 +576,10 @@ func (n *Node) Health() Health {
 
 func (n *Node) Close() error {
 	n.stop()
+	if n.server != nil {
+		n.server.Close()
+	}
+	n.background.Wait()
 	var failed []error
 	if n.raft != nil {
 		failed = append(failed, n.raft.Shutdown().Error())
