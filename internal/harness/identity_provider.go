@@ -90,10 +90,10 @@ func NewIdentityProvider(t testing.TB) *IdentityProvider {
 	mux.HandleFunc("POST /device", p.startDevice)
 	mux.HandleFunc("POST /token", p.pollDevice)
 	p.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p.arrived <- struct{}{}
 		p.mu.Lock()
 		stalled := p.stalled
 		p.mu.Unlock()
+		p.arrived <- struct{}{}
 		if stalled != nil {
 			select {
 			case <-stalled:

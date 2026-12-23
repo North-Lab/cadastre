@@ -254,7 +254,9 @@ func (l *logins) verify(ctx context.Context, provider identity.Provider, in *log
 		return oidc.Person{}, err
 	}
 	defer turn.leave()
-	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	// Someone who hangs up must not end the check, or their forged token would
+	// not count.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), verifyTimeout)
 	defer cancel()
 	person, err := oidc.Verify(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken)
 	if errors.Is(err, oidc.ErrUnavailable) {

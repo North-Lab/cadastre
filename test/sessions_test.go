@@ -2,6 +2,7 @@ package test
 
 import (
 	"bytes"
+	"context"
 	"io/fs"
 	"net/http"
 	"os"
@@ -501,5 +502,31 @@ func TestSomeoneKeepsOnlyTheirNewestSessions(t *testing.T) {
 	}
 	if code := statusCodeWith(t, node, other.Value); code != http.StatusOK {
 		t.Errorf("someone else's session gets %d", code)
+	}
+}
+
+func TestForgerWhoHangsUpIsDelayedToo(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	forged := provider.ForgedToken(claims{"groups": []string{"dns_admins"}})
+	for range 5 {
+		resume := provider.Stall()
+		ctx, hangUp := context.WithCancel(t.Context())
+		gone := make(chan struct{})
+		go func() {
+			defer close(gone)
+			node.Client().CreateSessionWithResponse(ctx, client.NewSession{IdToken: forged})
+		}()
+		provider.AwaitRequest()
+		hangUp()
+		<-gone
+		// The node needs a moment to notice.
+		time.Sleep(100 * time.Millisecond)
+		resume()
+		// The check goes on, and asks for the keys.
+		provider.AwaitRequest()
+	}
+	if response := startSession(t, node, forged); response.StatusCode() != http.StatusTooManyRequests {
+		t.Errorf("after five forged tokens another one answered %s: %s", response.Status(), response.Body)
 	}
 }
