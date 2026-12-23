@@ -192,6 +192,61 @@ components:
           format: uri
           type: string
       type: object
+    ForwardingRule:
+      additionalProperties: false
+      properties:
+        domain:
+          description: The rule covers this domain and everything below it, unless a rule for a more specific domain does. A reverse domain works too, such as 168.192.in-addr.arpa. No other rule has the same domain.
+          examples:
+            - ts.net
+          minLength: 1
+          type: string
+        id:
+          description: Never changes.
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who created the rule or took it over. Nobody else can change or delete it.
+        upstream_ids:
+          description: The IDs of the upstreams to ask. No others are asked for these names, even when none of these answers. They are asked in the order of their names, and the order here has no meaning. A plain upstream is asked even while there are encrypted ones.
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - id
+        - domain
+        - upstream_ids
+      type: object
+    ForwardingRuleList:
+      additionalProperties: false
+      properties:
+        forwarding_rules:
+          items:
+            $ref: "#/components/schemas/ForwardingRule"
+          type: array
+      required:
+        - forwarding_rules
+      type: object
+    ForwardingRuleSettings:
+      additionalProperties: false
+      properties:
+        domain:
+          description: The rule covers this domain and everything below it, unless a rule for a more specific domain does. A reverse domain works too, such as 168.192.in-addr.arpa. No other rule has the same domain.
+          examples:
+            - ts.net
+          minLength: 1
+          type: string
+        upstream_ids:
+          description: The IDs of the upstreams to ask. No others are asked for these names, even when none of these answers. They are asked in the order of their names, and the order here has no meaning. A plain upstream is asked even while there are encrypted ones.
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - domain
+        - upstream_ids
+      type: object
     Health:
       additionalProperties: false
       properties:
@@ -363,6 +418,43 @@ components:
           minimum: 0
           type: integer
       type: object
+    StaleAnswers:
+      additionalProperties: false
+      properties:
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - stale-answers
+          type: string
+        max_age:
+          description: For how many seconds after its TTL has ended an answer may still be used while no upstream answers, up to 7 days. 0 means never.
+          examples:
+            - 86400
+          format: int32
+          maximum: 604800
+          minimum: 0
+          type: integer
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the age or took it over. Nobody else can change or reset it. The default has no owner, and anyone can replace it.
+      required:
+        - id
+        - max_age
+      type: object
+    StaleAnswersSettings:
+      additionalProperties: false
+      properties:
+        max_age:
+          description: For how many seconds after its TTL has ended an answer may still be used while no upstream answers, up to 7 days. 0 means never.
+          examples:
+            - 86400
+          format: int32
+          maximum: 604800
+          minimum: 0
+          type: integer
+      required:
+        - max_age
+      type: object
     Status:
       additionalProperties: false
       properties:
@@ -394,7 +486,7 @@ components:
           type: string
         mix_with_encrypted:
           default: false
-          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. It is about default upstreams, so neither an encrypted upstream nor one with only_for_rules can set it.
           type: boolean
         name:
           description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
@@ -405,6 +497,10 @@ components:
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
+        only_for_rules:
+          default: false
+          description: Whether to ask this upstream only for the domains of forwarding rules that name it. Otherwise it is a default upstream, which is asked for every name that no rule covers.
+          type: boolean
         owner:
           $ref: "#/components/schemas/Owner"
           description: Who created the upstream or took it over. Nobody else can change or delete it.
@@ -455,7 +551,7 @@ components:
           type: string
         mix_with_encrypted:
           default: false
-          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
+          description: Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. It is about default upstreams, so neither an encrypted upstream nor one with only_for_rules can set it.
           type: boolean
         name:
           description: What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
@@ -466,6 +562,10 @@ components:
           pattern: ^[A-Za-z0-9._-]+$
           patternDescription: letters, digits, dots, hyphens and underscores
           type: string
+        only_for_rules:
+          default: false
+          description: Whether to ask this upstream only for the domains of forwarding rules that name it. Otherwise it is a default upstream, which is asked for every name that no rule covers.
+          type: boolean
         path:
           description: The path of the server's URL, for doh only. Left out, it is /dns-query.
           examples:
@@ -1213,6 +1313,379 @@ paths:
       summary: Become the owner of client access
       tags:
         - Client access
+  /v1/forwarding-rules:
+    get:
+      operationId: list-forwarding-rules
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRuleList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Every forwarding rule, in the order of their domains
+      tags:
+        - Forwarding rules
+    post:
+      description: Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
+      operationId: create-forwarding-rule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForwardingRuleSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRule"
+          description: The same object already existed
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRule"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Create a forwarding rule
+      tags:
+        - Forwarding rules
+  /v1/forwarding-rules/{forwarding_rule_id}:
+    delete:
+      operationId: delete-forwarding-rule
+      parameters:
+        - in: path
+          name: forwarding_rule_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Delete a forwarding rule
+      tags:
+        - Forwarding rules
+    get:
+      operationId: get-forwarding-rule
+      parameters:
+        - in: path
+          name: forwarding_rule_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: One forwarding rule
+      tags:
+        - Forwarding rules
+    put:
+      operationId: replace-forwarding-rule
+      parameters:
+        - in: path
+          name: forwarding_rule_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForwardingRuleSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Replace a forwarding rule's settings
+      tags:
+        - Forwarding rules
+  /v1/forwarding-rules/{forwarding_rule_id}/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing."
+      operationId: take-over-forwarding-rule
+      parameters:
+        - in: path
+          name: forwarding_rule_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForwardingRule"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Become a forwarding rule's owner
+      tags:
+        - Forwarding rules
   /v1/health:
     get:
       description: About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -1231,6 +1704,274 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Whether the node is working
+  /v1/stale-answers:
+    delete:
+      description: By default, an answer may be used for 1 day after its TTL.
+      operationId: reset-stale-answers
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Go back to the default age
+      tags:
+        - Stale answers
+    get:
+      operationId: get-stale-answers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaleAnswers"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: How long an answer may be used after its TTL
+      tags:
+        - Stale answers
+    post:
+      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+      operationId: create-stale-answers
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaleAnswersSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaleAnswers"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Set how long an answer may be used after its TTL, unless that is already set
+      tags:
+        - Stale answers
+    put:
+      operationId: replace-stale-answers
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaleAnswersSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaleAnswers"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Replace how long an answer may be used after its TTL
+      tags:
+        - Stale answers
+  /v1/stale-answers/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      operationId: take-over-stale-answers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaleAnswers"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+      summary: Become the owner of the setting for stale answers
+      tags:
+        - Stale answers
   /v1/status:
     get:
       operationId: get-status
@@ -1381,6 +2122,7 @@ paths:
         - Upstreams
   /v1/upstreams/{upstream_id}:
     delete:
+      description: It is a conflict while a forwarding rule names the upstream, with the `type` `urn:cadastre:problem:upstream-in-rule`.
       operationId: delete-upstream
       parameters:
         - in: path

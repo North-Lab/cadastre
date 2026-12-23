@@ -79,6 +79,8 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 
 	registerZones(api, options.Node)
 	registerSettings(api, options.Node)
+	registerForwardingRules(api, options.Node)
+	registerStaleAnswers(api, options.Node)
 	registerTokens(api, options.Node)
 
 	return api, public

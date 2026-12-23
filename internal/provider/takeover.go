@@ -16,6 +16,7 @@ const importHint = "To let OpenTofu manage it, import it first; takeover = true 
 var hints = map[problem.Type]string{
 	problem.NotOwner:        "Apply takeover = true on this resource first to make OpenTofu the owner.",
 	problem.ZoneHoldsOthers: "Apply force_destroy = true on this resource first to delete them too.",
+	problem.UpstreamInRule:  "OpenTofu deletes an upstream before it changes a rule that named it. Apply the change to the rule first, or apply create_before_destroy = true in this resource's lifecycle block before you remove it.",
 }
 
 func takeoverAttribute() schema.BoolAttribute {

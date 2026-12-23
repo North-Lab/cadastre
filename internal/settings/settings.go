@@ -1,7 +1,7 @@
 // Package settings holds which upstreams a cluster asks for names it does not
-// hold, and which clients may ask it anything. It is part of the replicated
-// state, so the same changes in the same order give the same settings on every
-// node.
+// hold, how long it may use their answers, and which clients may ask it
+// anything. It is part of the replicated state, so the same changes in the same
+// order give the same settings on every node.
 package settings
 
 import (
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
@@ -27,6 +28,8 @@ type Upstream struct {
 	TLSName          string        `json:"tls_name,omitempty"`
 	Path             string        `json:"path,omitempty"`
 	MixWithEncrypted bool          `json:"mix_with_encrypted,omitempty"`
+	// OnlyForRules keeps it from being asked for a name that no rule sends to it.
+	OnlyForRules bool `json:"only_for_rules,omitempty"`
 	// Owner, here and below, is the only one who may change the object.
 	Owner owners.Owner `json:"owner,omitzero"`
 }
@@ -53,8 +56,13 @@ func defaultAllowedRanges() []string {
 type Reader interface {
 	Upstreams() []Upstream
 	Upstream(id string) (Upstream, error)
+	ForwardingRules() []ForwardingRule
+	ForwardingRule(id string) (ForwardingRule, error)
 	ClientAccess() ClientAccess
+	StaleAnswers() StaleAnswers
+	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
 	Servers() []wire.Server
+	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool
 }
 
@@ -63,10 +71,14 @@ type Store struct {
 	mu sync.RWMutex
 	// upstreams are in the order of their names.
 	upstreams []Upstream
-	servers   []wire.Server
+	// rules are in the order of their domains.
+	rules  []ForwardingRule
+	routes routes
 	// access is nil while the defaults apply.
 	access  *ClientAccess
 	allowed []netip.Prefix
+	// stale is nil while the default applies.
+	stale *StaleAnswers
 }
 
 func NewStore() *Store {
@@ -108,15 +120,6 @@ func (s *Store) ClientAccess() ClientAccess {
 	return *s.access
 }
 
-// Servers returns the upstreams to ask, in their order. While there is an
-// encrypted one, a plain one is left out unless it says that it may be mixed.
-// The slice changes only when the upstreams do.
-func (s *Store) Servers() []wire.Server {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.servers
-}
-
 // Allows reports whether a client with this address may ask.
 func (s *Store) Allows(client netip.Addr) bool {
 	client = client.Unmap().WithZone("")
@@ -126,14 +129,16 @@ func (s *Store) Allows(client netip.Addr) bool {
 }
 
 type Snapshot struct {
-	Upstreams    []Upstream    `json:"upstreams"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Upstreams       []Upstream       `json:"upstreams"`
+	ForwardingRules []ForwardingRule `json:"forwarding_rules,omitempty"`
+	ClientAccess    *ClientAccess    `json:"client_access,omitempty"`
+	StaleAnswers    *StaleAnswers    `json:"stale_answers,omitempty"`
 }
 
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), s.access}
+	return Snapshot{append([]Upstream{}, s.upstreams...), slices.Clone(s.rules), s.access, s.stale}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -145,16 +150,28 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
 		}
 	}
+	for _, r := range snapshot.ForwardingRules {
+		if _, err := restored.createRule(r); err != nil {
+			return nil, fmt.Errorf("forwarding rule %s: %w", r.ID, err)
+		}
+	}
 	if snapshot.ClientAccess != nil {
 		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}
+	if snapshot.StaleAnswers != nil {
+		if err := snapshot.StaleAnswers.Check(); err != nil {
+			return nil, fmt.Errorf("stale answers: %w", err)
+		}
+		restored.stale = snapshot.StaleAnswers
+	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.upstreams, s.servers = restored.upstreams, restored.servers
+		s.upstreams, s.rules, s.routes = restored.upstreams, restored.rules, restored.routes
 		s.access, s.allowed = restored.access, restored.allowed
+		s.stale = restored.stale
 	}, nil
 }
 
@@ -162,18 +179,6 @@ func (s *Store) setUpstreams(upstreams []Upstream) {
 	slices.SortFunc(upstreams, func(a, b Upstream) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
-	s.upstreams, s.servers = upstreams, serversToAsk(upstreams)
-}
-
-func serversToAsk(upstreams []Upstream) []wire.Server {
-	encrypted := slices.ContainsFunc(upstreams, func(u Upstream) bool { return u.Protocol != wire.Plain })
-	servers := make([]wire.Server, 0, len(upstreams))
-	for _, u := range upstreams {
-		if encrypted && u.Protocol == wire.Plain && !u.MixWithEncrypted {
-			continue
-		}
-		server, _ := u.server()
-		servers = append(servers, server)
-	}
-	return servers
+	s.upstreams = upstreams
+	s.setRoutes()
 }

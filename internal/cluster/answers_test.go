@@ -89,7 +89,7 @@ func checkStoredAnswers(t *testing.T, from string, store zones.Reader, answers [
 	access, log := settings.NewStore(), slog.New(slog.DiscardHandler)
 	served := make(chan error, 1)
 	go func() {
-		served <- listener.Serve(ctx, query.Handler(access, store, forward.New(ctx, access.Servers, log)), log)
+		served <- listener.Serve(ctx, query.Handler(access, store, forward.New(ctx, access, log)), log)
 	}()
 	defer func() {
 		stop()

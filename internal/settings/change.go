@@ -28,15 +28,27 @@ const (
 	ReplaceClientAccess  Operation = "replace-client-access"
 	ResetClientAccess    Operation = "reset-client-access"
 	TakeOverClientAccess Operation = "take-over-client-access"
+
+	CreateForwardingRule   Operation = "create-forwarding-rule"
+	ReplaceForwardingRule  Operation = "replace-forwarding-rule"
+	DeleteForwardingRule   Operation = "delete-forwarding-rule"
+	TakeOverForwardingRule Operation = "take-over-forwarding-rule"
+
+	CreateStaleAnswers   Operation = "create-stale-answers"
+	ReplaceStaleAnswers  Operation = "replace-stale-answers"
+	ResetStaleAnswers    Operation = "reset-stale-answers"
+	TakeOverStaleAnswers Operation = "take-over-stale-answers"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
 // must be able to read what an older version wrote. The writer chooses the ID
 // of a new object, because every node must give it the same one.
 type Change struct {
-	Operation    Operation     `json:"operation"`
-	Upstream     *Upstream     `json:"upstream,omitempty"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Operation      Operation       `json:"operation"`
+	Upstream       *Upstream       `json:"upstream,omitempty"`
+	ForwardingRule *ForwardingRule `json:"forwarding_rule,omitempty"`
+	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	StaleAnswers   *StaleAnswers   `json:"stale_answers,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -49,6 +61,10 @@ func (c Change) Check() error {
 		return c.Upstream.Check()
 	case CreateClientAccess, ReplaceClientAccess:
 		return c.ClientAccess.Check()
+	case CreateForwardingRule, ReplaceForwardingRule:
+		return c.ForwardingRule.Check()
+	case CreateStaleAnswers, ReplaceStaleAnswers:
+		return c.StaleAnswers.Check()
 	}
 	return nil
 }
@@ -61,7 +77,11 @@ func (c Change) checkForm() error {
 		hasObject = c.Upstream != nil
 	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
-	case ResetClientAccess, TakeOverClientAccess:
+	case CreateForwardingRule, ReplaceForwardingRule, DeleteForwardingRule, TakeOverForwardingRule:
+		hasObject = c.ForwardingRule != nil
+	case CreateStaleAnswers, ReplaceStaleAnswers:
+		hasObject = c.StaleAnswers != nil
+	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -94,6 +114,12 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	ofAccess := func(a ClientAccess, err error) (Change, error) {
 		return Change{Operation: c.Operation, ClientAccess: &a}, err
 	}
+	ofRule := func(r ForwardingRule, err error) (Change, error) {
+		return Change{Operation: c.Operation, ForwardingRule: &r}, err
+	}
+	ofStale := func(a StaleAnswers, err error) (Change, error) {
+		return Change{Operation: c.Operation, StaleAnswers: &a}, err
+	}
 	switch c.Operation {
 	case CreateUpstream:
 		return ofUpstream(s.createUpstream(c.Upstream.ownedBy(writer)))
@@ -114,6 +140,26 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 			return Change{}, err
 		}
 		s.resetClientAccess()
+		return Change{Operation: c.Operation}, nil
+	case CreateForwardingRule:
+		return ofRule(s.createRule(c.ForwardingRule.ownedBy(writer)))
+	case ReplaceForwardingRule:
+		return ofRule(s.replaceRule(writer, *c.ForwardingRule))
+	case TakeOverForwardingRule:
+		return ofRule(s.takeOverRule(writer, c.ForwardingRule.ID))
+	case DeleteForwardingRule:
+		return Change{Operation: c.Operation}, s.deleteRule(writer, c.ForwardingRule.ID)
+	case CreateStaleAnswers:
+		return ofStale(s.createStaleAnswers(c.StaleAnswers.ownedBy(writer)))
+	case ReplaceStaleAnswers:
+		return ofStale(s.replaceStaleAnswers(writer, *c.StaleAnswers))
+	case TakeOverStaleAnswers:
+		return ofStale(s.takeOverStaleAnswers(writer))
+	case ResetStaleAnswers:
+		if err := s.checkStaleAnswersWriter(writer); err != nil {
+			return Change{}, err
+		}
+		s.stale = nil
 		return Change{Operation: c.Operation}, nil
 	default:
 		return Change{}, unknownChange(c.Operation)
@@ -190,6 +236,9 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 	if err := s.upstreams[i].checkWriter(writer); err != nil {
 		return err
 	}
+	if err := s.checkInNoRule(id); err != nil {
+		return err
+	}
 	s.setUpstreams(slices.Delete(slices.Clone(s.upstreams), i, i+1))
 	return nil
 }
@@ -248,6 +297,16 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 		renamed := s.access.ownedBy(to)
 		s.access = &renamed
 	}
+	s.rules = slices.Clone(s.rules)
+	for i := range s.rules {
+		if s.rules[i].Owner == from {
+			s.rules[i].Owner = to
+		}
+	}
+	if s.stale != nil && s.stale.Owner == from {
+		renamed := s.stale.ownedBy(to)
+		s.stale = &renamed
+	}
 }
 
 func (s *Store) setClientAccess(wanted ClientAccess) (ClientAccess, error) {
@@ -279,6 +338,9 @@ var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?
 func (u Upstream) Check() error {
 	if !upstreamName.MatchString(u.Name) {
 		return invalid("name", fmt.Errorf("%q is not a name for an upstream: use 1 to 63 letters, digits, dots, hyphens and underscores", u.Name))
+	}
+	if u.OnlyForRules && u.MixWithEncrypted {
+		return invalid("mix_with_encrypted", errors.New("this is about default upstreams, and one with only_for_rules is not a default one"))
 	}
 	_, err := u.server()
 	return err

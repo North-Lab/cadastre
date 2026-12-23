@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -19,7 +20,8 @@ type UpstreamSettings struct {
 	Protocol         wire.Protocol `json:"protocol" required:"false" enum:"plain,dot,doh" default:"plain" doc:"How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead."`
 	TLSName          string        `json:"tls_name,omitempty" minLength:"1" maxLength:"253" example:"dns.quad9.net" doc:"The host name that the server's certificate must have. dot and doh need it, and plain does not take it."`
 	Path             string        `json:"path,omitempty" minLength:"1" maxLength:"2000" example:"/dns-query" doc:"The path of the server's URL, for doh only. Left out, it is /dns-query."`
-	MixWithEncrypted bool          `json:"mix_with_encrypted" required:"false" default:"false" doc:"Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it."`
+	MixWithEncrypted bool          `json:"mix_with_encrypted" required:"false" default:"false" doc:"Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. It is about default upstreams, so neither an encrypted upstream nor one with only_for_rules can set it."`
+	OnlyForRules     bool          `json:"only_for_rules" required:"false" default:"false" doc:"Whether to ask this upstream only for the domains of forwarding rules that name it. Otherwise it is a default upstream, which is asked for every name that no rule covers."`
 }
 
 type Upstream struct {
@@ -99,7 +101,8 @@ func registerSettings(api huma.API, node *cluster.Node) {
 			return changeUpstream(ctx, node, settings.ReplaceUpstream, in.UpstreamID, in.Body)
 		})
 
-	registerProtected(api, newOperation("delete-upstream", http.MethodDelete, upstreamURL, "Delete an upstream", "Upstreams", http.StatusNotFound, http.StatusConflict),
+	registerProtected(api, described(newOperation("delete-upstream", http.MethodDelete, upstreamURL, "Delete an upstream", "Upstreams", http.StatusNotFound, http.StatusConflict),
+		"It is a conflict while a forwarding rule names the upstream, with the `type` `"+string(problem.UpstreamInRule)+"`."),
 		func(ctx context.Context, in *UpstreamPath) (*struct{}, error) {
 			_, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: settings.DeleteUpstream, Upstream: &settings.Upstream{ID: in.UpstreamID}})
 			return nil, toHTTP(err)
@@ -157,7 +160,7 @@ func registerSettings(api huma.API, node *cluster.Node) {
 func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted UpstreamSettings) (*body[Upstream], error) {
 	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: operation, Upstream: &settings.Upstream{
 		ID: id, Name: wanted.Name, Address: wanted.Address,
-		Protocol: wanted.Protocol, TLSName: wanted.TLSName, Path: wanted.Path, MixWithEncrypted: wanted.MixWithEncrypted,
+		Protocol: wanted.Protocol, TLSName: wanted.TLSName, Path: wanted.Path, MixWithEncrypted: wanted.MixWithEncrypted, OnlyForRules: wanted.OnlyForRules,
 	}})
 	if err != nil {
 		return nil, toHTTP(err)
@@ -179,7 +182,7 @@ func changeClientAccess(ctx context.Context, node *cluster.Node, operation setti
 func fromUpstream(u settings.Upstream) Upstream {
 	return Upstream{u.ID, UpstreamSettings{
 		Name: u.Name, Address: u.Address,
-		Protocol: u.Protocol, TLSName: u.TLSName, Path: u.Path, MixWithEncrypted: u.MixWithEncrypted,
+		Protocol: u.Protocol, TLSName: u.TLSName, Path: u.Path, MixWithEncrypted: u.MixWithEncrypted, OnlyForRules: u.OnlyForRules,
 	}, fromOwner(u.Owner)}
 }
 

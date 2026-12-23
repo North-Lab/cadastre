@@ -20,7 +20,10 @@
 {"id":"u4","name":"a-dot","address":"9.9.9.9","protocol":"dot","tls_name":"dns.quad9.net"},
 {"id":"u5","name":"b-doh","address":"9.9.9.9","protocol":"doh","tls_name":"dns.quad9.net","path":"/dns-query"},
 {"id":"u6","name":"c-plain","address":"192.0.2.1","mix_with_encrypted":true},
-{"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}}},"api_tokens":[
+{"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}},
+{"id":"u7","name":"tailscale","address":"100.100.100.100","only_for_rules":true,"owner":{"kind":"api-token","name":"tofu"}}],"forwarding_rules":[
+{"id":"r1","domain":"168.192.in-addr.arpa","upstream_ids":["u3"],"owner":{"kind":"emergency-admin","name":"admin"}},
+{"id":"r3","domain":"TS.net.","upstream_ids":["u7","u1"],"owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}},"stale_answers":{"max_age":0,"owner":{"kind":"emergency-admin","name":"admin"}}},"api_tokens":[
 {"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"},
 {"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003","owner":{"kind":"api-token","name":"tofu"}}
 ]}

@@ -33,6 +33,10 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
 		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
 		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
+		"missing rule":            `{"settings":{"operation":"delete-forwarding-rule"}}`,
+		"unknown domain":          `{"settings":{"operation":"create-forwarding-rule","forwarding_rule":{"id":"r","domain":"*.example","upstream_ids":["u"]}}}`,
+		"missing stale answers":   `{"settings":{"operation":"replace-stale-answers"}}`,
+		"unknown maximum age":     `{"settings":{"operation":"create-stale-answers","stale_answers":{"max_age":1000000}}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
@@ -89,6 +93,8 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 	const known = `{"zones":[{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"owner":{"name":"of-zone","kind":"api-token"}},` +
 		`"record_sets":[{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"name":"of-set","kind":"api-token"}}]}],` +
 		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1","owner":{"name":"of-upstream","kind":"api-token"}}],` +
+		`"forwarding_rules":[{"id":"r1","domain":"ts.net","upstream_ids":["u"],"owner":{"name":"of-rule","kind":"api-token"}}],` +
+		`"stale_answers":{"max_age":60,"owner":{"name":"of-stale","kind":"api-token"}},` +
 		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}}},` +
 		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}]}`
 	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
@@ -103,6 +109,10 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"the settings":               `{"upstreams":`,
 		"an upstream":                `{"id":"u"`,
 		"client access":              `{"allowed_ranges":`,
+		"a forwarding rule":          `{"id":"r1"`,
+		"a forwarding rule's owner":  `{"name":"of-rule"`,
+		"stale answers":              `{"max_age":`,
+		"the owner of stale answers": `{"name":"of-stale"`,
 		"an API token":               `{"id":"t"`,
 		"a zone's owner":             `{"name":"of-zone"`,
 		"a record set's owner":       `{"name":"of-set"`,
@@ -151,7 +161,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
