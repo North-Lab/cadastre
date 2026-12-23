@@ -255,7 +255,7 @@ Deleting the last encrypted default upstream, even for a moment to replace it, s
 
 When none answers, the client gets [a stale answer](#answer-while-every-upstream-is-down) or, within 5 seconds, SERVFAIL. The node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second, or after 30 seconds if it had a stale answer. At most 4096 questions wait for upstreams at once. More get a stale answer or SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
 
-**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. Expired answers stay as long as they may be used as stale ones, or until the space is needed. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
+**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. Expired answers stay as long as they may be used as stale ones, or until the space is needed. A restart empties the cache. Changing the default upstreams does not, so restart the node if the old one gave wrong answers.
 
 **DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate, and ask them over `dot` or `doh`. Over plain DNS, anyone on the way can change both.
 
@@ -276,7 +276,7 @@ curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}'
 - **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
 - **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
 
-A new rule applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
 
 ## Answer while every upstream is down
 

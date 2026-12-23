@@ -48,11 +48,12 @@ func CheckRuleDomain(text string) error {
 	if err != nil {
 		return invalid("domain", err)
 	}
-	if domain == "." {
+	below, isWildcard := strings.CutPrefix(string(domain), "*.")
+	switch {
+	case domain == "." || isWildcard && below == "":
 		return invalid("domain", errors.New("a rule cannot cover every name; that is what the default upstreams are for"))
-	}
-	if below, ok := strings.CutPrefix(text, "*."); ok {
-		return invalid("domain", fmt.Errorf("a rule covers everything below its domain already, so write %q", below))
+	case isWildcard:
+		return invalid("domain", fmt.Errorf("a rule covers everything below its domain already, so write %q", strings.TrimSuffix(below, ".")))
 	}
 	return nil
 }

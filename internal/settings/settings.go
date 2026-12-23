@@ -60,7 +60,7 @@ type Reader interface {
 	ForwardingRule(id string) (ForwardingRule, error)
 	ClientAccess() ClientAccess
 	StaleAnswers() StaleAnswers
-	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
+	Route(name wire.Name) (rule string, servers []wire.Server)
 	Servers() []wire.Server
 	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool

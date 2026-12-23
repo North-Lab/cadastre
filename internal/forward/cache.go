@@ -12,10 +12,10 @@ import (
 
 // key is what makes two questions the same one. The DO and CD flags are part
 // of it, because the answers to them differ (RFC 4035, section 4.7, and RFC
-// 6840, section 5.9). So is the domain of the forwarding rule, so that a new
-// rule applies at once and an answer never comes from upstreams of another one.
+// 6840, section 5.9). So is the forwarding rule with its upstreams, so that a
+// new or changed rule applies at once.
 type key struct {
-	rule                     wire.Name
+	rule                     string
 	name                     wire.Name
 	recordType               wire.Type
 	dnssec, checkingDisabled bool
@@ -26,7 +26,7 @@ func (k key) String() string {
 	return fmt.Sprintf("%d %t %t %q %s", k.recordType, k.dnssec, k.checkingDisabled, k.rule, k.name)
 }
 
-func keyOf(q wire.Query, rule wire.Name) key {
+func keyOf(q wire.Query, rule string) key {
 	return key{rule, q.Name.Key(), q.Type, q.DNSSEC, q.CheckingDisabled}
 }
 

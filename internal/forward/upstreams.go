@@ -33,6 +33,9 @@ type upstream struct {
 	out    atomic.Bool
 	// ignored counts how often it went out of use since it last answered a question.
 	ignored atomic.Int32
+	// failing is whether it gave no answer to the last question. An upstream that
+	// ignores checks can be out of use and still answer questions.
+	failing atomic.Bool
 }
 
 // upstreams remembers the state of each server between questions.
@@ -50,10 +53,10 @@ type upstreams struct {
 	encrypted bool
 }
 
-// route is which upstreams a question may go to, and the domain of the
-// forwarding rule that says so, which is empty for the default upstreams.
+// route is which upstreams a question may go to, and the forwarding rule that
+// says so, which is empty for the default upstreams.
 type route struct {
-	rule    wire.Name
+	rule    string
 	servers []wire.Server
 }
 
@@ -87,13 +90,14 @@ func (us *upstreams) current(r route) (inUse, out []*upstream) {
 	return inUse, out
 }
 
-// allOut reports whether every upstream of a route is out of use.
-func (us *upstreams) allOut(r route) bool {
+// allFailing reports whether every upstream of a route is out of use and failed
+// its last question too.
+func (us *upstreams) allFailing(r route) bool {
 	us.mu.Lock()
 	defer us.mu.Unlock()
 	return !slices.ContainsFunc(r.servers, func(server wire.Server) bool {
 		u, ok := us.known[server]
-		return !ok || !u.out.Load()
+		return !ok || !u.out.Load() || !u.failing.Load()
 	})
 }
 
@@ -125,6 +129,7 @@ func (us *upstreams) keeps(u *upstream) bool {
 
 // failed takes an upstream out of use until it answers a check.
 func (us *upstreams) failed(u *upstream) {
+	u.failing.Store(true)
 	if us.ctx.Err() == nil && u.out.CompareAndSwap(false, true) {
 		go us.bringBack(u, u.ignored.Add(1))
 	}

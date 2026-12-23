@@ -35,6 +35,6 @@ There is one exception. When an upstream says that a name does not exist, but a 
 An answer whose TTL has ended stays in the cache and is used while every upstream for the name fails, as RFC 8767 describes and with the times that it recommends: a TTL of 30 seconds, a wait of at most 1.8 seconds for the upstreams, and 30 seconds before a failed name is asked again. Only how long an answer may be used that way is a setting, because the other times suit any network. The default is 1 day.
 
 - **"Does not exist" and "no data" are used that way too.** Most devices ask for `A` and `AAAA` together, and an error for the missing `AAAA` would spoil the `A` that is still known.
-- **Nothing is waited for while every upstream for the name is out of use.** They have failed just now and are checked in the background, so waiting would only make every lookup slow for as long as the outage lasts.
+- **Nothing is waited for while every upstream for the name is out of use and ignored its last question.** They are asked and checked in the background, and waiting would only make every lookup slow for as long as the outage lasts.
 - **The AD flag is left out**, because the upstream's verdict held only for the TTL.
 - **An error from an upstream, such as SERVFAIL, counts as no answer**, which the RFC allows.

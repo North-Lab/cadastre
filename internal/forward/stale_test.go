@@ -196,6 +196,25 @@ func TestNothingIsWaitedForWhileEveryUpstreamIsOutOfUse(t *testing.T) {
 	requireTTL(t, a.Answer(question("other.example.")), wire.Success, staleTTL)
 }
 
+// Some private servers ignore the question that a check asks.
+func TestUpstreamThatOnlyFailsChecksIsStillWaitedFor(t *testing.T) {
+	t.Parallel()
+	a, upstream := startStale(t, time.Hour, "www.example.")
+	upstream.set(silent)
+	if got := a.Answer(question("lost.example.")); got.Code != wire.ServerFailure {
+		t.Fatalf("answered %+v", got)
+	}
+	upstream.set(func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return nil
+		}
+		return withTTL(77)(q)
+	})
+	requireAnswer(t, a, "new.example.")
+	a.patience = time.Hour
+	requireTTL(t, a.Answer(question("www.example.")), wire.Success, 77)
+}
+
 func TestExpiredAnswerIsUsedWhenTooManyQuestionsWait(t *testing.T) {
 	t.Parallel()
 	a, _ := startStale(t, time.Hour, "www.example.")

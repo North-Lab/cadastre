@@ -39,9 +39,10 @@ const (
 
 // Settings say which upstreams to ask. They can change at any time.
 type Settings interface {
-	// Route returns the upstreams to ask for a name in their order, and the
-	// domain of the forwarding rule that chose them, or "" without one.
-	Route(name wire.Name) (rule wire.Name, servers []wire.Server)
+	// Route returns the upstreams to ask for a name in their order, and a text
+	// for the forwarding rule that chose them, or "" without one. The text also
+	// changes with the rule's upstreams.
+	Route(name wire.Name) (rule string, servers []wire.Server)
 	// Servers returns every upstream that Route can return.
 	Servers() []wire.Server
 	// MaxStaleAge is how long after its TTL an answer may still be used.
@@ -132,10 +133,10 @@ func (a *Answerer) Answer(q wire.Query) wire.Response {
 }
 
 // patienceWith is how long to wait for a route's upstreams while there is an
-// expired answer. Upstreams that are all out of use have failed just now, and
-// their checks go on, so there is no point in waiting for them.
+// expired answer. There is no point in waiting for upstreams that all failed
+// just now, while their checks go on.
 func (a *Answerer) patienceWith(r route) time.Duration {
-	if a.upstreams.allOut(r) {
+	if a.upstreams.allFailing(r) {
 		return 0
 	}
 	return a.patience
@@ -247,6 +248,7 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 		return wire.Response{}, 0, err
 	}
 	u.ignored.Store(0)
+	u.failing.Store(false)
 	if response.Code != wire.Success && response.Code != wire.NameError {
 		return wire.Response{}, 0, fmt.Errorf("it answered %s", response.Code)
 	}

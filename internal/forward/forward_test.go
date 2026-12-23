@@ -33,10 +33,10 @@ type testSettings struct {
 	maxStale time.Duration
 }
 
-func (s testSettings) Route(name wire.Name) (wire.Name, []wire.Server) {
+func (s testSettings) Route(name wire.Name) (string, []wire.Server) {
 	for domain, servers := range s.rules {
 		if _, ok := name.LabelsBelow(domain); ok {
-			return domain, servers
+			return fmt.Sprint(domain, servers), servers
 		}
 	}
 	return "", s.defaults()

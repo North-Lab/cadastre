@@ -19,7 +19,7 @@ A forwarding rule is an object of its own, with one domain and the IDs of the up
 
 **An upstream that a rule names cannot be deleted.** Otherwise a rule could be left without upstreams. The refusal is 409 with the `type` `urn:cadastre:problem:upstream-in-rule`.
 
-**The cache is separate for each rule's domain.** So a new rule applies at once, even to a name that a default upstream has just said does not exist.
+**The cache is separate for each rule, and starts empty when the rule gets other upstreams.** So a new or corrected rule applies at once, even to a name that another upstream has just said does not exist.
 
 ## Considered options
 

@@ -38,8 +38,9 @@ func storeWith(t *testing.T, changes ...settings.Change) *settings.Store {
 
 // route gives the domain of the rule for a name and the last digits of the addresses to ask.
 func route(store *settings.Store, name wire.Name) string {
-	domain, servers := store.Route(name)
-	text := string(domain) + ":"
+	rule, servers := store.Route(name)
+	domain, _, _ := strings.Cut(rule, " ")
+	text := domain + ":"
 	for _, s := range servers {
 		address := s.Address.Addr().String()
 		text += address[len(address)-1:]
@@ -84,6 +85,23 @@ func TestMostSpecificRuleChoosesTheUpstreams(t *testing.T) {
 	}
 }
 
+func TestRuleWithOtherUpstreamsIsAnotherRoute(t *testing.T) {
+	t.Parallel()
+	store := storeWith(t, rule(settings.CreateForwardingRule, "r", "ts.net", "2"))
+	first, _ := store.Route("nas.ts.net.")
+	apply(t, store, upstream(settings.CreateUpstream, "4", "d", "192.0.2.4"))
+	if same, _ := store.Route("nas.ts.net."); same != first {
+		t.Errorf("after an unrelated change the route is %q, and was %q", same, first)
+	}
+	apply(t, store, rule(settings.ReplaceForwardingRule, "r", "ts.net", "3"))
+	second, _ := store.Route("nas.ts.net.")
+	apply(t, store, onlyForRules(upstream(settings.ReplaceUpstream, "3", "a", "192.0.2.33")))
+	third, _ := store.Route("nas.ts.net.")
+	if first == second || second == third {
+		t.Errorf("the routes are %q, %q and %q, want three different ones", first, second, third)
+	}
+}
+
 func TestUpstreamsOnlyForRulesDoNotCountAsDefaultOnes(t *testing.T) {
 	t.Parallel()
 	dot := onlyForRules(encrypted(settings.CreateUpstream, "4", "d", nil))
@@ -107,6 +125,8 @@ func TestInvalidRulesAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		"no domain":                 {rule(create, "n", "", "1"), problem.Invalid, "domain", "empty"},
 		"the root":                  {rule(create, "n", ".", "1"), problem.Invalid, "domain", "default upstreams"},
 		"a wildcard":                {rule(create, "n", "*.example", "1"), problem.Invalid, "domain", `"example"`},
+		"an escaped wildcard":       {rule(create, "n", `\*.example.`, "1"), problem.Invalid, "domain", `"example"`},
+		"a wildcard for every name": {rule(create, "n", "*", "1"), problem.Invalid, "domain", "default upstreams"},
 		"no upstreams":              {rule(create, "n", "example"), problem.Invalid, "upstream_ids", "at least one"},
 		"an upstream twice":         {rule(create, "n", "example", "1", "2", "1"), problem.Invalid, "upstream_ids[2]", "more than once"},
 		"an absent upstream":        {rule(create, "n", "example", "1", "8"), problem.Invalid, "upstream_ids[1]", `ID "8"`},

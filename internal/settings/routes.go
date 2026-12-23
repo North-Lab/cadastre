@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -10,22 +11,28 @@ import (
 // the upstreams and the rules, and nothing in it is ever modified.
 type routes struct {
 	defaults []wire.Server
-	// byDomain has the servers of each rule, by the Key of its domain.
-	byDomain map[wire.Name][]wire.Server
+	// byDomain has a route for each rule, by the Key of its domain.
+	byDomain map[wire.Name]ruleRoute
 	all      []wire.Server
 }
 
-// Route returns the upstreams to ask for a name, in their order, and the domain
-// of the most specific rule that covers it. Without a rule the domain is empty,
-// and the upstreams are the default ones.
-func (s *Store) Route(name wire.Name) (domain wire.Name, servers []wire.Server) {
+type ruleRoute struct {
+	id      string
+	servers []wire.Server
+}
+
+// Route returns the upstreams to ask for a name, in their order, and a text for
+// the most specific rule that covers it. The text differs between rules, and
+// also when a rule gets other upstreams. Without a rule it is empty, and the
+// upstreams are the default ones.
+func (s *Store) Route(name wire.Name) (rule string, servers []wire.Server) {
 	s.mu.RLock()
 	r := s.routes
 	s.mu.RUnlock()
 	if len(r.byDomain) > 0 {
 		for domain, ok := name.Key(), true; ok; domain, ok = domain.Parent() {
-			if servers := r.byDomain[domain]; servers != nil {
-				return domain, servers
+			if found, ok := r.byDomain[domain]; ok {
+				return found.id, found.servers
 			}
 		}
 	}
@@ -40,11 +47,12 @@ func (s *Store) Servers() []wire.Server {
 }
 
 func (s *Store) setRoutes() {
-	r := routes{defaults: defaultServers(s.upstreams), byDomain: map[wire.Name][]wire.Server{}}
+	r := routes{defaults: defaultServers(s.upstreams), byDomain: map[wire.Name]ruleRoute{}}
 	r.all = slices.Clone(r.defaults)
 	for _, rule := range s.rules {
 		servers := serversOf(s.upstreams, func(u Upstream) bool { return slices.Contains(rule.UpstreamIDs, u.ID) })
-		r.byDomain[rule.key()] = servers
+		domain := rule.key()
+		r.byDomain[domain] = ruleRoute{fmt.Sprint(domain, " ", servers), servers}
 		for _, server := range servers {
 			if !slices.Contains(r.all, server) {
 				r.all = append(r.all, server)

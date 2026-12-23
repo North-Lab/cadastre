@@ -53,7 +53,7 @@ func TestNameThatNoUpstreamIsForIsRefused(t *testing.T) {
 	}
 }
 
-func TestNewRuleAppliesToNamesInTheCacheToo(t *testing.T) {
+func TestNewOrChangedRuleAppliesToNamesInTheCacheToo(t *testing.T) {
 	t.Parallel()
 	missing := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		return q.Negative(dnsmessage.RCodeNameError, soaOf("net.", 3600))
@@ -65,6 +65,12 @@ func TestNewRuleAppliesToNamesInTheCacheToo(t *testing.T) {
 	a := answererWith(t, io.Discard, settings)
 	if got := a.Answer(question("nas.ts.net.")); got.Code != wire.NameError {
 		t.Fatalf("answered %+v", got)
+	}
+	settings.rules["ts.net."] = []wire.Server{startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Negative(dnsmessage.RCodeNameError, soaOf("ts.net.", 3600))
+	})}
+	if got := a.Answer(question("nas.ts.net.")); got.Code != wire.NameError || got.Authority[0].Name != "ts.net." {
+		t.Errorf("with a rule, answered %+v", got)
 	}
 	settings.rules["ts.net."] = []wire.Server{startWorking(t)}
 	requireAnswer(t, a, "nas.ts.net.")
