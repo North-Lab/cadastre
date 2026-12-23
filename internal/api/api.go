@@ -31,7 +31,7 @@ func Document() ([]byte, error) {
 	return api.OpenAPI().YAML()
 }
 
-func register(mux *http.ServeMux, options Options) (huma.API, publicPaths) {
+func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) {
 	config := huma.DefaultConfig("Cadastre", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	// The default hook adds a $schema field to every body, so a read would not
@@ -41,23 +41,21 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicPaths) {
 		emergencyAdminScheme: {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `" + emergencyAdminUser + "`."},
 	}
 	api := humago.New(mux, config)
-	public := publicPaths{}
+	public := publicOperations{}
 
 	registerPublic(api, public, huma.Operation{
 		OperationID: "get-health",
+		Method:      http.MethodGet,
 		Path:        "/v1/health",
 		Summary:     "Whether the node is working",
-		Description: "Answers 503 while the node knows of no leader.",
-		Errors:      []int{http.StatusServiceUnavailable},
+		Description: "About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.",
 	}, func(context.Context, *struct{}) (*body[Health], error) {
-		if options.Node.Status().LeaderID == "" {
-			return nil, huma.Error503ServiceUnavailable("the cluster has no leader")
-		}
 		return &body[Health]{Health{Status: "ok"}}, nil
 	})
 
 	registerPublic(api, public, huma.Operation{
 		OperationID: "get-version",
+		Method:      http.MethodGet,
 		Path:        "/v1/version",
 		Summary:     "The version of Cadastre the node runs",
 	}, func(context.Context, *struct{}) (*body[Version], error) {
@@ -104,10 +102,9 @@ func newStatus(s cluster.Status) Status {
 	return status
 }
 
-// registerPublic adds a GET operation that needs no credentials.
-func registerPublic[I, O any](api huma.API, public publicPaths, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Method = http.MethodGet
-	public[operation.Path] = true
+// registerPublic adds an operation that needs no credentials.
+func registerPublic[I, O any](api huma.API, public publicOperations, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	public.add(operation)
 	huma.Register(api, operation, handler)
 }
 

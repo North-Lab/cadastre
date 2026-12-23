@@ -13,16 +13,21 @@ import (
 )
 
 func hashPasswordCommand(stdin io.Reader, stdout, stderr io.Writer) int {
-	chosen, err := readPassword(stdin, stderr)
-	if err == nil {
-		var hash string
-		if hash, err = password.Hash(chosen); err == nil {
-			fmt.Fprintln(stdout, hash)
-			return 0
-		}
+	hash, err := hashPassword(stdin, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "cadastre hash-password: %v\n", err)
+		return 1
 	}
-	fmt.Fprintf(stderr, "cadastre hash-password: %v\n", err)
-	return 1
+	fmt.Fprintln(stdout, hash)
+	return 0
+}
+
+func hashPassword(stdin io.Reader, prompt io.Writer) (string, error) {
+	chosen, err := readPassword(stdin, prompt)
+	if err != nil {
+		return "", err
+	}
+	return password.Hash(chosen)
 }
 
 func readPassword(stdin io.Reader, prompt io.Writer) ([]byte, error) {

@@ -110,7 +110,7 @@ openapi: 3.1.0
 paths:
   /v1/health:
     get:
-      description: Answers 503 while the node knows of no leader.
+      description: About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
       operationId: get-health
       responses:
         "200":
@@ -119,18 +119,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/Health"
           description: OK
-        "500":
+        default:
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
-          description: Internal Server Error
-        "503":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Service Unavailable
+          description: Error
       summary: Whether the node is working
   /v1/status:
     get:

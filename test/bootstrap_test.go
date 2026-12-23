@@ -29,40 +29,51 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		}
 	}
 
+	otherKey := func(t *testing.T, c *harness.Config) {
+		certificate, err := os.ReadFile(c.Path("tls.crt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.WriteCertificate(t, "other.test")
+		c.WriteFile(t, "tls.crt", string(certificate))
+	}
+
 	for name, test := range map[string]struct {
 		change  func(*testing.T, *harness.Config)
 		setting string
+		reason  string
 	}{
-		"unknown setting":             {set("api.lisen", "127.0.0.1:0"), "api.lisen"},
-		"unknown table":               {set("dns.listen", "127.0.0.1:0"), "dns.listen"},
-		"wrong type":                  {set("api.listen", "127.0.0.1:0"), "api.listen"},
-		"no data directory":           {unset("data_dir"), "data_dir"},
-		"relative data directory":     {set("data_dir", "data"), "data_dir"},
-		"data directory is a file":    {func(_ *testing.T, c *harness.Config) { c.Set("data_dir", c.Path("tls.crt")) }, "data_dir"},
-		"no node ID":                  {unset("node.id"), "node.id"},
-		"invalid node ID":             {set("node.id", "dns 1"), "node.id"},
-		"no listen address":           {unset("api.listen"), "api.listen"},
-		"listen address with a name":  {set("api.listen", []string{"localhost:0"}), "api.listen"},
-		"listen address without port": {set("api.listen", []string{"127.0.0.1"}), "api.listen"},
-		"listen address not local":    {set("api.listen", []string{"192.0.2.1:0"}), "api.listen"},
-		"no certificate setting":      {unset("api.certificate_file"), "api.certificate_file"},
-		"no certificate file":         {remove("tls.crt"), "api.certificate_file"},
-		"damaged certificate":         {write("tls.crt", secret), "api.certificate_file"},
-		"no private key setting":      {unset("api.private_key_file"), "api.private_key_file"},
-		"no private key file":         {remove("tls.key"), "api.private_key_file"},
-		"damaged private key":         {write("tls.key", secret), "api.private_key_file"},
-		"no encryption key setting":   {unset("encryption_key_file"), "encryption_key_file"},
-		"no encryption key file":      {remove("encryption.key"), "encryption_key_file"},
-		"empty encryption key":        {write("encryption.key", ""), "encryption_key_file"},
-		"encryption key not base64":   {write("encryption.key", secret), "encryption_key_file"},
-		"encryption key too short":    {write("encryption.key", "aHVudGVyMi1odW50ZXIy"), "encryption_key_file"},
-		"no admin hash setting":       {unset("emergency_admin.password_hash_file"), "emergency_admin.password_hash_file"},
-		"no admin hash file":          {remove("admin.hash"), "emergency_admin.password_hash_file"},
-		"password instead of a hash":  {write("admin.hash", secret), "emergency_admin.password_hash_file"},
-		"weak admin hash":             {write("admin.hash", "$2a$04$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNzy"), "emergency_admin.password_hash_file"},
-		"truncated admin hash":        {write("admin.hash", "$2a$12$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNz"), "emergency_admin.password_hash_file"},
-		"secret instead of its file":  {set("encryption_key_file", secret), "encryption_key_file"},
-		"secret that looks absolute":  {set("encryption_key_file", "/"+secret), "encryption_key_file"},
+		"unknown setting":             {set("api.lisen", "127.0.0.1:0"), "api.lisen", "unknown setting"},
+		"unknown table":               {set("dns.listen", "127.0.0.1:0"), "dns.listen", "unknown setting"},
+		"wrong type":                  {set("api.listen", "127.0.0.1:0"), "api.listen", "incompatible types"},
+		"no data directory":           {unset("data_dir"), "data_dir", "required"},
+		"relative data directory":     {set("data_dir", "data"), "data_dir", "not an absolute path"},
+		"data directory is a file":    {func(_ *testing.T, c *harness.Config) { c.Set("data_dir", c.Path("tls.crt")) }, "data_dir", "not a directory"},
+		"no node ID":                  {unset("node.id"), "node.id", "required"},
+		"invalid node ID":             {set("node.id", "dns 1"), "node.id", "must be 1 to 63"},
+		"no listen address":           {unset("api.listen"), "api.listen", "required"},
+		"listen address with a name":  {set("api.listen", []string{"localhost:0"}), "api.listen", "is not an IP address and port"},
+		"listen address without port": {set("api.listen", []string{"127.0.0.1"}), "api.listen", "is not an IP address and port"},
+		"listen address not local":    {set("api.listen", []string{"192.0.2.1:0"}), "api.listen", "cannot assign requested address"},
+		"no certificate setting":      {unset("api.certificate_file"), "api.certificate_file", "required"},
+		"no certificate file":         {remove("tls.crt"), "api.certificate_file", "no such file"},
+		"damaged certificate":         {write("tls.crt", secret), "api.certificate_file", "certificate input"},
+		"no private key setting":      {unset("api.private_key_file"), "api.private_key_file", "required"},
+		"no private key file":         {remove("tls.key"), "api.private_key_file", "no such file"},
+		"damaged private key":         {write("tls.key", secret), "api.private_key_file", "key input"},
+		"another certificate's key":   {otherKey, "api.private_key_file", "does not match"},
+		"no encryption key setting":   {unset("encryption_key_file"), "encryption_key_file", "required"},
+		"no encryption key file":      {remove("encryption.key"), "encryption_key_file", "no such file"},
+		"empty encryption key":        {write("encryption.key", ""), "encryption_key_file", "must hold 32 random bytes"},
+		"encryption key not base64":   {write("encryption.key", secret), "encryption_key_file", "must hold 32 random bytes"},
+		"encryption key too short":    {write("encryption.key", "aHVudGVyMi1odW50ZXIy"), "encryption_key_file", "must hold 32 random bytes"},
+		"no admin hash setting":       {unset("emergency_admin.password_hash_file"), "emergency_admin.password_hash_file", "required"},
+		"no admin hash file":          {remove("admin.hash"), "emergency_admin.password_hash_file", "no such file"},
+		"password instead of a hash":  {write("admin.hash", secret), "emergency_admin.password_hash_file", "not a bcrypt hash"},
+		"weak admin hash":             {write("admin.hash", "$2a$04$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNzy"), "emergency_admin.password_hash_file", "cost is 4"},
+		"truncated admin hash":        {write("admin.hash", "$2a$12$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNz"), "emergency_admin.password_hash_file", "not a bcrypt hash"},
+		"secret instead of its file":  {set("encryption_key_file", secret), "encryption_key_file", "not an absolute path"},
+		"secret that looks absolute":  {set("encryption_key_file", "/"+secret), "encryption_key_file", "no such file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -74,14 +85,14 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 			if result.Code != 1 {
 				t.Errorf("exit code %d, want 1", result.Code)
 			}
-			if !strings.Contains(result.Stderr, test.setting) {
-				t.Errorf("the message does not name %s:\n%s", test.setting, result.Stderr)
+			if !strings.Contains(result.Stderr, test.setting) || !strings.Contains(result.Stderr, test.reason) {
+				t.Errorf("the message does not say %q about %s:\n%s", test.reason, test.setting, result.Stderr)
 			}
 			if output := result.Stdout + result.Stderr; strings.Contains(output, secret) || strings.Contains(output, "aHVudGVy") {
 				t.Errorf("the output shows the content of a secret file:\n%s", output)
 			}
 			for file := range listFiles(t, config.Dir) {
-				if !before[file] && file != "bootstrap.toml" && !strings.HasPrefix(file, "data") {
+				if !before[file] && file != "bootstrap.toml" {
 					t.Errorf("the start created %s", file)
 				}
 			}
@@ -109,10 +120,13 @@ func TestEveryInvalidSettingIsNamedAtOnce(t *testing.T) {
 	t.Parallel()
 	config := harness.NewConfig(t)
 	config.Unset("node.id")
+	config.WriteFile(t, "tls.key", "damaged")
 	config.Unset("encryption_key_file")
 	result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t))
-	if !strings.Contains(result.Stderr, "node.id") || !strings.Contains(result.Stderr, "encryption_key_file") {
-		t.Fatalf("stderr:\n%s", result.Stderr)
+	for _, setting := range []string{"node.id", "api.private_key_file", "encryption_key_file"} {
+		if !strings.Contains(result.Stderr, setting) {
+			t.Errorf("the message does not name %s:\n%s", setting, result.Stderr)
+		}
 	}
 }
 

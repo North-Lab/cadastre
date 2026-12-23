@@ -17,20 +17,29 @@ const (
 	concurrentPasswordChecks = 1
 )
 
-// publicPaths can be read without credentials.
-type publicPaths map[string]bool
+// publicOperations need no credentials. Each is a method and a path.
+type publicOperations map[string]bool
 
-func (p publicPaths) allow(r *http.Request) bool {
-	return p[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+func (p publicOperations) add(operation huma.Operation) {
+	p[operation.Method+" "+operation.Path] = true
+}
+
+// allow treats HEAD as GET, as the router does.
+func (p publicOperations) allow(r *http.Request) bool {
+	method := r.Method
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	return p[method+" "+r.URL.Path]
 }
 
 type authenticator struct {
 	emergencyAdminHash string
-	public             publicPaths
+	public             publicOperations
 	checks             chan struct{}
 }
 
-func newAuthenticator(emergencyAdminHash string, public publicPaths) *authenticator {
+func newAuthenticator(emergencyAdminHash string, public publicOperations) *authenticator {
 	return &authenticator{emergencyAdminHash, public, make(chan struct{}, concurrentPasswordChecks)}
 }
 

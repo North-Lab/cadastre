@@ -178,7 +178,7 @@ type ClientInterface interface {
 
 	// GetHealth Whether the node is working
 	//
-	// Answers 503 while the node knows of no leader.
+	// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
 	//
 	// Corresponds with GET /v1/health (the `GetHealth` operationId).
 	GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -196,7 +196,7 @@ type ClientInterface interface {
 
 // GetHealth Whether the node is working
 //
-// Answers 503 while the node knows of no leader.
+// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
 //
 // Corresponds with GET /v1/health (the `GetHealth` operationId).
 func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -368,7 +368,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetHealthWithResponse Whether the node is working
 	//
-	// Answers 503 while the node knows of no leader.
+	// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -395,10 +395,8 @@ type GetHealthResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Health
-	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
-	ApplicationproblemJSON500 *ErrorModel
-	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
-	ApplicationproblemJSON503 *ErrorModel
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ErrorModel
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -406,14 +404,9 @@ func (r GetHealthResponse) GetJSON200() *Health {
 	return r.JSON200
 }
 
-// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
-func (r GetHealthResponse) GetApplicationproblemJSON500() *ErrorModel {
-	return r.ApplicationproblemJSON500
-}
-
-// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GetHealthResponse) GetApplicationproblemJSON503() *ErrorModel {
-	return r.ApplicationproblemJSON503
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetHealthResponse) GetApplicationproblemJSONDefault() *ErrorModel {
+	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
@@ -550,7 +543,7 @@ func (r GetVersionResponse) ContentType() string {
 
 // GetHealthWithResponse Whether the node is working
 //
-// Answers 503 while the node knows of no leader.
+// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -610,19 +603,12 @@ func ParseGetHealthResponse(rsp *http.Response) (*GetHealthResponse, error) {
 		}
 		response.JSON200 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.ApplicationproblemJSON500 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest ErrorModel
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.ApplicationproblemJSON503 = &dest
+		response.ApplicationproblemJSONDefault = &dest
 
 	}
 

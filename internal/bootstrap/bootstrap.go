@@ -3,6 +3,7 @@
 package bootstrap
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -62,10 +63,7 @@ func Load(path string) (*File, error) {
 	report("data_dir", checkPath(f.DataDir))
 	report("node.id", checkNodeID(f.Node.ID))
 	report("api.listen", checkListen(f.API.Listen))
-	_, err = readFile(f.API.CertificateFile)
-	report("api.certificate_file", err)
-	_, err = readFile(f.API.PrivateKeyFile)
-	report("api.private_key_file", err)
+	checkCertificate(f.API.CertificateFile, f.API.PrivateKeyFile, report)
 	report("encryption_key_file", checkEncryptionKey(f.EncryptionKeyFile))
 	f.EmergencyAdminHash, err = readPasswordHash(f.EmergencyAdmin.PasswordHashFile)
 	report("emergency_admin.password_hash_file", err)
@@ -107,6 +105,18 @@ func checkListen(addresses []string) error {
 		}
 	}
 	return nil
+}
+
+func checkCertificate(certificateFile, privateKeyFile string, report func(setting string, err error)) {
+	certificate, certificateErr := readFile(certificateFile)
+	report("api.certificate_file", certificateErr)
+	privateKey, privateKeyErr := readFile(privateKeyFile)
+	report("api.private_key_file", privateKeyErr)
+	if certificateErr != nil || privateKeyErr != nil {
+		return
+	}
+	_, err := tls.X509KeyPair([]byte(certificate), []byte(privateKey))
+	report("api.certificate_file and api.private_key_file", err)
 }
 
 func checkEncryptionKey(path string) error {

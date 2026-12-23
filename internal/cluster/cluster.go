@@ -70,8 +70,11 @@ func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, lo
 	if err != nil {
 		return nil, fmt.Errorf("data_dir: %w", err)
 	}
-	// Nodes cannot join each other yet, so Raft opens no port. The address is
-	// stored in the cluster's configuration and must not change between starts.
+	// Nodes cannot join each other yet, so Raft opens no port, and the cluster's
+	// configuration on disk holds the node ID as a stand-in address. A node opened
+	// with a real transport still leads its cluster of one, whatever address is
+	// stored, and raft.AddVoter with its own ID then replaces the address. Joining
+	// must do that before it adds a second node, which would dial the stand-in.
 	address, transport := raft.NewInmemTransport(raft.ServerAddress(id))
 
 	exists, err := raft.HasExistingState(store, store, snapshots)
