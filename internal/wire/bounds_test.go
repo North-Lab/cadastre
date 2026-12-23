@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -91,10 +92,17 @@ func TestQueriesInProgressOnOneConnectionAreLimited(t *testing.T) {
 func TestSlowAnswersKeepTheirPlaces(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var inProgress, most atomic.Int32
+		var mu sync.Mutex
+		inProgress, most := 0, 0
+		count := func(n int) {
+			mu.Lock()
+			defer mu.Unlock()
+			inProgress += n
+			most = max(most, inProgress)
+		}
 		connection := serveOverPipe(t, Handlers{Query: func(Query) Response {
-			most.Store(max(most.Load(), inProgress.Add(1)))
-			defer inProgress.Add(-1)
+			count(1)
+			defer count(-1)
 			time.Sleep(3 * replyTimeout)
 			return Response{}
 		}})
@@ -109,8 +117,10 @@ func TestSlowAnswersKeepTheirPlaces(t *testing.T) {
 				t.Fatalf("after %d answers: %v", i, err)
 			}
 		}
-		if n := most.Load(); n != maxUnanswered {
-			t.Errorf("%d queries were in progress at once, want %d", n, maxUnanswered)
+		mu.Lock()
+		defer mu.Unlock()
+		if most != maxUnanswered {
+			t.Errorf("%d queries were in progress at once, want %d", most, maxUnanswered)
 		}
 	})
 }

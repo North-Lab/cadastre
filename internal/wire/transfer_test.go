@@ -78,7 +78,7 @@ func connect(t *testing.T, address string) *net.TCPConn {
 
 func send(t *testing.T, to io.Writer, packet []byte) {
 	t.Helper()
-	if _, err := to.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+	if _, err := to.Write(framed(packet)); err != nil {
 		t.Fatal(err)
 	}
 }

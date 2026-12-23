@@ -85,16 +85,11 @@ func (c *halfCloseConn) SetWriteDeadline(time.Time) error { return nil }
 // startTransfer waits for the client's earlier zone transfers. Until the caller
 // ends this one, the connection stays open even if no query comes.
 func (c *halfCloseConn) startTransfer() (end func()) {
-	count := func(n int) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.transfers += n
-	}
-	count(1)
+	c.add(&c.transfers, 1)
 	c.transferring.take()
 	return func() {
 		c.transferring.leave()
-		count(-1)
+		c.add(&c.transfers, -1)
 	}
 }
 
@@ -131,13 +126,14 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 // serve says that a message will get its reply, however long that takes, until the
 // caller ends it.
 func (c *halfCloseConn) serve() (end func()) {
-	count := func(n int) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.serving += n
-	}
-	count(1)
-	return func() { count(-1) }
+	c.add(&c.serving, 1)
+	return func() { c.add(&c.serving, -1) }
+}
+
+func (c *halfCloseConn) add(counter *int, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	*counter += n
 }
 
 // startReply waits until no other reply is being packed or sent, or a client that does
@@ -204,11 +200,7 @@ func (c *halfCloseConn) forgetUnserved() {
 }
 
 // expectAnotherReply says that the next reply is not the last one to its query.
-func (c *halfCloseConn) expectAnotherReply() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.settled--
-}
+func (c *halfCloseConn) expectAnotherReply() { c.add(&c.settled, -1) }
 
 // Write is called once for each reply. After an error the client cannot tell
 // where the next reply starts, so the connection ends.
@@ -220,9 +212,7 @@ func (c *halfCloseConn) Write(p []byte) (int, error) {
 	if err != nil {
 		c.breakOff()
 	}
-	c.mu.Lock()
-	c.settled++
-	c.mu.Unlock()
+	c.add(&c.settled, 1)
 	c.wake()
 	return n, err
 }

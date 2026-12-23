@@ -1,6 +1,8 @@
 package test
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -50,6 +52,13 @@ func TestOneClientHasALimitedNumberOfConnections(t *testing.T) {
 		}},
 		"the API": {node.Address, func(connection net.Conn) bool {
 			return tls.Client(connection, &tls.Config{InsecureSkipVerify: true}).Handshake() == nil
+		}},
+		"the metrics": {node.MetricsAddresses[0], func(connection net.Conn) bool {
+			if _, err := connection.Write([]byte("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+				return false
+			}
+			response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+			return err == nil && response.StatusCode == http.StatusOK
 		}},
 	} {
 		var open []net.Conn
@@ -152,4 +161,26 @@ func TestAPIClosesConnectionsThatNeverFinishTheirRequests(t *testing.T) {
 		}
 	}
 	requireStatus(t, "health", http.StatusOK, "")(node.Client().GetHealthWithResponse(t.Context()))
+}
+
+// The node stops reading requests once its answers have nowhere to go, so in the end
+// the client cannot write either.
+func TestAPIClosesTheConnectionOfAClientThatDoesNotRead(t *testing.T) {
+	t.Parallel()
+	const wait = 75 * time.Second
+	node := harness.Start(t, harness.NewConfig(t))
+	connection := dialFrom(t, "127.0.0.2", node.Address)
+	secured := tls.Client(connection, &tls.Config{InsecureSkipVerify: true})
+	if err := secured.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	connection.SetDeadline(time.Now().Add(wait))
+	requests := bytes.Repeat([]byte("GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n"), 100)
+	for {
+		if _, err := secured.Write(requests); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the connection is still open after %s", wait)
+		} else if err != nil {
+			return
+		}
+	}
 }

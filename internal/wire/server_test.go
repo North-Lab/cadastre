@@ -3,7 +3,6 @@ package wire
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
@@ -55,7 +54,7 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
 	packet := message(1, 0, raw("big", "example"), []byte{0, 16, 0, 1})
-	if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+	if _, err := connection.Write(framed(packet)); err != nil {
 		t.Fatal(err)
 	}
 	var response [14]byte

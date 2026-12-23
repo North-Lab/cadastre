@@ -278,7 +278,7 @@ func Respond(handlers Handlers, packet []byte) ([][]byte, error) {
 }
 
 func (s *server) respond(packet []byte) ([][]byte, error) {
-	m := &dns.Msg{Data: append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)}
+	m := &dns.Msg{Data: framed(packet)}
 	m.Options = dns.MsgOptionUnpackQuestion
 	if m.Unpack() != nil || s.accept(m) != dns.MsgAccept {
 		return nil, nil

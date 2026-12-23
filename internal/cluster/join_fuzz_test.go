@@ -109,8 +109,8 @@ func (j *joinTarget) send(t testing.TB, stream []byte) []byte {
 	return answers
 }
 
-// joinsIn counts the answers that let a node in.
-func joinsIn(t testing.TB, answers []byte) (joined []joinAnswer) {
+// joinAnswersIn returns the answers that let a node in.
+func joinAnswersIn(t testing.TB, answers []byte) (joined []joinAnswer) {
 	t.Helper()
 	for from := bufio.NewReader(bytes.NewReader(answers)); ; {
 		response, err := http.ReadResponse(from, nil)
@@ -151,7 +151,7 @@ func FuzzJoinRequest(f *testing.F) {
 	f.Add([]byte("GET /join HTTP/1.0\r\n\r\n"))
 
 	target := startJoinTarget(f)
-	if answers := joinsIn(f, target.send(f, target.withSecrets([]byte(joinMessage(joinPath, good))))); len(answers) != 1 {
+	if answers := joinAnswersIn(f, target.send(f, target.withSecrets([]byte(joinMessage(joinPath, good))))); len(answers) != 1 {
 		f.Fatal("the good request does not work, so the fuzzer would check little")
 	}
 	target.undoJoin(f, "node-2")
@@ -162,7 +162,7 @@ func FuzzJoinRequest(f *testing.F) {
 		answers := target.send(t, target.withSecrets(input))
 		target.errors.Check(t)
 
-		joined := joinsIn(t, answers)
+		joined := joinAnswersIn(t, answers)
 		roster, tokens := node.state.nodes.Roster(), node.state.nodes.JoinTokens(time.Now())
 		added := slices.DeleteFunc(slices.Clone(roster.Nodes), func(n nodes.Node) bool { return slices.Contains(rosterBefore.Nodes, n) })
 		switch {
