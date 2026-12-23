@@ -88,7 +88,7 @@ func TestTofuChangesObjectsInPlaceUnlessTheyBecomeOthers(t *testing.T) {
 		strings.NewReplacer("www.home.example", "WWW.home.example.", "300", "60", `, "192.0.2.11"`, "").Replace(www))
 	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "update", "cadastre_record_set.www": "update"})
 	tofu.Apply()
-	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}, Owner: emergencyAdmin}
+	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}, ReverseRecords: new(false), Owner: emergencyAdmin}
 	if got := listRecordSets(t, node, zone.Id); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the record set is %+v, want %+v", got, want)
 	}

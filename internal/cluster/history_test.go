@@ -2,9 +2,11 @@ package cluster
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +289,38 @@ func TestHugeValueDoesNotPushOutTheHistory(t *testing.T) {
 	}
 	if entries[1].Omitted {
 		t.Error("a small entry says that its values are omitted")
+	}
+}
+
+func TestGeneratedRecordSetsHaveNoEntries(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	apply := func(c zones.Change) []audit.Entry {
+		t.Helper()
+		before := state.audit.Snapshot().LastID
+		if err := applyEntry(t, state, logEntry{Origin: origin, Time: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Zones: &c}); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(state.audit.Snapshot().Entries, func(e audit.Entry) bool { return e.ID <= before })
+	}
+	zone := func(operation zones.Operation, id, name string) zones.Change {
+		return zones.Change{Operation: operation, Zone: &zones.Zone{ID: id, Name: name, SOA: zones.SOA{PrimaryServer: name, Mailbox: "nobody.invalid"}}}
+	}
+	apply(zone(zones.CreateZone, "z", "home.example"))
+	apply(zone(zones.CreateZone, "r", "2.0.192.in-addr.arpa"))
+	withReverse := address("a", "www.home.example", "192.0.2.1")
+	for _, wanted := range []bool{false, true} {
+		withReverse.RecordSet.ReverseRecords = wanted
+		entries := apply(withReverse)
+		withReverse.Operation = zones.ReplaceRecordSet
+		if want := fmt.Sprintf(`"reverse_records":%v`, wanted); len(entries) != 1 || entries[0].Object.ID != "a" || !strings.Contains(string(entries[0].After), want) {
+			t.Errorf("an address record set has the entries %+v, want one with %s", entries, want)
+		}
+	}
+	if sets, err := state.zones.RecordSets("r"); err != nil || len(sets) != 1 || !sets[0].Generated {
+		t.Fatalf("the reverse zone has %+v, %v", sets, err)
+	}
+	if entries := apply(zone(zones.DeleteZone, "r", "2.0.192.in-addr.arpa")); len(entries) != 1 || entries[0].Object.Kind != audit.Zone {
+		t.Errorf("deleting the reverse zone made the entries %+v, want only one for the zone", entries)
 	}
 }

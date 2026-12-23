@@ -74,7 +74,7 @@ type logEntry struct {
 	Login     *login            `json:"login,omitempty"`
 }
 
-// result holds the change as it was applied, whose type depends on its kind.
+// result holds what the store of a change returned, whose type depends on its kind.
 type result struct {
 	change any
 	err    error

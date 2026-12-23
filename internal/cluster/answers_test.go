@@ -56,7 +56,7 @@ var firstAnswers = []storedAnswer{
 	}},
 }
 
-// laterAnswers are for the types that came later, which older snapshots lack.
+// laterAnswers are for what came later, which older snapshots lack.
 var laterAnswers = []storedAnswer{
 	{"_sip._tcp.home.example.", dnsmessage.TypeSRV, bodies{
 		&dnsmessage.SRVResource{Weight: 5, Port: 5060, Target: name("Sip.home.example.")},
@@ -75,6 +75,12 @@ var laterAnswers = []storedAnswer{
 	}},
 	{"types.home.example.", 35, bodies{
 		&dnsmessage.UnknownResource{Type: 35, Data: []byte("\x00\x64\x00\x0a\x01s\x07SIP+D2U\x00\x00")},
+	}},
+	{"7.2.0.192.in-addr.arpa.", dnsmessage.TypePTR, bodies{
+		&dnsmessage.PTRResource{PTR: name("Reverse.owned.example.")},
+	}},
+	{"8.2.0.192.in-addr.arpa.", dnsmessage.TypePTR, bodies{
+		&dnsmessage.PTRResource{PTR: name("hand.owned.example.")},
 	}},
 }
 
