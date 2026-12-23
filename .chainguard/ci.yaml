@@ -60,3 +60,8 @@ checks:
     timeout: 20m
     network: *goproxy
     cmd: [go, run, ./internal/fuzz, -each, 30s]
+  benchmark:
+    description: A node costs no more than a few times the CPU time of a simple server beside it, and stays within its memory target.
+    timeout: 10m
+    network: *goproxy
+    cmd: [go, test, ./test/benchmark, -count=1, -v, -run, TestCostsHaveNotGrownMuch, -regressions]
