@@ -1,0 +1,164 @@
+package nodes
+
+import (
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/North-Lab/cadastre/internal/problem"
+)
+
+type Operation string
+
+const (
+	// CreateAuthority also makes the node that runs the cluster alone its first one.
+	CreateAuthority Operation = "create-cluster-ca"
+	CreateJoinToken Operation = "create-join-token"
+	DeleteJoinToken Operation = "delete-join-token"
+	// JoinNode uses up the token.
+	JoinNode   Operation = "join-node"
+	RemoveNode Operation = "remove-node"
+)
+
+// Change is one change to the nodes. It is stored in the Raft log, so a node must
+// be able to read what an older version wrote.
+type Change struct {
+	Operation Operation  `json:"operation"`
+	Authority *Authority `json:"authority,omitempty"`
+	Node      *Node      `json:"node,omitempty"`
+	Token     *JoinToken `json:"join_token,omitempty"`
+}
+
+func (a Authority) check() error {
+	if a.SealedKey == "" {
+		return errors.New("the certificate authority has no key")
+	}
+	if _, err := x509.ParseCertificate(a.Certificate); err != nil {
+		return fmt.Errorf("the certificate authority: %w", err)
+	}
+	return nil
+}
+
+func (t JoinToken) check() error {
+	if t.ID == "" || t.Hash == "" || t.ExpiresAt.IsZero() {
+		return errors.New("the join token has no ID, no hash or no expiry")
+	}
+	return nil
+}
+
+// Check finds the mistakes that do not depend on what the store holds.
+func (c Change) Check() error {
+	switch c.Operation {
+	case CreateAuthority:
+		if c.Authority == nil || c.Node == nil {
+			return fmt.Errorf("the change %q has no authority or no node", c.Operation)
+		}
+		return errors.Join(c.Authority.check(), CheckID(c.Node.ID))
+	case CreateJoinToken:
+		if c.Token == nil {
+			return fmt.Errorf("the change %q has no join token", c.Operation)
+		}
+		return c.Token.check()
+	case DeleteJoinToken:
+		if c.Token == nil {
+			return fmt.Errorf("the change %q has no join token", c.Operation)
+		}
+		return nil
+	case JoinNode:
+		if c.Node == nil || c.Token == nil || c.Token.Hash == "" {
+			return fmt.Errorf("the change %q has no node or no join token", c.Operation)
+		}
+		return CheckID(c.Node.ID)
+	case RemoveNode:
+		if c.Node == nil {
+			return fmt.Errorf("the change %q has no node", c.Operation)
+		}
+		return nil
+	default:
+		return unknownChange(c.Operation)
+	}
+}
+
+func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
+
+// Apply makes a change, or refuses it and changes nothing. The time is that of the
+// change. A refusal is a *problem.Problem, and any other error means that this
+// version cannot read the change.
+func (s *Store) Apply(c Change, now time.Time) (Change, error) {
+	if err := c.Check(); err != nil {
+		return Change{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokens = unexpired(s.tokens, now)
+	applied := Change{Operation: c.Operation}
+	switch c.Operation {
+	case CreateAuthority:
+		// Two requests for the first join token can both find no authority.
+		if s.roster.IsZero() {
+			s.roster.Authority = *c.Authority
+			s.add(c.Node.ID, now)
+		}
+		return applied, nil
+	case CreateJoinToken:
+		if s.roster.IsZero() {
+			return Change{}, problem.New(problem.Conflict, "", "the cluster has no certificate authority yet")
+		}
+		s.tokens = append(s.tokens, *c.Token)
+		applied.Token = c.Token
+		return applied, nil
+	case DeleteJoinToken:
+		i := slices.IndexFunc(s.tokens, func(t JoinToken) bool { return t.ID == c.Token.ID })
+		if i < 0 {
+			return Change{}, problem.New(problem.NotFound, "", fmt.Sprintf("there is no join token with the ID %q", c.Token.ID))
+		}
+		s.tokens = slices.Delete(s.tokens, i, i+1)
+		return applied, nil
+	case JoinNode:
+		i, err := s.usable(c.Token.Hash, now)
+		if err != nil {
+			return Change{}, err
+		}
+		if _, taken := s.roster.Named(c.Node.ID); taken {
+			return Change{}, AlreadyExists(c.Node.ID)
+		}
+		s.tokens = slices.Delete(s.tokens, i, i+1)
+		node := s.add(c.Node.ID, now)
+		applied.Node = &node
+		return applied, nil
+	case RemoveNode:
+		i := slices.IndexFunc(s.roster.Nodes, func(n Node) bool { return n.ID == c.Node.ID })
+		if i < 0 {
+			return Change{}, NotFound(c.Node.ID)
+		}
+		if len(s.roster.Nodes) == 1 {
+			return Change{}, ErrOnlyNode
+		}
+		s.roster.Nodes = slices.Delete(slices.Clone(s.roster.Nodes), i, i+1)
+		s.roster.Revision++
+		return applied, nil
+	default:
+		return Change{}, unknownChange(c.Operation)
+	}
+}
+
+// ErrOnlyNode refuses to remove the last node.
+var ErrOnlyNode = problem.New(problem.Conflict, "", "it is the only node of the cluster")
+
+func NotFound(id string) error {
+	return problem.New(problem.NotFound, "", fmt.Sprintf("there is no node with the ID %q", id))
+}
+
+func AlreadyExists(id string) error {
+	return problem.New(problem.Conflict, "", fmt.Sprintf("the cluster already has a node %q; choose another node.id, or remove that node first", id))
+}
+
+func (s *Store) add(id string, now time.Time) Node {
+	s.roster.Revision++
+	node := Node{ID: id, Number: s.roster.Revision, JoinedAt: now}
+	s.roster.Nodes = append(slices.Clone(s.roster.Nodes), node)
+	slices.SortFunc(s.roster.Nodes, byID)
+	return node
+}

@@ -167,3 +167,20 @@ func TestZonesAndForwardingRulesWinOverSpecialNames(t *testing.T) {
 	}
 	general.requireQueries(t, "special names", 0)
 }
+
+// The node answers a special name without holding a zone, so there is nothing to
+// transfer until someone creates one.
+func TestSpecialNameIsTransferredOnlyFromAZone(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	const name = "10.in-addr.arpa"
+	_, key := createUpdateKey(t, node, client.NewUpdateKey{Name: "reverse", Zones: []string{name}, ZoneTransfers: new(true)})
+	request, mac := key.sign(transferRequest(name, dnsmessage.TypeAXFR))
+	if got := key.exchange(t, node, "tcp", request, mac); got != (updateAnswer{code: codeNotAuth, signed: true}) {
+		t.Errorf("a transfer without a zone answered %+v", got)
+	}
+
+	zone := createZone(t, node, client.ZoneSettings{Name: name})
+	createRecordSet(t, node, zone.Id, recordSet("9.0.0.10.in-addr.arpa", "PTR", 60, "nas.home.arpa."))
+	requireRecords(t, "the zone", key.transfer(t, node, transferRequest(name, dnsmessage.TypeAXFR)), "9.0.0.10.in-addr.arpa. 60 PTR nas.home.arpa.")
+}

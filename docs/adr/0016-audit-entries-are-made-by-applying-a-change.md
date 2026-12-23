@@ -17,7 +17,7 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 
 **One entry is about one object.** Deleting a zone makes an entry for each of its record sets, and a new name of a token or an update key makes one for each object that it owns. Otherwise the history of a record set would not say how it ended.
 
-**Values are stored as JSON**, with the fields that the API gave the object then, except secrets, a zone's serial and a session's role. A later version shows them without understanding them.
+**Values are stored as JSON**, with the fields that the API gave the object then, except secrets, a zone's serial and a session's role. A later version shows them without understanding them, with one exception: a field added to a kind of object that exists already is left out while it has its default, and the API adds the default when it reads an entry without the field. `zone_transfers` of an update key is one (ADR 0020).
 
 **Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. The secret of an update key is not even shown encrypted. A new kind of object with a secret must do the same in `held`.
 
@@ -47,4 +47,4 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 - Changes from before there was an audit history have no time in the log, and make no entries.
 - What `held` returns decides whether an object has changed. A new kind of object needs a case there, and each new operation one in `touchedBy`. Only a DNS update has none there, because making it returns the record sets that it changed. Without it the change is not applied, and the state stops as at any change that it cannot read (ADR 0002). `TestEveryOperationHasAnEntry` finds that before a release: it reads the operations from the source and requires an entry of each.
 - The default limits, the fields that `held` returns, the types of refusal, the largest value that an entry keeps and the hour between equal refusals decide which entries exist or what they hold, but are in the code and not in the log. Nodes of two versions that differ in one of them would keep different histories without any error. So a new value or field has to be carried in the log, or take effect by a change that is written once every node has the new version.
-- Every change carries its time, route and client, so a version from before the audit history stops at the first one (ADR 0002). That is harmless while a cluster has one node. Joining nodes (#22) must keep such versions out.
+- Every change carries its time, route and client, so a version from before the audit history stops at the first one (ADR 0002). Such a version cannot join a cluster, so none is among several nodes (ADR 0019).

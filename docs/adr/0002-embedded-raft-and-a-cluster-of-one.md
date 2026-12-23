@@ -21,10 +21,9 @@ Losing one of three nodes leaves both answers and changes working with no manual
 
 Raft names a leader before the changes on disk are in memory, and an answer from half of the zones could be wrong. So a node answers DNS and zone requests only once it is ready.
 
-Today it is ready when a Raft barrier passes, which only a leader can do. That is enough for a cluster of one, the only kind that can exist until nodes can join. It is not enough for the promise above, and two Tickets must replace it:
+A leader is ready when a Raft barrier passes. Any other node asks the leader how far the log is committed, because a node that is behind does not know it, and is ready once it has applied that much.
 
-- **Joining nodes (#22):** a follower is ready once it has applied its leader's commit index. It has to learn that index from the leader, because a follower that is behind does not know it.
-- **Losing nodes (#23):** a node that restarts without quorum answers from the last state it knows was committed. Raft can restore that by itself (`RestoreCommittedLogs`), but only from a log store that records the commit index, and `raft-boltdb` does not. Until one does, such a node cannot tell committed changes on disk from uncommitted ones, so it waits.
+A node that restarts without quorum cannot do either, so it waits. Losing nodes (#23) must replace that, because such a node should answer from the last state it knows was committed. Raft can restore that by itself (`RestoreCommittedLogs`), but only from a log store that records the commit index, and `raft-boltdb` does not. Until one does, such a node cannot tell committed changes on disk from uncommitted ones.
 
 ## A change that a node cannot read
 

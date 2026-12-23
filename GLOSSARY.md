@@ -15,7 +15,7 @@ The **Nodes** that share one **Replicated state**. A single Node is a Cluster of
 _Avoid_: group, pool
 
 **Replicated state**:
-Everything every **Node** must agree on: zones, record sets, settings, credentials and audit history.
+Everything every **Node** must agree on: zones, record sets, settings, credentials, the **Roster**, the **Cluster CA** and the **Audit history**.
 _Avoid_: database, config
 
 **Quorum**:
@@ -26,9 +26,17 @@ _Avoid_: majority
 The small local file holding only what a **Node** needs before it can serve its API, and the addresses it listens on.
 _Avoid_: config file, settings file
 
+**Roster**:
+Which **Nodes** belong to a **Cluster**, as its **Replicated state** has them. It decides whose connections a Node accepts, so each Node also keeps a copy that it can read before it knows the Replicated state.
+_Avoid_: list of nodes, member list, membership
+
 **Join token**:
 A short-lived, single-use secret that lets one new **Node** into a **Cluster**.
 _Avoid_: invite, cluster key
+
+**Cluster CA**:
+The certificate authority inside a **Cluster**, whose certificates only its **Nodes** have. The API's certificate is another one, from the operator.
+_Avoid_: internal CA, root certificate
 
 **Snapshot**:
 A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
@@ -107,8 +115,12 @@ How long, and in how much space, the **Cluster** keeps its **Audit history**.
 _Avoid_: expiry, rotation
 
 **Update key**:
-A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
+A TSIG key that signs DNS updates, limited to certain zones, names and record types. With permission for it, the key also signs requests for a **Zone transfer** of those zones.
 _Avoid_: DDNS key, TSIG secret
+
+**Zone transfer**:
+A copy of everything that one **Zone** holds at one moment, which a client with an **Update key** gets over DNS.
+_Avoid_: zone dump, replication
 
 **API token**:
 A secret with a name, a **Role** and an expiry, with which one tool uses the API.

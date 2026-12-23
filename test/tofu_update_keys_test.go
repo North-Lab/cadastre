@@ -55,17 +55,19 @@ func TestTofuManagesUpdateKeysAndNoticesAChangedSecret(t *testing.T) {
 	tofu.Write(homeZone + strings.Replace(updateKeyBlock(withSecret(2)+`
   algorithm = "hmac-sha512"
   names     = ["*.home.example", "home.example"]
-  types     = ["TXT", "A"]`), "external-dns", "renamed", 1))
+  types     = ["TXT", "A"]
+  zone_transfers = true`), "external-dns", "renamed", 1))
 	requirePlan(t, tofu, map[string]string{keyAddress: "update"})
 	tofu.Apply()
 	after, _ := listUpdateKeys(t, node)
 	if len(after) != 1 || after[0].Id != keys[0].Id || after[0].Name != "renamed" || *after[0].Algorithm != "hmac-sha512" ||
-		after[0].Names == nil || len(*after[0].Names) != 2 || after[0].Types == nil || len(*after[0].Types) != 2 {
+		after[0].Names == nil || len(*after[0].Names) != 2 || after[0].Types == nil || len(*after[0].Types) != 2 ||
+		!*after[0].ZoneTransfers {
 		t.Errorf("the keys are %s", describe(after))
 	}
 	tofu.Write(homeZone + updateKeyBlock(withSecret(2)))
 	tofu.Apply()
-	if after, _ := listUpdateKeys(t, node); after[0].Names != nil || after[0].Types != nil || *after[0].Algorithm != "hmac-sha256" {
+	if after, _ := listUpdateKeys(t, node); after[0].Names != nil || after[0].Types != nil || *after[0].ZoneTransfers || *after[0].Algorithm != "hmac-sha256" {
 		t.Errorf("without the limits, the keys are %s", describe(after))
 	}
 	tofu.Write(homeZone)

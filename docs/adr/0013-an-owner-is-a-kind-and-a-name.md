@@ -45,6 +45,6 @@ ADR 0004 gives every object one owner. An owner is stored as a kind and a name, 
 - Moving an old token out of the way by renaming it, to overlap it with a new one, moves its objects along with it. Extend the old token's expiry instead, or delete it first.
 - The writer's name is read when a request is authenticated. A request that is under way while its token is renamed can create an object under the old name, which then needs a takeover.
 - A takeover stores only the new owner on the object. The audit history has who the owner was before, from the same change (ADR 0016).
-- A version from before owners ignores the writer, so it would apply a change that newer ones refuse. That is harmless while a cluster has one node. Joining nodes (#22) must keep such versions out.
+- A version from before owners ignores the writer, so it would apply a change that newer ones refuse. Such a version cannot join a cluster, so none is among several nodes (ADR 0019).
 - If the identity provider's issuer changes, even only in its spelling, everyone needs a takeover for what they made before.
 - Renaming a token to the name of a deleted one merges what the two own.

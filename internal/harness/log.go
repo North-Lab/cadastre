@@ -35,3 +35,17 @@ func (l *LogBuffer) Require(t testing.TB, text string) {
 		}
 	}
 }
+
+// Eventually waits until the check gives no error.
+func Eventually(t testing.TB, check func() error) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Since(start) > deadline {
+			t.Fatal(err)
+		}
+	}
+}

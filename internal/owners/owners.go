@@ -16,6 +16,8 @@ const (
 	APIToken       Kind = "api-token"
 	UpdateKey      Kind = "update-key"
 	Person         Kind = "person"
+	// JoinToken is the writer of a node that joined, by the ID of its token.
+	JoinToken Kind = "join-token"
 )
 
 // Owner is stored with every object, and with every change as its writer. The
