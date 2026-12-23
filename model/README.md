@@ -28,30 +28,36 @@ TLC tried every order of the steps within these bounds, with the results that th
 | Configuration | Bounds | Ends | Distinct states |
 |---|---|---|---|
 | `Formats-back` | 2 nodes, 3 stops, 1 goes back, 1 change of leader |  | 126,907 |
-| `Formats-finish-three` | 3 nodes, 3 stops | yes | 117,868 |
 | `Formats-finish` | 2 nodes, 3 stops, 1 goes back | yes | 37,283 |
 | `Formats-join` | 2 nodes, 1 joins, 2 stops |  | 108,144 |
-| `Formats-remove` | 3 nodes, 1 of them not started yet, 1 removal, 2 stops |  | 993,550 |
+| `Formats-remove` | 3 nodes, 1 of them not started yet, 1 removal, 1 stop |  | 36,753 |
 | `Formats-three` | 3 nodes, 3 stops |  | 117,868 |
-| `Nodes-changes` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 2 changes of leader |  | 254,336 |
-| `Nodes-crash` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 1 change of leader |  | 536,330 |
-| `Nodes-finish-change` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 change of leader | yes | 19,929 |
-| `Nodes-finish-crash` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash | yes | 22,519 |
+| `Nodes-changes` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 2 changes of leader |  | 237,053 |
+| `Nodes-control-lock` | 4 nodes, 1 of them dead, 2 removals |  | 2,673 |
+| `Nodes-finish-change` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 change of leader | yes | 18,807 |
+| `Nodes-finish-crash` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash | yes | 21,421 |
 | `Nodes-finish-four` | 4 nodes, 1 removal, 1 loss for good | yes | 27,628 |
-| `Nodes-finish-join` | 2 nodes, 1 joins, 1 removal, 1 change of leader | yes | 80,727 |
-| `Nodes-finish-loss` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 loss for good | yes | 3,297 |
+| `Nodes-finish-join` | 2 nodes, 1 joins, 1 removal, 1 change of leader | yes | 74,585 |
+| `Nodes-finish-loss` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 loss for good | yes | 3,138 |
 | `Nodes-finish-two` | 3 nodes, 2 removals | yes | 3,425 |
+| `Nodes-finish-vote` | 2 nodes, 1 joins, 1 change of leader, 1 loss for good | yes | 5,852 |
+| `Nodes-finish-vote-four` | 3 nodes, 1 joins, 1 loss for good | yes | 7,716 |
 | `Nodes-four` | 4 nodes, 1 of them dead, 2 removals, 1 change of leader |  | 146,472 |
-| `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564 |
-| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747 |
-| `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023 |
-| `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,794,772 |
-| `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
+| `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564† |
+| `Formats-large-finish-three` | 3 nodes, 3 stops | yes | 117,868 |
+| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747† |
+| `Formats-large-remove` | 3 nodes, 1 of them not started yet, 1 removal, 2 stops |  | 993,550 |
+| `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023† |
+| `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,284,465 |
+| `Nodes-large-control-unlisted` | 2 nodes, 1 joins, 1 removal, 2 changes of leader | yes | 244,025 |
 | `Nodes-large-finish-two` | 3 nodes, 2 removals, 1 change of leader | yes | 97,795 |
-| `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,968,364 |
-| `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 717,368 |
+| `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
+| `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,191,664 |
+| `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 697,287 |
 
-On two cores, the small ones took about 10 minutes together, and the large ones up to 20 minutes each. A configuration that must fail stops at the first fault, so its number of states says nothing.
+† From before the review of PR #77, whose changes do not affect these.
+
+On two cores, the small ones took about 3 minutes together, and the large ones up to 20 minutes each. A configuration that must fail stops at the first fault, so its number of states says nothing.
 
 ## Nodes
 
@@ -154,4 +160,4 @@ The repair that the other configurations have is not in the code yet:
 - **`CutFirst`:** the leader's link refuses Raft to a node before `RemoveServer`, and allows it again if the removal fails. The removed node then never gets the entry.
 - **`VoteLast`:** the leader sends nothing to a node whose vote is not committed yet, as long as it reaches enough of the others to commit it. So those know of the vote first. This depends on what is committed and not on what the leader is doing, so it also holds for one that lost its place and leads again. Raft tells the state machine each list of servers that is committed (`ConfigurationStore`), and `GetConfiguration` returns the latest.
 
-Once the code has the repair, rename the `found` configurations to `broken`. They then show what each part is for, as `Nodes-broken-unlisted` does.
+Once the code has the repair, rename the `found` configurations to `broken`. They then show what each part is for, as `Nodes-large-broken-unlisted` does.
