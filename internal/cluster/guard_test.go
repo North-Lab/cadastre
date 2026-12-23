@@ -99,7 +99,7 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 		}
 		defer pipeline.Close()
 		request := &raft.AppendEntriesRequest{Term: 3, LeaderCommitIndex: test.committed, Entries: []*raft.Log{list}}
-		if _, err := pipeline.AppendEntries(request, nil); test.to == "c" && errors.Is(err, errHeldBack) != test.held {
+		if _, err := pipeline.AppendEntries(request, nil); errors.Is(err, errHeldBack) != test.held {
 			t.Errorf("%s: a pipeline gives %v, want it held back: %t", name, err, test.held)
 		}
 		older := &raft.Log{Index: index - 1, Type: raft.LogConfiguration}
@@ -155,6 +155,38 @@ func TestGuardGivesTheOthersTimeBeforeItTakesThemForGone(t *testing.T) {
 	require("once b stores again", 4, true)
 }
 
+// Raft sends entries through a pipeline once a node has caught up, and heartbeats beside it.
+func TestGuardNoticesAHangingDiskBehindAPipeline(t *testing.T) {
+	t.Parallel()
+	transport := answering{answers: map[raft.ServerID]func(*raft.AppendEntriesResponse) error{"b": takes, "c": takes}}
+	guard := newGuard(transport, "a", func() (serverLists, error) {
+		return serverLists{index: 7, latest: voters("a", "b", "c"), before: withLearner(voters("a", "b"), "c")}, nil
+	})
+	now := time.Now()
+	guard.now = func() time.Time { return now }
+	send := func(to raft.ServerID, entries ...*raft.Log) error {
+		return guard.AppendEntries(to, "", &raft.AppendEntriesRequest{Term: 3, Entries: entries}, &raft.AppendEntriesResponse{Term: 3})
+	}
+	pipeline, err := guard.AppendEntriesPipeline("b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipeline.Close()
+	if _, err := pipeline.AppendEntries(&raft.AppendEntriesRequest{Term: 3, Entries: []*raft.Log{{Index: 6}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	vote := &raft.Log{Index: 7, Type: raft.LogConfiguration}
+	send("b")
+	if err := send("c", vote); !errors.Is(err, errHeldBack) {
+		t.Errorf("while b may still store the entries, sending the vote gives %v", err)
+	}
+	now = now.Add(storesWithin)
+	send("b")
+	if err := send("c", vote); errors.Is(err, errHeldBack) {
+		t.Error("the vote is held back for a node that answers heartbeats and stores nothing")
+	}
+}
+
 // Raft stops reading the answers of a pipeline after the first refusal. With two more
 // requests under way, its own pipeline then blocks for ever.
 func TestPipelineEndsAfterARefusal(t *testing.T) {
@@ -204,7 +236,7 @@ func TestPipelineEndsAfterARefusal(t *testing.T) {
 	}
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
-	if guard.peers["b"].takesEntries(guard.now(), guard.began) {
+	if guard.others["b"].takesEntries(guard.now(), guard.began) {
 		t.Error("a node that refused entries counts as one that takes them")
 	}
 }

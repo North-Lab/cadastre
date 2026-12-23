@@ -17,11 +17,14 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/link"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 // Nodes send each other these requests as JSON over HTTP, on connections of the
-// link. All but the last are only for nodes of the cluster.
+// link. All but the last are only for nodes of the cluster. The forms of attendance and of
+// joinRequest can never change: a node of any version sends them, to hear whether it can
+// take part.
 const (
 	changePath = "/change"
 	attendPath = "/attend"
@@ -98,6 +101,15 @@ type attendance struct {
 	Address string `json:"address"`
 	// CaughtUp asks for a vote, which only a node that has every change may get.
 	CaughtUp bool `json:"caught_up"`
+	// Reads is what the node can read.
+	Reads nodes.Reads `json:"reads"`
+}
+
+// pong is the answer to a ping.
+type pong struct {
+	// CaughtUp is whether the node has every change from before its start, and has said
+	// which version it is.
+	CaughtUp bool `json:"caught_up"`
 }
 
 type attended struct {
@@ -128,7 +140,7 @@ func (n *Node) serveRequests() *http.Server {
 
 func (n *Node) requestServer() *http.Server {
 	cluster, strangers := http.NewServeMux(), http.NewServeMux()
-	handle(cluster, changePath, maxRequest, func(r *http.Request, change json.RawMessage) (committed, error) {
+	handle(cluster, changePath, maxRequest, func(r *http.Request, change proposal) (committed, error) {
 		return n.changeForAnother(change)
 	})
 	handle(cluster, attendPath, maxJoinRequest, func(r *http.Request, from attendance) (attended, error) {
@@ -140,7 +152,9 @@ func (n *Node) requestServer() *http.Server {
 	})
 	handle(cluster, committedPath, maxJoinRequest, func(*http.Request, struct{}) (committed, error) { return n.committedAsLeader() })
 	// A node without room does not count for the quorum, although it answers.
-	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, n.store.checkRoom() })
+	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (pong, error) {
+		return pong{n.caughtUp.Load() && n.state.unreadable() == nil}, n.store.checkRoom()
+	})
 	handle(strangers, joinPath, maxJoinRequest, n.admit)
 
 	return &http.Server{

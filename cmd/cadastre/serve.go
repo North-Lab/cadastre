@@ -52,6 +52,7 @@ const (
 	// These exit codes tell a service manager not to start the node again by itself.
 	notInACluster      = 3
 	removedFromCluster = 4
+	wrongVersion       = 5
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -81,11 +82,18 @@ func serveCommand(args []string, stderr io.Writer) int {
 	case errors.Is(err, cluster.ErrNoCluster):
 		log.Warn("the node does not run yet, because it is in no cluster; use cadastre join or cadastre restore, then start it again")
 		return notInACluster
+	}
+	log.Error("the node cannot run", "error", err)
+	return serveExitCode(err)
+}
+
+func serveExitCode(err error) int {
+	switch {
 	case errors.Is(err, cluster.ErrRemoved):
-		log.Error("the node cannot run", "error", err)
 		return removedFromCluster
+	case errors.Is(err, cluster.ErrWrongFormat):
+		return wrongVersion
 	default:
-		log.Error("the node cannot run", "error", err)
 		return 1
 	}
 }
@@ -141,7 +149,7 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 	stream := events.NewStream()
 	defer stream.Close(flushTimeout)
 	node, err := cluster.Open(cluster.Options{
-		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener, NoNewCluster: noNewCluster,
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener, NoNewCluster: noNewCluster, Version: version.String(),
 	})
 	if err != nil {
 		return startError(err)
@@ -183,6 +191,12 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 	ready := make(chan struct{})
 	scheduleEnded := followSnapshotSchedule(working, ready, node, saved)
 	defer waitForSnapshot(scheduleEnded, saved.Directory, log)
+	formatsEnded := make(chan struct{})
+	go func() {
+		defer close(formatsEnded)
+		node.FollowFormats(working, saved)
+	}()
+	defer waitForSnapshot(formatsEnded, saved.Directory, log)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopWorking()
@@ -212,6 +226,10 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 		stopWorking()
 		stopServing(server, log)
 		return errRemoved
+	case err := <-node.Refused():
+		stopWorking()
+		stopServing(server, log)
+		return startError(err)
 	case <-ctx.Done():
 	}
 	log.Info("stopping")
@@ -226,6 +244,8 @@ func startError(err error) error {
 	switch {
 	case errors.Is(err, cluster.ErrRemoved):
 		return errRemoved
+	case errors.Is(err, cluster.ErrWrongFormat):
+		return err
 	case errors.Is(err, cluster.ErrOtherNode):
 		return fmt.Errorf("node.id: %w", err)
 	case errors.Is(err, cluster.ErrNoAddress):

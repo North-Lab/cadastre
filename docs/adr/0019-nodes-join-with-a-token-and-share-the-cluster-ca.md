@@ -49,6 +49,6 @@ Nodes talk to each other on one port, `cluster.address`, over TLS 1.3. The clien
 - Clocks may differ by a month before nodes refuse each other's certificates.
 - A version from before this one stops at the first join token (ADR 0002). It could not join, so none can be among several nodes.
 - A node that cannot read a snapshot from its leader stops its state, as at a change that it cannot read (ADR 0002).
-- A removal's entry has a field that earlier versions cannot read, so they would stop at it (ADR 0002). None was released, and #25 is the first version that others can run beside. Entries without the field always count.
+- A removal's entry has a field that earlier versions cannot read, so they would stop at it (ADR 0002). None was released, and the version that brought formats (#25) is the first one that others can run beside. Entries without the field always count.
 - A cluster can still get stuck if a node stops at the moment when another one gets its vote, and the leader is then lost for good. That is two failures at once. `cadastre restore` is the way out.
-- A leader refuses a change from another node that its own version cannot read. #25 decides when new formats start.
+- A leader refuses a change from another node that its own version cannot read. When a new format starts is in ADR 0022.

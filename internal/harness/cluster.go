@@ -42,6 +42,12 @@ func RunJoin(t testing.TB, config *Config, through *Node, token string) Result {
 	return runIn(t, config, token+"\n", "join", "-bootstrap", config.Write(t), through.ClusterAddress)
 }
 
+// RunServe runs a node that is expected to stop by itself.
+func RunServe(t testing.TB, config *Config) Result {
+	t.Helper()
+	return runIn(t, config, "", "serve", "-bootstrap", config.Write(t))
+}
+
 // StartJoined starts a new node in the cluster of another one.
 func StartJoined(t testing.TB, config *Config, through *Node) *Node {
 	t.Helper()

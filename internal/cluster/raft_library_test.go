@@ -146,6 +146,8 @@ func TestRaftHasOneOpenChangeOfTheServersThatCountsAtOnce(t *testing.T) {
 	var wires relay
 	leader := startPlainCluster(t, &wires, "a", "b")[0]
 	open := make(chan struct{})
+	release := sync.OnceFunc(func() { close(open) })
+	defer release()
 	wires.use(func(_, _ raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
 		if len(request.Entries) > 0 {
 			<-open
@@ -157,7 +159,7 @@ func TestRaftHasOneOpenChangeOfTheServersThatCountsAtOnce(t *testing.T) {
 	if err := leader.AddNonvoter("d", "d", 0, 100*time.Millisecond).Error(); err != raft.ErrEnqueueTimeout {
 		t.Errorf("a second change gives %v, want %v", err, raft.ErrEnqueueTimeout)
 	}
-	close(open)
+	release()
 	if err := first.Error(); err != nil {
 		t.Fatal(err)
 	}
@@ -172,19 +174,14 @@ func TestRaftSendsARemovalAlsoToTheRemovedNode(t *testing.T) {
 	all := startPlainCluster(t, &wires, "a", "b", "c")
 	leader := all[0]
 	eventually(t, "c has all of the log", func() bool { return all[2].LastIndex() == leader.LastIndex() })
-	sent := make(chan struct{})
-	var once sync.Once
-	wires.use(func(_, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
-		if to == "c" && leavesOut(request, "c") {
-			once.Do(func() { close(sent) })
-		}
-		return deliver()
-	})
+	last := newLastWord("a", "c")
+	wires.use(last.send)
+	last.begin(t)
 	if err := leader.RemoveServer("c", 0, applyTimeout).Error(); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-sent:
+	case <-last.tried:
 	case <-time.After(applyTimeout):
 		t.Error("the removed node is not sent the entry, so the guard has nothing to do there any more")
 	}
@@ -195,29 +192,39 @@ type failingLog struct{ *raft.InmemStore }
 
 func (failingLog) StoreLogs([]*raft.Log) error { return errNoRoom }
 
-func TestRaftTellsANodeThatCannotStoreFromOneThatIsBehind(t *testing.T) {
-	t.Parallel()
+// startFollower returns node b and what sends it requests as leader a. The node never
+// stands for election itself.
+func startFollower(t *testing.T, log raft.LogStore) (*raft.Raft, func(*raft.AppendEntriesRequest) raft.AppendEntriesResponse) {
+	t.Helper()
 	config := raft.DefaultConfig()
 	config.LocalID, config.LogOutput = "b", io.Discard
+	config.HeartbeatTimeout, config.ElectionTimeout = time.Minute, time.Minute
 	address, transport := raft.NewInmemTransport("b")
-	stable := raft.NewInmemStore()
-	node, err := raft.NewRaft(config, &countingState{}, failingLog{stable}, stable, raft.NewInmemSnapshotStore(), transport)
+	node, err := raft.NewRaft(config, &countingState{}, log, raft.NewInmemStore(), raft.NewInmemSnapshotStore(), transport)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { node.Shutdown().Error() })
 	_, leader := raft.NewInmemTransport("a")
 	leader.Connect(address, transport)
-	header := raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("a"), Addr: []byte("a")}
+	return node, func(request *raft.AppendEntriesRequest) (response raft.AppendEntriesResponse) {
+		t.Helper()
+		request.RPCHeader = raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("a"), Addr: []byte("a")}
+		if err := leader.AppendEntries("b", address, request, &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+}
+
+func TestRaftTellsANodeThatCannotStoreFromOneThatIsBehind(t *testing.T) {
+	t.Parallel()
+	_, send := startFollower(t, failingLog{raft.NewInmemStore()})
 	for name, test := range map[string]struct {
 		before uint64
 		behind bool
 	}{"cannot store": {0, false}, "is behind": {5, true}} {
-		var response raft.AppendEntriesResponse
-		request := &raft.AppendEntriesRequest{RPCHeader: header, Term: 1, PrevLogEntry: test.before, PrevLogTerm: min(test.before, 1), Entries: []*raft.Log{{Index: test.before + 1, Term: 1}}}
-		if err := leader.AppendEntries("b", address, request, &response); err != nil {
-			t.Fatal(err)
-		}
+		response := send(&raft.AppendEntriesRequest{Term: 1, PrevLogEntry: test.before, PrevLogTerm: min(test.before, 1), Entries: []*raft.Log{{Index: test.before + 1, Term: 1}}})
 		if response.Success || response.NoRetryBackoff != test.behind {
 			t.Errorf("a node that %s answers %+v", name, response)
 		}
@@ -226,29 +233,13 @@ func TestRaftTellsANodeThatCannotStoreFromOneThatIsBehind(t *testing.T) {
 
 func TestRaftUndoesAChangeOfTheServersThatIsReplaced(t *testing.T) {
 	t.Parallel()
-	config := raft.DefaultConfig()
-	config.LocalID, config.LogOutput = "b", io.Discard
-	// It must not stand for election while the test speaks for the leaders.
-	config.HeartbeatTimeout, config.ElectionTimeout = time.Minute, time.Minute
-	address, transport := raft.NewInmemTransport("b")
-	log := raft.NewInmemStore()
-	node, err := raft.NewRaft(config, &countingState{}, log, log, raft.NewInmemSnapshotStore(), transport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { node.Shutdown().Error() })
-	_, leader := raft.NewInmemTransport("a")
-	leader.Connect(address, transport)
+	node, sendRequest := startFollower(t, raft.NewInmemStore())
 	send := func(term, before, committed uint64, entry *raft.Log) {
 		t.Helper()
 		entry.Index, entry.Term = before+1, term
-		request := &raft.AppendEntriesRequest{
-			RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("a"), Addr: []byte("a")},
-			Term:      term, PrevLogEntry: before, PrevLogTerm: min(before, 1), LeaderCommitIndex: committed, Entries: []*raft.Log{entry},
-		}
-		var response raft.AppendEntriesResponse
-		if err := leader.AppendEntries("b", address, request, &response); err != nil || !response.Success {
-			t.Fatalf("the node answers %+v, %v", response, err)
+		response := sendRequest(&raft.AppendEntriesRequest{Term: term, PrevLogEntry: before, PrevLogTerm: min(before, 1), LeaderCommitIndex: committed, Entries: []*raft.Log{entry}})
+		if !response.Success {
+			t.Fatalf("the node answers %+v", response)
 		}
 	}
 	list := func(ids ...raft.ServerID) *raft.Log {

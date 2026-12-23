@@ -44,6 +44,8 @@ type NodeInfo struct {
 	// has no address for others.
 	Address string
 	State   NodeState
+	// Reads is what the node said about its version, or zero.
+	Reads nodes.Reads
 }
 
 // Nodes lists the nodes of the cluster, as this node knows them.
@@ -63,10 +65,16 @@ func (n *Node) Nodes() ([]NodeInfo, error) {
 		}
 		all = append(all, info)
 	}
-	for _, node := range n.state.nodes.Roster().Nodes {
-		if !slices.ContainsFunc(all, func(i NodeInfo) bool { return i.ID == node.ID }) {
-			all = append(all, NodeInfo{ID: node.ID, State: Joined})
+	roster := n.state.nodes.Roster()
+	for _, node := range roster.Nodes {
+		i := slices.IndexFunc(all, func(i NodeInfo) bool { return i.ID == node.ID })
+		if i < 0 {
+			i, all = len(all), append(all, NodeInfo{ID: node.ID, State: Joined})
 		}
+		all[i].Reads = node.Reads
+	}
+	if roster.IsZero() && len(all) == 1 {
+		all[0].Reads = *n.version.Load()
 	}
 	slices.SortFunc(all, func(a, b NodeInfo) int { return strings.Compare(a.ID, b.ID) })
 	return all, nil
@@ -108,7 +116,7 @@ func (n *Node) createAuthority(origin audit.Origin) error {
 	_, err = n.changeNodes(origin, nodes.Change{
 		Operation: nodes.CreateAuthority,
 		Authority: &nodes.Authority{Certificate: certificate, SealedKey: n.secrets.Seal(authorityKeySecret, key)},
-		Node:      &nodes.Node{ID: string(n.id)},
+		Node:      &nodes.Node{ID: string(n.id), Reads: *n.version.Load()},
 	})
 	return err
 }
@@ -344,7 +352,15 @@ func (n *Node) fence() (index uint64, err error) {
 // checkQuorumWithout refuses a removal after which too few nodes would be left to
 // make changes. Nothing could undo that.
 func (n *Node) checkQuorumWithout(ctx context.Context, id string) error {
-	var reached, voters int
+	if reached, voters := n.reachOthers(ctx, id); reached < voters/2+1 {
+		return problem.New(problem.Conflict, "", "without this node, too few of the others can be reached and have room on their disk to make changes; put that right or remove another node first")
+	}
+	return nil
+}
+
+// reachOthers returns how many voters there are without this one, and how many of them can
+// be reached and have room on their disk.
+func (n *Node) reachOthers(ctx context.Context, id string) (reached, voters int) {
 	var mu sync.Mutex
 	var pings sync.WaitGroup
 	for _, server := range n.servers() {
@@ -354,9 +370,7 @@ func (n *Node) checkQuorumWithout(ctx context.Context, id string) error {
 		voters++
 		pings.Go(func() {
 			if server.ID != n.id {
-				ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-				defer cancel()
-				if _, err := post[struct{}](ctx, n.requester, string(server.Address), pingPath, struct{}{}); err != nil {
+				if _, err := n.ping(ctx, string(server.Address)); err != nil {
 					return
 				}
 			}
@@ -366,10 +380,14 @@ func (n *Node) checkQuorumWithout(ctx context.Context, id string) error {
 		})
 	}
 	pings.Wait()
-	if reached < voters/2+1 {
-		return problem.New(problem.Conflict, "", "without this node, too few of the others can be reached and have room on their disk to make changes; put that right or remove another node first")
-	}
-	return nil
+	return reached, voters
+}
+
+// ping fails if the node cannot be reached or has no room on its disk.
+func (n *Node) ping(ctx context.Context, address string) (pong, error) {
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	return post[pong](ctx, n.requester, address, pingPath, struct{}{})
 }
 
 func (n *Node) hasServer(id string) bool {
@@ -397,7 +415,7 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 	}
 	n.taking.Lock()
 	defer n.taking.Unlock()
-	voting, err := n.takeIn(from, raft.ServerAddress(asked.Address), asked.CaughtUp)
+	voting, err := n.takeIn(from, asked)
 	if err == nil {
 		err = n.await(n.raft.Barrier(applyTimeout))
 	}
@@ -406,10 +424,14 @@ func (n *Node) attend(from link.Identity, asked attendance) (attended, error) {
 
 // takeIn makes a node on the roster part of Raft. n.taking keeps this leader from
 // taking it off in the meantime, and the fence keeps another one from it.
-func (n *Node) takeIn(from link.Identity, address raft.ServerAddress, caughtUp bool) (voting bool, err error) {
+func (n *Node) takeIn(from link.Identity, asked attendance) (voting bool, err error) {
 	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
 		return false, err
 	}
+	if err := n.hearVersion(from, asked.Reads); err != nil {
+		return false, err
+	}
+	address, caughtUp := raft.ServerAddress(asked.Address), asked.CaughtUp
 	voting, takesPart, err := n.partOf(from, address)
 	if err != nil || takesPart && (voting || !caughtUp) {
 		return voting, err
@@ -455,7 +477,7 @@ func (n *Node) catchUp(ctx context.Context) error {
 // attendAndWait asks the leader to let this node take part, with a vote if it has
 // caught up. It returns once the node has every change from before the answer.
 func (n *Node) attendAndWait(ctx context.Context, caughtUp bool) (voting bool, err error) {
-	found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp})
+	found, err := askLeader[attended](ctx, n, attendPath, attendance{n.link.Address(), caughtUp, *n.version.Load()})
 	if err != nil {
 		return false, err
 	}
@@ -483,9 +505,7 @@ func (n *Node) watch(ctx context.Context) {
 
 func (n *Node) askWhetherRemoved(ctx context.Context) {
 	for _, address := range n.addresses() {
-		ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-		_, err := post[struct{}](ctx, n.requester, address, pingPath, struct{}{})
-		cancel()
+		_, err := n.ping(ctx, address)
 		if errors.Is(err, ErrRemoved) {
 			n.markRemoved()
 			return
@@ -510,7 +530,7 @@ func (n *Node) admit(r *http.Request, asked joinRequest) (joinAnswer, error) {
 		return joinAnswer{}, nodes.AlreadyExists(asked.NodeID)
 	}
 	client, _ := netip.ParseAddrPort(r.RemoteAddr)
-	change := nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: asked.NodeID}, Token: &nodes.JoinToken{Hash: token.Hash}}
+	change := nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: asked.NodeID, Reads: asked.Reads}, Token: &nodes.JoinToken{Hash: token.Hash}}
 	applied, err := n.changeNodes(audit.Origin{
 		Writer: joinTokenWriter(token), Route: audit.Join, Client: client.Addr().Unmap().String(),
 	}, change)

@@ -5,7 +5,7 @@ Two models in TLA+ describe what Cadastre adds to Raft. TLC tries every order of
 | Model | About |
 |---|---|
 | `Nodes.tla` | How nodes join and leave: `internal/cluster/nodes.go` and [ADR 0019](../docs/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca.md) |
-| `Formats.tla` | How a new format starts during an upgrade: [ADR 0022](../docs/adr/0022-a-format-starts-once-every-node-has-said-that-it-can-read-it.md), which #25 builds |
+| `Formats.tla` | How a new format starts during an upgrade: [ADR 0022](../docs/adr/0022-a-format-starts-once-every-node-has-said-that-it-can-read-it.md), built in `internal/cluster/format.go`, `internal/cluster/format_start.go` and `internal/nodes/format.go` |
 
 **A change to the code or the ADR that alters a step below also changes the model,** in the same pull request, and the other way around.
 
@@ -43,12 +43,12 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-finish-vote` | 2 nodes, 1 joins, 1 change of leader, 1 loss for good | yes | 5,852 |
 | `Nodes-finish-vote-four` | 3 nodes, 1 joins, 1 loss for good | yes | 7,716 |
 | `Nodes-four` | 4 nodes, 1 of them dead, 2 removals, 1 change of leader |  | 146,472 |
-| `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564† |
+| `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564 |
 | `Formats-large-finish-back` | 3 nodes, 2 stops, 1 goes back | yes | 134,920 |
 | `Formats-large-finish-three` | 3 nodes, 3 stops | yes | 117,868 |
-| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747† |
+| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747 |
 | `Formats-large-remove` | 3 nodes, 1 of them not started yet, 1 removal, 2 stops |  | 993,550 |
-| `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023† |
+| `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023 |
 | `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,284,465 |
 | `Nodes-large-control-behind` | 2 nodes, 1 joins, 1 removal, 1 crash, 1 change of leader | yes | 1,975,223 |
 | `Nodes-large-control-unlisted` | 2 nodes, 1 joins, 1 removal, 2 changes of leader | yes | 244,025 |
@@ -56,8 +56,6 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
 | `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,191,664 |
 | `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 697,287 |
-
-† From before the review of PR #77. Neither its changes nor `HeardFirst`, which is off here, affect these.
 
 On two cores, the small ones took about 3 minutes together, and the large ones up to 20 minutes each. A configuration that must fail stops at the first fault, so its number of states says nothing.
 
@@ -101,17 +99,23 @@ The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted`, `CutFirst` and `Vo
 
 ## Formats
 
-There are two versions. Version 1 knows format 1, and version 2 knows both. `Join`, `attend` and removal are those of `Nodes.tla` with its guards, in fewer steps.
+There are two versions. Version 1 knows format 1, and version 2 knows both. Joining, `attend` and removal are those of `Nodes.tla`, in fewer steps. Of [the repairs there](#what-it-found) they have three:
 
-| Step | In ADR 0022 |
-|---|---|
-| `Announce` | A node says what it can read, with its number, also late |
-| `StartFormat` | The entry that starts format 2, decided at its place in the log |
-| `Write` | The first entry in the new format, which any node can make |
-| `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs |
-| `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader |
-| `Stop`, `Upgrade`, `GoBack` | What Joe does |
-| `Admit`, `Answer`, `Attend`, `Drop`, `Strike` | Joining and leaving |
+- `GuardRaft`: `Attend` and `Drop` check and write in one step, and only when the last change of Raft's servers is committed.
+- `GuardRoster`: `Strike` takes a node off the roster only while Raft does not have it, also in one step.
+- `Unlisted`: `Drop` does not ask whether the roster has the node.
+
+They leave out two. `Replicate` still sends to a node the entry that drops it, so there is no `CutFirst`. Nothing holds back the entry with a node's own vote, so there is no `VoteLast`. The rules below about what a node can read hold without them. Whether a leader can still be elected after a join or a removal is checked only in `Nodes.tla`.
+
+| Step | In ADR 0022 | In the code |
+|---|---|---|
+| `Announce` | A node says what it can read, with its number, also late | `attend` and `hearVersion`, or `sayVersion` for the leader itself, and `hear` in `nodes.Store.Apply`. The code also counts a version that reads the same formats, which changes nothing here |
+| `StartFormat` | The entry that starts format 2, decided at its place in the log | `considerStart` and `start`, and `startFormat` in `nodes.Store.Apply` |
+| `Write` | The first entry in the new format, which any node can make | `newProposal`, and `extensionsFor` |
+| `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs | `UseFormats` in `internal/link`, and `need` in the store, which comes before the entry. The model has both in one step |
+| `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader | `useFormats`, and `attend` |
+| `Stop`, `Upgrade`, `GoBack` | What Joe does | |
+| `Admit`, `Answer`, `Attend`, `Drop`, `Strike` | Joining and leaving | As for `Nodes` |
 
 | Rule | Says |
 |---|---|
@@ -123,7 +127,7 @@ There are two versions. Version 1 knows format 1, and version 2 knows both. `Joi
 
 `ReadyOnceSaid` and `NumberCounts` switch off what ADR 0022 says about when a node is ready and which of its messages count. `Formats-broken-ready` and `Formats-broken-number` show that each is needed. `HeardFirst` switches on an option that the ADR rejects, to refuse Raft to a node until the cluster knows its version. `Formats-broken-back` and `Formats-broken-start` show that a cluster of two then gets stuck.
 
-**Left out:** the snapshot before the start, the wait of 10 minutes, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old.
+**Left out:** the snapshot before the start, the wait of 10 minutes, a disk that is put back to an earlier time, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old. **No configuration checks that a format still starts after a join or a removal.** `Starts` is checked only where no node joins or leaves. With joins and removals, only the rules that nothing may break are checked.
 
 ## What is assumed of hashicorp/raft
 
@@ -138,7 +142,7 @@ Both models take the log and the election as given. A leader sends its whole log
 | What a leader waits for fails when it loses its place, and can still be committed later. What it has not handed to Raft yet does not notice: the calls work again if the same node leads again. Nothing in the API is tied to a term. | `runLeader`, `ApplyLog`, `requestConfigChange` |
 | A node that believes it leads without being the leader can commit nothing, and gives up when it does not reach more than half of the voters. So a second leader needs no step of its own. | `checkLeaderLease`, `appendEntries` |
 | More than half of the voters in a node's own latest list elect it. They refuse a node that is not in theirs or has no vote there, and one with an older log. A node with an empty list votes for anyone. One without a vote in its own list does not stand for election. | `electSelf`, `requestVote`, `runFollower` |
-| A leader that removes a node also tries to send it the entry that does so. Without `CutFirst`, that node can be the only other one that gets it. ✓ | `startStopReplication`, `replicateTo` |
+| A leader that removes a node also tries once to send it the entry that does so, but not if the node answers another request just then. Without `CutFirst`, that node can be the only other one that gets it. ✓ | `startStopReplication`, `replicateTo` |
 | A new leader first commits an empty entry. What `Barrier`, `Apply` or a change of the servers returned after is applied here. ✓ | `runLeader`, `runFSM` |
 | A node that cannot store entries refuses them without `NoRetryBackoff`, and one that lacks earlier ones refuses with it. ✓ | `appendEntries` |
 | After a refusal, Raft reads no more answers of a pipeline, which then blocks for ever if two more requests are under way. `guard` ends the pipeline at a refusal, so a node whose disk was full gets the log again. ✓ | `pipelineDecode`, `netPipeline` |

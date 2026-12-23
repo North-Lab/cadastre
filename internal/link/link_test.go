@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestListeningNodeRefusesStrangers(t *testing.T) {
 		"a certificate of another cluster": {issue(t, newAuthority(t), two), false},
 		"no certificate":                   {tls.Certificate{}, false},
 	} {
-		for _, protocol := range []string{Raft, Requests} {
+		for _, protocol := range []string{Raft + "/1", Requests} {
 			// The handshake of the client can end before the node refuses it.
 			connection, err := tls.Dial("tcp", a.Address(), &tls.Config{
 				InsecureSkipVerify: true, NextProtos: []string{protocol},
@@ -193,7 +194,7 @@ func TestDialingNodeRefusesStrangers(t *testing.T) {
 	var at clock
 	authority := newAuthority(t)
 	a := start(t, &at, roster(authority, one, 4, two))
-	for name, test := range map[string]struct {
+	for who, test := range map[string]struct {
 		certificate tls.Certificate
 		works       bool
 	}{
@@ -201,15 +202,15 @@ func TestDialingNodeRefusesStrangers(t *testing.T) {
 		"a node of another cluster": {issue(t, newAuthority(t), two), false},
 		"a node that was removed":   {issue(t, authority, three), false},
 	} {
-		for _, protocol := range []string{Raft, Requests} {
-			address := impostor(t, protocol, test.certificate)
+		for protocol, name := range map[string]string{Raft: Raft + "/1", Requests: Requests} {
+			address := impostor(t, name, test.certificate)
 			connection, err := a.Dial(t.Context(), protocol, address)
 			if err == nil {
 				err = echo(connection)
 				connection.Close()
 			}
 			if (err == nil) != test.works {
-				t.Errorf("dialing %s for %s gives the error %v, want success: %v", name, protocol, err, test.works)
+				t.Errorf("dialing %s for %s gives the error %v, want success: %v", who, protocol, err, test.works)
 			}
 		}
 	}
@@ -290,5 +291,61 @@ func TestAuthorityWorksAfterAWrongClockIsCorrected(t *testing.T) {
 	a, b := start(t, &at, roster(authority, one, 2, two)), start(t, &at, roster(authority, two, 2, one))
 	if _, err := dial(t, a, b); err != nil {
 		t.Error(err)
+	}
+}
+
+// Each side is the versions that a node reads, from what its disk needs on.
+func TestNodesTalkRaftOnlyIfEachReadsWhatTheOtherHas(t *testing.T) {
+	t.Parallel()
+	var at clock
+	authority := newAuthority(t)
+	a, b := start(t, &at, roster(authority, one, 2, two)), start(t, &at, roster(authority, two, 2, one))
+	for _, test := range []struct {
+		a, b  [2]int
+		works bool
+	}{
+		{[2]int{1, 1}, [2]int{1, 1}, true},
+		{[2]int{1, 1}, [2]int{1, 2}, true},
+		{[2]int{1, 1}, [2]int{2, 2}, false},
+		{[2]int{1, 2}, [2]int{2, 3}, true},
+		{[2]int{9, 11}, [2]int{10, 10}, true},
+	} {
+		a.UseFormats(test.a[0], test.a[1])
+		b.UseFormats(test.b[0], test.b[1])
+		for _, ends := range [][2]*Link{{a, b}, {b, a}} {
+			if _, err := dial(t, ends[0], ends[1]); (err == nil) != test.works {
+				t.Errorf("with the formats %v and %v, connecting gives %v, want success: %v", test.a, test.b, err, test.works)
+			}
+			if request, err := ends[0].Dial(t.Context(), Requests, ends[1].Address()); err != nil || echo(request) != nil {
+				t.Errorf("with the formats %v and %v, a request gives %v", test.a, test.b, err)
+			}
+		}
+	}
+}
+
+func TestNodeThatGetsANewerFormatLeavesThoseThatCannotReadIt(t *testing.T) {
+	t.Parallel()
+	var at clock
+	authority := newAuthority(t)
+	a := start(t, &at, roster(authority, one, 3, two, three))
+	older, newer := start(t, &at, roster(authority, two, 3, one)), start(t, &at, roster(authority, three, 3, one))
+	a.UseFormats(1, 2)
+	newer.UseFormats(1, 2)
+	open := map[string]net.Conn{}
+	for name, ends := range map[string][2]*Link{
+		"from the older node": {older, a}, "to the older node": {a, older},
+		"from the newer node": {newer, a}, "to the newer node": {a, newer},
+	} {
+		connection, err := dial(t, ends[0], ends[1])
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		open[name] = connection
+	}
+	a.UseFormats(2, 2)
+	for name, connection := range open {
+		if err := echo(connection); (err == nil) != strings.Contains(name, "newer") {
+			t.Errorf("after the change, the connection %s gives %v", name, err)
+		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/nodes"
@@ -56,6 +57,11 @@ type replicatedState struct {
 	changing sync.Mutex
 	// nodesChanged is called after each change to the nodes. It can be nil.
 	nodesChanged func()
+	// newest is the newest format that this version reads.
+	newest int
+	// formatChanged is called after the cluster began to use another format. The state from
+	// before is nil if this node only got a copy of the state after it. It can be nil.
+	formatChanged func(before *snapshot, at time.Time)
 }
 
 func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedState {
@@ -63,7 +69,7 @@ func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedStat
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
 		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), virtualIPs: virtualips.NewStore(), audit: audit.NewStore(),
-		events: &unpublished{stream: stream}, log: log, progress: newProgress(),
+		events: &unpublished{stream: stream}, log: log, progress: newProgress(), newest: formats.Newest,
 	}
 }
 
@@ -105,6 +111,9 @@ type result struct {
 }
 
 type snapshot struct {
+	// Format is left out for the first one. Its form can never change, because an older
+	// version has to find it in a snapshot that it cannot read.
+	Format     nodes.Format        `json:"format,omitzero"`
 	Zones      zones.Snapshot      `json:"zones"`
 	Settings   settings.Snapshot   `json:"settings"`
 	Networks   networks.Snapshot   `json:"networks,omitzero"`
@@ -168,6 +177,11 @@ func decode(from io.Reader, into any) error {
 }
 
 func (s *replicatedState) apply(log *raft.Log) (any, error) {
+	if format, err := formatOf(log); err != nil {
+		return nil, err
+	} else if err := tooOldFor(nodes.Format{Number: format}, s.newest); err != nil {
+		return nil, err
+	}
 	var entry logEntry
 	if err := decode(bytes.NewReader(log.Data), &entry); err != nil {
 		return nil, err
@@ -196,6 +210,9 @@ func (s *replicatedState) applyChange(entry logEntry, term uint64) (any, error) 
 		return s.identity.Apply(entry.Writer, *entry.Identity)
 	case entry.Nodes != nil:
 		defer s.reportNodes()
+		if entry.Nodes.Operation == nodes.StartFormat {
+			return s.startFormat(entry, term)
+		}
 		return s.nodes.Apply(*entry.Nodes, term, entry.Time)
 	case entry.VirtualIPs != nil:
 		return s.virtualIPs.Apply(entry.Writer, *entry.VirtualIPs)
@@ -299,8 +316,12 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 }
 
 func (s *replicatedState) current() snapshot {
+	var format nodes.Format
+	if inUse := s.nodes.Format(); inUse != nodes.First {
+		format = inUse
+	}
 	return snapshot{
-		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
+		format, s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
 		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.virtualIPs.Snapshot(), s.audit.Snapshot(),
 	}
 }
@@ -328,8 +349,16 @@ func (s *replicatedState) stop(fault error) {
 
 func (s *replicatedState) restore(from io.ReadCloser) error {
 	defer from.Close()
+	content, err := io.ReadAll(from)
+	if err != nil {
+		return fmt.Errorf("reading a snapshot: %w", err)
+	}
+	format, err := s.formatIn(content)
+	if err != nil {
+		return err
+	}
 	var saved snapshot
-	if err := decode(from, &saved); err != nil {
+	if err := decode(bytes.NewReader(content), &saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
 	// Nothing is replaced until every store can read its part, or the node would
@@ -341,7 +370,7 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes)
+	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes, format)
 	replaceVirtualIPs, virtualIPsErr := s.virtualIPs.PrepareRestore(saved.VirtualIPs)
 	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr, virtualIPsErr); err != nil {
 		return err
@@ -359,6 +388,7 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	s.fault.Store(nil)
 	s.restoredTo = 0
 	s.reportNodes()
+	s.reportFormat(nil, time.Time{})
 	return nil
 }
 

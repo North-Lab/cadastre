@@ -25,6 +25,8 @@ type traffic struct {
 
 	mu           sync.Mutex
 	acknowledged map[string]bool
+	// refused has the reason of each change that a node did not acknowledge.
+	refused []string
 }
 
 // startTraffic needs a token that every one of the nodes has already.
@@ -44,6 +46,13 @@ func startTraffic(t *testing.T, zoneID, token, prefix string, nodes ...*harness.
 				name := fmt.Sprintf("%s-%d-%d.home.example", prefix, i, j)
 				response, err := api.CreateRecordSetWithResponse(t.Context(), zoneID, recordSet(name, "A", 60, "192.0.2.7"))
 				if err != nil || response.JSON201 == nil {
+					reason := fmt.Sprint(err)
+					if err == nil {
+						reason = response.Status() + ": " + string(response.Body)
+					}
+					r.mu.Lock()
+					r.refused = append(r.refused, name+": "+reason)
+					r.mu.Unlock()
 					// The node can be dead, and must not be asked in a tight loop.
 					time.Sleep(20 * time.Millisecond)
 					continue

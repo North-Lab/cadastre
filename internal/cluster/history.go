@@ -372,8 +372,10 @@ func (s *replicatedState) touchedInNodes(change nodes.Change) ([]audit.Object, e
 	case nodes.JoinNode:
 		token, _ := s.nodes.TokenWithHash(change.Token.Hash)
 		return []audit.Object{nodeObject(*change.Node), joinTokenObject(token)}, nil
-	case nodes.RemoveNode:
+	case nodes.RemoveNode, nodes.SayVersion:
 		return []audit.Object{nodeObject(*change.Node)}, nil
+	case nodes.StartFormat:
+		return []audit.Object{formatObject}, nil
 	default:
 		return nil, noTouched(change.Operation)
 	}
@@ -484,6 +486,7 @@ func sessionObject(s identity.Session) audit.Object {
 }
 
 var (
+	formatObject           = audit.Object{Kind: audit.Format, ID: "format"}
 	clusterCAObject        = audit.Object{Kind: audit.ClusterCA, ID: nodes.AuthorityID}
 	identityProviderObject = audit.Object{Kind: audit.IdentityProvider, ID: identity.ProviderID}
 	clientAccessObject     = audit.Object{Kind: audit.ClientAccess, ID: settings.ClientAccessID}
@@ -585,7 +588,9 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 			return held{object: object}, nil
 		}
 		object.Name = node.ID
-		value = nodeValue{node.ID, node.JoinedAt}
+		value = nodeValue{node.ID, node.JoinedAt, node.Reads.Version, node.Reads.Format}
+	case audit.Format:
+		value = formatValue{object.ID, s.nodes.Format()}
 	case audit.JoinToken:
 		token, ok := s.nodes.Token(object.ID)
 		if !ok {
@@ -722,6 +727,13 @@ type snapshotScheduleValue struct {
 type nodeValue struct {
 	ID       string    `json:"id"`
 	JoinedAt time.Time `json:"joined_at"`
+	Version  string    `json:"version,omitempty"`
+	Reads    int       `json:"reads_format,omitempty"`
+}
+
+type formatValue struct {
+	ID string `json:"id"`
+	nodes.Format
 }
 
 type authorityValue struct {

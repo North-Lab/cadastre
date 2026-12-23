@@ -26,6 +26,10 @@ _Avoid_: data format, format number, schema version, protocol version
 More than half of a **Cluster's** **Nodes** in contact with each other and able to take changes, which one with a full disk is not. Changes need it; answering queries does not.
 _Avoid_: majority
 
+**Last known state**:
+The **Replicated state** up to the last change that a **Node** knows was committed. Without a **Quorum**, a Node answers from it, and it can be older than what the other Nodes have.
+_Avoid_: stale state, cached state, local state
+
 **Bootstrap file**:
 The small local file holding only what a **Node** needs before it can serve its API, the addresses it listens on, and the network interface for a **Virtual IP**.
 _Avoid_: config file, settings file
@@ -47,7 +51,7 @@ A copy of the **Replicated state** at one moment, without its **Roster**, **Join
 _Avoid_: backup, dump, export
 
 **Snapshot schedule**:
-How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. One you ask for is a requested snapshot, and is kept until you delete it.
+How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. A requested snapshot is one you ask for, or one that the **Cluster** takes by itself before a new **Format** starts. It is kept until you delete it.
 _Avoid_: backup job, rotation, retention policy
 
 **Virtual IP**:

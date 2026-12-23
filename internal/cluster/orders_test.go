@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/link"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -78,6 +80,49 @@ func givesVote(request *raft.AppendEntriesRequest, id raft.ServerID) bool {
 func leavesOut(request *raft.AppendEntriesRequest, id raft.ServerID) bool {
 	servers := serversIn(request)
 	return servers != nil && !hasServer(servers, id)
+}
+
+// lastWord makes it certain that a leader tries to send a node its own removal. Raft
+// (1.8.0) tries that once, and not at all if the node answers another request after the
+// removal was written (CHECK_MORE in replicateTo). So all others with a place in the log
+// fail from begin on.
+type lastWord struct {
+	leader, removed raft.ServerID
+
+	begun  atomic.Bool
+	failed chan struct{}
+	fail   sync.Once
+	// tried closes after the leader has tried it.
+	tried chan struct{}
+	try   sync.Once
+}
+
+func newLastWord(leader, removed raft.ServerID) *lastWord {
+	return &lastWord{leader: leader, removed: removed, failed: make(chan struct{}), tried: make(chan struct{})}
+}
+
+// begin is for just before the removal. A request that fails shows that the one before it
+// has its answer, because Raft sends them one after the other.
+func (w *lastWord) begin(t *testing.T) {
+	w.begun.Store(true)
+	select {
+	case <-w.failed:
+	case <-time.After(15 * time.Second):
+		t.Errorf("%s sends %s nothing before the removal", w.leader, w.removed)
+	}
+}
+
+func (w *lastWord) send(from, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
+	isHeartbeat := request.PrevLogEntry == 0 && len(request.Entries) == 0
+	switch {
+	case from != w.leader || to != w.removed || isHeartbeat:
+	case leavesOut(request, w.removed):
+		defer w.try.Do(func() { close(w.tried) })
+	case w.begun.Load():
+		w.fail.Do(func() { close(w.failed) })
+		return errCut
+	}
+	return deliver()
 }
 
 func openRelayed(t *testing.T, dataDir, id string, relay *relay) *Node {
@@ -216,8 +261,8 @@ func isConflict(err error) bool {
 func TestNodeThatIsRemovedWhileItAttendsStaysOutOfRaft(t *testing.T) {
 	t.Parallel()
 	for name, asked := range map[string]attendance{
-		"without a vote": {Address: "127.0.0.1:1"},
-		"with a vote":    {Address: "127.0.0.1:1", CaughtUp: true},
+		"without a vote": {Address: "127.0.0.1:1", Reads: nodes.Reads{Format: 1, Count: 2}},
+		"with a vote":    {Address: "127.0.0.1:1", CaughtUp: true, Reads: nodes.Reads{Format: 1, Count: 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -249,7 +294,7 @@ func TestNodeThatVotesAgainDuringItsRemovalIsRemovedFromRaftToo(t *testing.T) {
 	a, b, c := all[0], all[1], identityOf(t, all[0], "node-3")
 	onceAt(a, beforeStriking, func() {
 		makeLead(t, a, b)
-		if _, err := b.attend(c, attendance{Address: all[2].link.Address(), CaughtUp: true}); err != nil {
+		if _, err := b.attend(c, attendance{Address: all[2].link.Address(), CaughtUp: true, Reads: nodes.Reads{Format: 1, Count: 2}}); err != nil {
 			t.Fatal(err)
 		}
 		makeLead(t, b, a)
@@ -317,24 +362,19 @@ func TestRemovedNodeIsNotTheOnlyOneToKnow(t *testing.T) {
 	var wires relay
 	all := openCluster(t, &wires, "node-1", "node-2", "node-3", "node-4")
 	a, d := all[0], all[3].id
-	lost, tried := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	lost, last := make(chan struct{}), newLastWord(a.id, d)
 	wires.use(func(from, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
-		if from != a.id || !leavesOut(request, d) {
-			return deliver()
-		}
-		if to != d {
+		if from == a.id && to != d && leavesOut(request, d) {
 			<-lost
 			return errCut
 		}
-		err := deliver()
-		once.Do(func() { close(tried) })
-		return err
+		return last.send(from, to, request, deliver)
 	})
+	onceAt(a, beforeDropping, func() { last.begin(t) })
 	lose := sync.OnceFunc(func() { close(lost) })
 	defer lose()
 	removed := startRemoval(t, a, d)
-	waitFor(t, "node-1 tries to send node-4 its removal", tried, removed)
+	waitFor(t, "node-1 tries to send node-4 its removal", last.tried, removed)
 	lose()
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
@@ -366,20 +406,16 @@ func TestRemovedLeaderIsNotTheOnlyOneToKnowWhileAnotherIsBehind(t *testing.T) {
 	third := openRelayed(t, dataDir, string(c), &wires)
 	makeLead(t, a, third)
 
-	tried := make(chan struct{})
-	var once sync.Once
+	last := newLastWord(c, a.id)
 	wires.use(func(from, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
 		if to == b.id {
 			return errCut
 		}
-		err := deliver()
-		if from == c && to == a.id && leavesOut(request, a.id) {
-			once.Do(func() { close(tried) })
-		}
-		return err
+		return last.send(from, to, request, deliver)
 	})
+	onceAt(third, beforeDropping, func() { last.begin(t) })
 	removed := startRemoval(t, third, a.id)
-	waitFor(t, "node-3 tries to send node-1 its removal", tried, removed)
+	waitFor(t, "node-3 tries to send node-1 its removal", last.tried, removed)
 	eventually(t, "node-3 stops leading", func() bool { return third.raft.State() != raft.Leader })
 	wires.use(nil)
 	requireALeader(t, a, b, third)

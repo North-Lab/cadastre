@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// format is that of the file around the state. It changes only when an older version
-// could no longer tell what the file is or whether it is whole. What the state itself
-// holds has rules of its own (ADR 0002).
+// format is that of the file around the state, and not the one that the cluster uses, which
+// is in the state (ADR 0022). It changes only when an older version could no longer tell
+// what the file is or whether it is whole.
 const format = 1
 
 const (
@@ -35,14 +35,14 @@ type Header struct {
 	TakenAt time.Time `json:"taken_at"`
 }
 
-func write(to io.Writer, header Header, source Source) error {
+func write(to io.Writer, header Header, state func(to io.Writer) error) error {
 	buffered := bufio.NewWriterSize(to, 1<<20)
 	sum := sha256.New()
 	summed := io.MultiWriter(buffered, sum)
 	if err := json.NewEncoder(summed).Encode(header); err != nil {
 		return err
 	}
-	if err := source.WriteSnapshot(summed); err != nil {
+	if err := state(summed); err != nil {
 		return err
 	}
 	fmt.Fprintf(buffered, "%s%x\n", checksumPrefix, sum.Sum(nil))

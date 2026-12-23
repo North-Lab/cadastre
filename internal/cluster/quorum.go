@@ -12,7 +12,10 @@ import (
 // less, unless too few nodes can reach each other.
 const leaderPatience = 5 * time.Second
 
-const leaderPoll = 200 * time.Millisecond
+const (
+	leaderPoll = 200 * time.Millisecond
+	roomPoll   = time.Second
+)
 
 // leaderChanges has a value after the leader changed, until stop is called.
 func (n *Node) leaderChanges() (changes <-chan raft.Observation, stop func()) {
@@ -28,7 +31,28 @@ func (n *Node) leaderChanges() (changes <-chan raft.Observation, stop func()) {
 // hasQuorum reports whether the cluster can make changes, as far as this node knows.
 func (n *Node) hasQuorum() bool {
 	_, leader := n.raft.LeaderWithID()
-	return leader != "" && n.stalled.Load() == 0
+	return leader != "" && n.stalled.Load() == 0 && !n.stuck.Load()
+}
+
+// followRoom finds out whether the cluster has a quorum while this node leads it with a
+// full disk. Another node with room can take over, but only if it finds enough others.
+func (n *Node) followRoom(ctx context.Context) {
+	ticker := time.NewTicker(roomPoll)
+	defer ticker.Stop()
+	for {
+		stuck := n.raft.State() == raft.Leader && n.store.checkRoom() != nil
+		if stuck {
+			// This node votes too, but cannot take a change.
+			reached, others := n.reachOthers(ctx, string(n.id))
+			stuck = reached < (others+1)/2+1
+		}
+		n.stuck.Store(stuck)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // followLeader keeps track of how long this node has had no leader, and logs when it
@@ -52,6 +76,9 @@ func (n *Node) followLeader(ctx context.Context) {
 		case hasQuorum || reported:
 		case n.leaderless() >= leaderPatience:
 			n.log.Warn("this node has no quorum, so it takes no changes", "reason", "it reaches no leader")
+			reported = true
+		case n.stuck.Load():
+			n.log.Warn("this node has no quorum, so it takes no changes", "reason", "it leads the cluster and its disk is full, and no other node can take over")
 			reported = true
 		case n.stalled.Load() > 0:
 			n.log.Warn("this node has no quorum, so it takes no changes", "reason", "it leads the cluster, but too few nodes take its changes")
@@ -91,7 +118,9 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 	loaded := make(chan error, 1)
 	n.background.Go(func() {
 		defer stop()
-		loaded <- n.loadAll(loading)
+		err := n.loadAll(loading)
+		n.caughtUp.Store(err == nil)
+		loaded <- err
 	})
 	started := time.Now()
 	ticker := time.NewTicker(leaderPoll)
@@ -155,10 +184,25 @@ func (n *Node) loadAll(ctx context.Context) error {
 	for {
 		err := n.load(ctx)
 		if unreadable := n.state.unreadable(); unreadable != nil {
+			// The node can have found the start of the format in its own log, before anyone
+			// refused it.
+			if errors.Is(unreadable, ErrWrongFormat) {
+				n.refused <- unreadable
+			}
 			return unreadable
 		}
 		if err == nil {
 			return nil
+		}
+		if wrong := wrongFormat(err); wrong != nil {
+			n.state.stop(wrong)
+			n.refused <- wrong
+			return wrong
+		}
+		if isOldCount(err) {
+			if err = n.countOn(); err == nil {
+				continue
+			}
 		}
 		if errors.Is(err, ErrRemoved) || n.isRemoved() {
 			return ErrRemoved
@@ -191,7 +235,10 @@ func (n *Node) load(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			return n.announceAddress()
+			if err := n.announceAddress(); err != nil {
+				return err
+			}
+			return n.sayVersion()
 		case <-ctx.Done():
 			return ctx.Err()
 		}
