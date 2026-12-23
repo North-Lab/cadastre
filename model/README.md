@@ -43,7 +43,7 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-finish-two` | 3 nodes, 2 removals | yes | 3,425 |
 | `Nodes-four` | 4 nodes, 1 of them dead, 2 removals, 1 change of leader |  | 146,472 |
 | `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564 |
-| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | more than 25,331,316, not finished |
+| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747 |
 | `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023 |
 | `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,794,772 |
 | `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
@@ -51,7 +51,7 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,968,364 |
 | `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 717,368 |
 
-The small ones took about 10 minutes together on two cores that were busy with other runs. The large ones took up to 20 minutes or so each. A configuration that must fail stops at the first fault, so its number of states says nothing.
+On two cores, the small ones took about 10 minutes together, and the large ones up to 20 minutes each. A configuration that must fail stops at the first fault, so its number of states says nothing.
 
 ## Nodes
 

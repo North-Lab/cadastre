@@ -219,12 +219,16 @@ Drop(l, n) ==
     /\ Append(l, [State(log[l]) EXCEPT !.raft = @ \ {n}, !.raftAt = log[l].length + 1])
     /\ UNCHANGED <<known, turn, stage, up, leader, settled, term>>
 
-\* Also for a node that has only joined.
+\* Also for a node that has only joined. Without a limit, one that has no answer yet could
+\* be removed and join again for ever. For the others, Drop has counted.
 Strike(l, n) ==
     /\ Current(l) /\ n # l /\ n \in log[l].roster \ log[l].raft
     /\ Removals > 0
+    /\ IF stage[n] = "asked"
+       THEN left.removals > 0 /\ left' = [left EXCEPT !.removals = @ - 1]
+       ELSE left' = left
     /\ Append(l, [State(log[l]) EXCEPT !.roster = @ \ {n}, !.said[n] = -1])
-    /\ UNCHANGED <<known, turn, stage, up, leader, settled, term, left>>
+    /\ UNCHANGED <<known, turn, stage, up, leader, settled, term>>
 
 Next ==
     \/ \E l, n \in Nodes : Replicate(l, n) \/ Announce(l, n) \/ Attend(l, n) \/ Drop(l, n) \/ Strike(l, n)
