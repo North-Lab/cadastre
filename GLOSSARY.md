@@ -60,6 +60,14 @@ _Avoid_: record, RRset, entry
 An attribute of the OpenTofu provider that shows the values of a **Record set** of one type without zone-file syntax, such as `mx`.
 _Avoid_: typed attribute, shorthand
 
+**Reverse zone**:
+A **Zone** that is `in-addr.arpa`, `ip6.arpa` or below one of them, where the names of addresses are found.
+_Avoid_: PTR zone, arpa zone
+
+**Generated record set**:
+A PTR **Record set** that Cadastre works out from the addresses of others that ask for reverse records. It has no **Owner** and cannot be edited.
+_Avoid_: automatic record, synthetic record
+
 **View**:
 A version of a **Zone** that only one **Client group** sees.
 _Avoid_: split-horizon

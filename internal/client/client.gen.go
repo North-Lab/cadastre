@@ -271,6 +271,9 @@ type Owner struct {
 
 // RecordSet defines model for RecordSet.
 type RecordSet struct {
+	// Generated Set for a PTR record set that Cadastre generates for record sets with reverse_records. It cannot be changed, deleted or taken over. Creating a record set in its place replaces it.
+	Generated *bool `json:"generated,omitempty"`
+
 	// Id Never changes.
 	Id string `json:"id"`
 
@@ -279,8 +282,14 @@ type RecordSet struct {
 	// Examples: www.home.example.
 	Name string `json:"name"`
 
-	// Owner Who created the record set or took it over. Nobody else can change or delete it.
+	// Owner Who created the record set or took it over. Nobody else can change or delete it. A generated one has none.
 	Owner *Owner `json:"owner,omitempty"`
+
+	// ReverseConflicts The addresses that have a reverse zone, but no generated PTR record, because something else is in the way.
+	ReverseConflicts *[]ReverseConflict `json:"reverse_conflicts,omitempty"`
+
+	// ReverseRecords Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard.
+	ReverseRecords *bool `json:"reverse_records,omitempty"`
 
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
@@ -309,6 +318,9 @@ type RecordSetSettings struct {
 	// Examples: www.home.example.
 	Name string `json:"name"`
 
+	// ReverseRecords Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard.
+	ReverseRecords *bool `json:"reverse_records,omitempty"`
+
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
 
@@ -321,6 +333,13 @@ type RecordSetSettings struct {
 	//
 	// Examples: ["192.0.2.1"]
 	Values []string `json:"values"`
+}
+
+// ReverseConflict defines model for ReverseConflict.
+type ReverseConflict struct {
+	// Address As it is written in values.
+	Address string `json:"address"`
+	Reason  string `json:"reason"`
 }
 
 // SOA defines model for SOA.
@@ -5633,6 +5652,8 @@ type TakeOverRecordSetResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -5661,6 +5682,11 @@ func (r TakeOverRecordSetResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r TakeOverRecordSetResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -8507,6 +8533,13 @@ func ParseTakeOverRecordSetResponse(rsp *http.Response) (*TakeOverRecordSetRespo
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel

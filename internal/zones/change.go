@@ -99,6 +99,29 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkNotGenerated(c); err != nil {
+		return Change{}, err
+	}
+	names := s.reverseNamesOf(c)
+	lifted := s.lift(names)
+	applied, err := s.change(writer, c)
+	s.settle(names, lifted)
+	if err != nil {
+		return Change{}, err
+	}
+	// Generating records can raise a serial number after the change itself.
+	if applied.Zone != nil {
+		zone := s.byID[applied.Zone.ID].Zone
+		applied.Zone = &zone
+	}
+	if applied.RecordSet != nil {
+		shown := s.shown(s.existing(*applied.RecordSet))
+		applied.RecordSet = &shown
+	}
+	return applied, nil
+}
+
+func (s *Store) change(writer owners.Owner, c Change) (Change, error) {
 	ofZone := func(z Zone, err error) (Change, error) { return Change{Operation: c.Operation, Zone: &z}, err }
 	ofSet := func(set RecordSet, err error) (Change, error) {
 		return Change{Operation: c.Operation, RecordSet: &set}, err
@@ -206,6 +229,9 @@ func (s *Store) deleteZone(writer owners.Owner, id string, force bool) error {
 			return err
 		}
 	}
+	for _, set := range z.sets {
+		s.reverse.unwant(set)
+	}
 	delete(s.byID, id)
 	delete(s.byName, z.parsed.key)
 	return nil
@@ -263,6 +289,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	set := &recordSet{wanted, parsed}
 	z.sets[set.ID] = set
 	z.apex.add(labels, set)
+	s.reverse.want(set)
 	z.changed()
 	return set.RecordSet, nil
 }
@@ -330,7 +357,9 @@ func (s *Store) replaceRecordSet(writer owners.Owner, wanted RecordSet) (RecordS
 	if set.sameSettings(wanted) {
 		return set.RecordSet, nil
 	}
+	s.reverse.unwant(set)
 	set.RecordSet, set.parsed = wanted.ownedBy(set.Owner), parsed
+	s.reverse.want(set)
 	z.changed()
 	return set.RecordSet, nil
 }
@@ -382,6 +411,7 @@ func (s *Store) deleteRecordSet(writer owners.Owner, zoneID, id string) error {
 	labels, _ := set.parsed.key.LabelsBelow(z.parsed.key)
 	delete(z.sets, id)
 	z.apex.remove(labels, set.parsed.recordType)
+	s.reverse.unwant(set)
 	z.changed()
 	return nil
 }
@@ -422,6 +452,7 @@ type parsedSet struct {
 	name, key  wire.Name
 	recordType wire.Type
 	values     []wire.Data
+	hasReverse bool
 }
 
 func parseSet(set RecordSet) (parsedSet, error) {
@@ -436,11 +467,14 @@ func parseSet(set RecordSet) (parsedSet, error) {
 	if isWildcard(name) && (recordType == wire.TypeNS || recordType == wire.TypeDNAME) {
 		return parsedSet{}, invalid("type", fmt.Errorf("a wildcard cannot have %s records, because their meaning is not defined (RFC 4592)", recordType))
 	}
+	if err := checkReverseRecords(set.ReverseRecords, name, recordType); err != nil {
+		return parsedSet{}, err
+	}
 	values, err := parseValues(recordType, set.Values)
 	if err != nil {
 		return parsedSet{}, err
 	}
-	parsed := parsedSet{name, name.Key(), recordType, values}
+	parsed := parsedSet{name, name.Key(), recordType, values, set.ReverseRecords}
 	if !wire.FitInMessage(parsed.records(name, set.TTL)) {
 		return parsedSet{}, invalid("values", errors.New("the values do not fit in one DNS message"))
 	}

@@ -182,6 +182,26 @@ A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TY
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
+## Create reverse records
+
+Set `reverse_records` on an A or AAAA record set, and Cadastre generates a PTR record for each of its addresses:
+
+```sh
+curl --user admin --json '{"name": "2.0.192.in-addr.arpa"}' $api/zones
+curl --user admin --json '{"name": "nas.home.example", "type": "A", "ttl": 300, "values": ["192.0.2.20"], "reverse_records": true}' $api/zones/ZONE_ID/record-sets
+dig @192.0.2.1 -x 192.0.2.20
+```
+
+The PTR records change with their addresses, in the same change, and disappear with them. A wildcard cannot have the setting, because it has no name of its own. `PUT` without the setting turns it off.
+
+**The reverse zone** can be at any label, such as `10.in-addr.arpa`, `2.0.192.in-addr.arpa` or `8.b.d.0.1.0.0.2.ip6.arpa`. The most specific one that you have gets the records. It can come later: the PTR records that waited for it appear when you create it.
+
+**Several names for one address** all get a PTR record, in alphabetical order, with the lowest of their TTLs. Programs that want one name usually take the first. Set `reverse_records` on only one of the record sets if that matters. After 100 names, the rest get none.
+
+**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one.
+
+**Generated record sets** are in the list of the reverse zone with `generated` set to true and without an owner. They cannot be changed, deleted or taken over: change the address record set instead. They do not stop you from deleting the reverse zone.
+
 ## Owners
 
 Whoever creates a zone, a record set, an upstream or an API token owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
@@ -203,7 +223,7 @@ A zone that holds record sets of others is not deleted, unless its owner adds `?
 
 **[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it.
 
-**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
+**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it. [Generated record sets](#create-reverse-records) have none either, and cannot be taken over.
 
 ## Forward other names
 
@@ -317,6 +337,18 @@ For any other type, set `type` and `values`, as in the API. Strings then need th
 
 A field is null when it cannot show the values, such as a TXT that is not UTF-8. `values` always has everything.
 
+**[Reverse records](#create-reverse-records)** come with `reverse_records = true` on an A or AAAA record set. OpenTofu does not manage the PTR records themselves: they are in no plan and cannot be imported. If something else is in the way of one, each plan and apply warns with the reason.
+
+```hcl
+resource "cadastre_record_set" "nas" {
+  zone_id         = cadastre_zone.home.id
+  name            = "nas.home.example"
+  ttl             = 300
+  a               = ["192.0.2.20"]
+  reverse_records = true
+}
+```
+
 **Upstreams** take `name` and `address`, and **client access** takes `allowed_ranges`, whose order has no meaning:
 
 ```hcl
@@ -359,7 +391,7 @@ You need it once after importing what someone else made, after OpenTofu starts t
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 
-**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one.
+**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one. For a record set there are also `generated`, `reverse_records` and `reverse_conflicts`.
 
 **Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
 

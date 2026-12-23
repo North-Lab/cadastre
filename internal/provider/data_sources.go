@@ -103,7 +103,17 @@ func (d *recordSetData) Schema(_ context.Context, _ datasource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		Description: "Finds a record set by its zone, name and type.",
 		Attributes: map[string]schema.Attribute{
-			"owner":   ownerAttribute(),
+			"owner":           ownerAttribute(),
+			"generated":       schema.BoolAttribute{Computed: true, Description: "Whether Cadastre generates the record set for others with reverse_records. Such a PTR record set cannot be changed."},
+			"reverse_records": schema.BoolAttribute{Computed: true, Description: reverseRecordsText},
+			"reverse_conflicts": schema.ListNestedAttribute{
+				Computed:    true,
+				Description: "The addresses that have a reverse zone, but no generated PTR record, because something else is in the way.",
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"address": schema.StringAttribute{Computed: true, Description: "The address, as it is written in values."},
+					"reason":  schema.StringAttribute{Computed: true, Description: "What is in the way."},
+				}},
+			},
 			"id":      schema.StringAttribute{Computed: true, Description: recordSetIDText},
 			"zone_id": schema.StringAttribute{Required: true, Description: recordZoneText},
 			"name":    schema.StringAttribute{Required: true, Description: "The full name, in any spelling."},
@@ -137,7 +147,24 @@ func (d *recordSetData) Read(ctx context.Context, req datasource.ReadRequest, re
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	found := recordSetDataModel{newRecordSetModel(ctx, set, &resp.Diagnostics), newOwner(set.Owner)}
+	found := recordSetDataModel{
+		newRecordSetModel(ctx, set, &resp.Diagnostics), newOwner(set.Owner),
+		types.BoolValue(isSet(set.Generated)), newReverseConflicts(set.ReverseConflicts),
+	}
 	found.Name = wanted.Name
 	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
+}
+
+var reverseConflictTypes = map[string]attr.Type{"address": types.StringType, "reason": types.StringType}
+
+func newReverseConflicts(conflicts *[]client.ReverseConflict) types.List {
+	values := []attr.Value{}
+	if conflicts != nil {
+		for _, c := range *conflicts {
+			values = append(values, types.ObjectValueMust(reverseConflictTypes, map[string]attr.Value{
+				"address": types.StringValue(c.Address), "reason": types.StringValue(c.Reason),
+			}))
+		}
+	}
+	return types.ListValueMust(types.ObjectType{AttrTypes: reverseConflictTypes}, values)
 }
