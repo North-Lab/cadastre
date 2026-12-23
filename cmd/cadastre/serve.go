@@ -161,12 +161,21 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	defer metricsServer.Close()
 
 	working, stopWorking := context.WithCancel(ctx)
-	scheduleEnded := followSnapshotSchedule(working, node, saved)
+	ready := make(chan struct{})
+	scheduleEnded := followSnapshotSchedule(working, ready, node, saved)
 	defer waitForSnapshot(scheduleEnded, saved.Directory, log)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopWorking()
 	dns.Go(func() {
+		// Each call of WaitUntilReady does the loading, so only this one waits with it.
+		if err := node.WaitUntilReady(working); working.Err() != nil {
+			return
+		} else if err != nil {
+			stopped <- startError(err)
+			return
+		}
+		close(ready)
 		service := dnsService{
 			node: node, nodeID: settings.Node.ID, listeners: dnsListeners, own: &own, lists: lists,
 			events: stream, forwarding: forwarding, queryLog: stderr, log: log,
@@ -239,14 +248,15 @@ func serveMetrics(listeners []net.Listener, stopped chan<- error, sources metric
 	return server, collected.Forwarding
 }
 
-// followSnapshotSchedule takes the scheduled snapshots from when the node has loaded its
-// state until the context ends. The channel closes when no snapshot is being written.
-func followSnapshotSchedule(ctx context.Context, node *cluster.Node, saved *snapshots.Keeper) (ended <-chan struct{}) {
+// followSnapshotSchedule takes the scheduled snapshots from when the node is ready until
+// the context ends. The channel closes when no snapshot is being written.
+func followSnapshotSchedule(ctx context.Context, ready <-chan struct{}, node *cluster.Node, saved *snapshots.Keeper) (ended <-chan struct{}) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// The DNS service reports a node that cannot load its state.
-		if node.WaitUntilReady(ctx) != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
 			return
 		}
 		if settings, err := node.Settings(); err == nil {
@@ -290,16 +300,10 @@ type dnsService struct {
 	log        *slog.Logger
 }
 
-// serve answers queries until the context ends. It starts when the node has
-// loaded its state. Until then queries wait, because an answer from half of
-// the zones could be wrong.
+// serve answers queries until the context ends. The node has to be ready. Until then
+// queries wait, because an answer from half of the zones could be wrong.
 func (s dnsService) serve(ctx context.Context) error {
 	node := s.node
-	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
-		return nil
-	} else if err != nil {
-		return startError(err)
-	}
 	zones, err := node.Zones()
 	if err != nil {
 		return err

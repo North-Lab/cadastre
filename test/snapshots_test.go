@@ -237,6 +237,12 @@ func TestSnapshotFromANewerVersionInAKnownFormIsRestored(t *testing.T) {
 	mustRestore(t, config, config.Path("a.snapshot"))
 }
 
+// useOtherKey gives the node an encryption key that is not the one of a new config.
+func useOtherKey(t *testing.T, config *harness.Config) {
+	t.Helper()
+	config.WriteFile(t, "encryption.key", "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=\n")
+}
+
 func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, withSnapshots(harness.NewConfig(t)))
@@ -254,12 +260,9 @@ func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 		}
 		return bytes.Replace(good, []byte(old), []byte(new), 1)
 	}
-	otherKey := func(c *harness.Config) {
-		c.WriteFile(t, "encryption.key", "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=\n")
-	}
 	for name, test := range map[string]struct {
 		content []byte
-		change  func(*harness.Config)
+		change  func(*testing.T, *harness.Config)
 		reason  string
 		hint    string
 	}{
@@ -274,13 +277,13 @@ func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 			content: resealed(t, resealed(t, good, `"version":"`, `"version":"v9 `), "\n{", "\n"+`{"future":true,`),
 			reason:  "this version of Cadastre cannot read it", hint: "Cadastre v9 ",
 		},
-		"with another key": {content: good, change: otherKey, reason: "needs the encryption key of the cluster that it is from"},
+		"with another key": {content: good, change: useOtherKey, reason: "needs the encryption key of the cluster that it is from"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			config := harness.NewConfig(t)
 			if test.change != nil {
-				test.change(config)
+				test.change(t, config)
 			}
 			config.WriteFile(t, "a.snapshot", string(test.content))
 			result := restoreSnapshot(t, config, config.Path("a.snapshot"))
@@ -306,13 +309,11 @@ func TestSnapshotWithoutSecretsTakesAnyEncryptionKey(t *testing.T) {
 	// It makes a certificate authority, whose key is a secret that stays behind.
 	node.NewJoinToken()
 	config := harness.NewClusterConfig(t, "node-1")
-	config.WriteFile(t, "encryption.key", "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=\n")
+	useOtherKey(t, config)
 	mustRestore(t, config, takeSnapshot(t, node))
-	harness.StartJoined(t, func() *harness.Config {
-		second := harness.NewClusterConfig(t, "node-2")
-		second.WriteFile(t, "encryption.key", "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=\n")
-		return second
-	}(), harness.Start(t, config))
+	second := harness.NewClusterConfig(t, "node-2")
+	useOtherKey(t, second)
+	harness.StartJoined(t, second, harness.Start(t, config))
 }
 
 func kinds(list client.SnapshotList) (found []string) {
@@ -388,6 +389,20 @@ func TestFailedSnapshotIsReported(t *testing.T) {
 	requireMetrics(t, node, map[string]float64{"cadastre_snapshot_failed": 0})
 }
 
+func TestReasonOfAFailedSnapshotIsInTheList(t *testing.T) {
+	t.Parallel()
+	config := withSnapshots(harness.NewConfig(t))
+	// The directory can be read, but the file that a snapshot is written to cannot be made.
+	if err := os.MkdirAll(config.Path("snapshots/.cadastre-node-1-unfinished"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	node := harness.Start(t, config)
+	node.RequireLogged("a scheduled snapshot failed")
+	if list := listSnapshots(t, node); list.LastError == nil || !strings.Contains(*list.LastError, "is a directory") || len(list.Snapshots) != 0 {
+		t.Errorf("the snapshots are %s, want none and the reason", describe(list))
+	}
+}
+
 func TestNodeStopsWhileItsSnapshotDirectoryHangs(t *testing.T) {
 	t.Parallel()
 	config := withSnapshots(harness.NewConfig(t))
@@ -399,6 +414,7 @@ func TestNodeStopsWhileItsSnapshotDirectoryHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := harness.Start(t, config)
+	node.RequireLogged("following the snapshot schedule")
 	if log := node.StopAndReadLog(); !strings.Contains(log, "a snapshot was abandoned") {
 		t.Errorf("the log has nothing about the snapshot: %s", log)
 	}

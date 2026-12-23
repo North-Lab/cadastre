@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -201,6 +200,7 @@ func (k *Keeper) Run(ctx context.Context, schedule func() settings.SnapshotSched
 		k.Log.Warn("this node takes no snapshots, because its bootstrap file has no snapshots.directory")
 		return
 	}
+	k.Log.Info("following the snapshot schedule", "directory", k.Directory)
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
 	for {
@@ -279,7 +279,7 @@ func (k *Keeper) prune(earlier []Snapshot, keep int) {
 	}
 	for _, old := range earlier[keep:] {
 		if err := os.Remove(filepath.Join(k.Directory, old.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			k.Log.Warn("an old snapshot could not be deleted", "snapshot", old.Name, "error", fmt.Sprint(err))
+			k.Log.Warn("an old snapshot could not be deleted", "snapshot", old.Name, "error", err)
 		}
 	}
 }
