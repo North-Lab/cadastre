@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 )
@@ -30,6 +31,9 @@ func (s Server) String() string {
 	}
 	return fmt.Sprintf("%s %s (%s%s)", s.Protocol, s.Address, s.TLSName, s.Path)
 }
+
+// ErrUnusable is why an exchange failed although the server answered.
+var ErrUnusable = errors.New("the answer cannot be used")
 
 // Client asks one upstream, and keeps connections to it open between questions
 // if they are encrypted. It is safe for concurrent use.

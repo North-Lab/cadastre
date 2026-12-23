@@ -272,3 +272,100 @@ func TestUpstreamThatWasDeletedWhileOutOfUseStartsAfresh(t *testing.T) {
 		t.Error("the upstream is still out of use")
 	}
 }
+
+func answererOfAll(t *testing.T, log io.Writer, servers ...wire.Server) *Answerer {
+	t.Helper()
+	return New(t.Context(), func() []wire.Server { return servers }, slog.New(slog.NewTextHandler(log, nil)))
+}
+
+func TestUpstreamThatPassesChecksButIgnoresQuestionsIsLeftOutForLonger(t *testing.T) {
+	t.Parallel()
+	var ignored atomic.Int32
+	deaf := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return q.Reply()
+		}
+		ignored.Add(1)
+		return nil
+	})
+	good := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+	var log lockedBuffer
+	a := answererOfAll(t, &log, deaf, good)
+	a.attemptTimeout = 20 * time.Millisecond
+	ask := func(name string) {
+		if got := a.Answer(question(name)); len(got.Answer) != 1 {
+			t.Fatalf("answered %+v", got)
+		}
+	}
+	for i, start := 0, time.Now(); !strings.Contains(log.String(), "out of use"); i++ {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("the upstream is never left out")
+		}
+		ask(fmt.Sprintf("before%d.example.", i))
+		time.Sleep(time.Millisecond)
+	}
+	before := ignored.Load()
+	for i := range 20 {
+		ask(fmt.Sprintf("after%d.example.", i))
+	}
+	if got := ignored.Load(); got != before {
+		t.Errorf("it was asked %d more questions", got-before)
+	}
+}
+
+func TestUpstreamOutOfUseIsReachedWhenAllOthersAreSilent(t *testing.T) {
+	t.Parallel()
+	silent := func(harness.UpstreamQuery) *dnsmessage.Message { return nil }
+	recovered := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return nil
+		}
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+	a := answererOfAll(t, io.Discard, recovered, startUpstream(t, silent), startUpstream(t, silent), startUpstream(t, silent))
+	a.answerTimeout, a.attemptTimeout = 900*time.Millisecond, 300*time.Millisecond
+	a.upstreams.current()
+	a.upstreams.failed(a.upstreams.known[recovered])
+	if got := a.Answer(question("www.example.")); len(got.Answer) != 1 {
+		t.Errorf("answered %+v", got)
+	}
+}
+
+func TestUnusableAnswerDoesNotTakeAnUpstreamOutOfUse(t *testing.T) {
+	t.Parallel()
+	server := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return nil
+		}
+		return q.Reply(dnsmessage.Resource{
+			Header: dnsmessage.ResourceHeader{Name: q.Questions[0].Name, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.UnknownResource{Type: dnsmessage.TypeA, Data: []byte{1, 2, 3}},
+		})
+	})
+	a := answererOf(t, io.Discard, server)
+	if got := a.Answer(question("www.example.")); got.Code != wire.ServerFailure {
+		t.Errorf("answered %+v", got)
+	}
+	if inUse, _ := a.upstreams.current(); len(inUse) != 1 {
+		t.Error("the upstream is out of use")
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}

@@ -2,6 +2,7 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -14,7 +15,14 @@ import (
 const (
 	firstCheckDelay = time.Second
 	maxCheckDelay   = 5 * time.Second
+	// maxIgnored is how often in a row questions may fail while checks succeed. A
+	// resolver without its internet link does that: it knows only what it cached.
+	maxIgnored = 3
+	firstHold  = 2 * time.Second
+	maxHold    = 30 * time.Second
 )
+
+var errIgnores = errors.New("it answers checks, but not questions")
 
 // upstream is one server and whether it works. The first failure takes it out
 // of use, and a check that starts at once brings it back if the failure was
@@ -23,6 +31,8 @@ type upstream struct {
 	server wire.Server
 	client wire.Client
 	out    atomic.Bool
+	// ignored counts how often it went out of use since it last answered a question.
+	ignored atomic.Int32
 }
 
 // upstreams remembers the state of each server between questions.
@@ -81,35 +91,53 @@ func (us *upstreams) keeps(u *upstream) bool {
 	return true
 }
 
-// failed takes an upstream out of use until it answers again.
+// failed takes an upstream out of use until it answers a check.
 func (us *upstreams) failed(u *upstream) {
 	if us.ctx.Err() == nil && u.out.CompareAndSwap(false, true) {
-		go us.checkUntilItAnswers(u)
+		go us.bringBack(u, u.ignored.Add(1))
 	}
 }
 
-func (us *upstreams) checkUntilItAnswers(u *upstream) {
+func (us *upstreams) bringBack(u *upstream, ignored int32) {
+	logged := false
+	report := func(reason error) {
+		if !logged {
+			us.log.Warn("an upstream is out of use", "upstream", u.server.String(), "error", reason)
+			logged = true
+		}
+	}
+	if ignored >= maxIgnored {
+		report(errIgnores)
+		if !us.pause(min(firstHold<<min(ignored-maxIgnored, 10), maxHold)) {
+			return
+		}
+	}
 	for delay := firstCheckDelay; ; delay = min(2*delay, maxCheckDelay) {
 		err := us.check(u)
 		if us.ctx.Err() != nil || !us.keeps(u) {
 			return
 		}
-		first := delay == firstCheckDelay
 		if err == nil {
 			u.out.Store(false)
-			if !first {
+			if logged {
 				us.log.Info("an upstream is in use again", "upstream", u.server.String())
 			}
 			return
 		}
-		if first {
-			us.log.Warn("an upstream is out of use", "upstream", u.server.String(), "error", err)
-		}
-		select {
-		case <-time.After(delay):
-		case <-us.ctx.Done():
+		report(err)
+		if !us.pause(delay) {
 			return
 		}
+	}
+}
+
+// pause returns false if the node stops.
+func (us *upstreams) pause(d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return true
+	case <-us.ctx.Done():
+		return false
 	}
 }
 
@@ -120,5 +148,8 @@ func (us *upstreams) check(u *upstream) error {
 	ctx, cancel := context.WithTimeout(us.ctx, us.checkTimeout)
 	defer cancel()
 	_, err := u.client.Exchange(ctx, wire.Query{Name: ".", Type: wire.TypeNS, RecursionDesired: true})
+	if errors.Is(err, wire.ErrUnusable) {
+		return nil
+	}
 	return err
 }

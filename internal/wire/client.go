@@ -29,7 +29,7 @@ func (c plainClient) Exchange(ctx context.Context, q Query) (Response, error) {
 	answer, err := exchange(ctx, "udp", c.server, query, readDatagram)
 	if err == nil && answer.Truncated {
 		if answer, err = exchange(ctx, "tcp", c.server, query, readStream); err == nil && answer.Truncated {
-			err = errors.New("the answer is truncated over TCP")
+			err = errTruncated
 		}
 	}
 	if err != nil {
@@ -117,11 +117,11 @@ func decodeAnswer(data []byte, query *dns.Msg) (*dns.Msg, error) {
 		return m, nil
 	}
 	if err := checkNames(data[dns.MsgPrefixSize:]); err != nil {
-		return nil, fmt.Errorf("the answer cannot be used: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrUnusable, err)
 	}
 	m.Options = dns.MsgOptionUnpack
 	if err := m.Unpack(); err != nil {
-		return nil, fmt.Errorf("the answer cannot be read: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrUnusable, err)
 	}
 	return m, nil
 }

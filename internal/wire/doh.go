@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -23,6 +22,7 @@ import (
 const (
 	dnsMessageType = "application/dns-message"
 	httpsPort      = 443
+	maxConnections = 4
 )
 
 // dohClient asks over HTTPS (RFC 8484).
@@ -56,8 +56,11 @@ func (c *dohClient) newTransport() *http.Transport {
 		TLSHandshakeTimeout: connectTimeout,
 		ForceAttemptHTTP2:   true,
 		IdleConnTimeout:     idleTimeout,
-		// Only for servers without HTTP/2, where a connection has one question at a time.
-		MaxIdleConnsPerHost: 16,
+		// Without a limit, each question of a burst connects by itself, because Go
+		// does not know yet that the server has HTTP/2, where they share. With
+		// HTTP/1.1, it also limits how many questions are asked at once.
+		MaxConnsPerHost:     maxConnections,
+		MaxIdleConnsPerHost: maxConnections,
 		DisableCompression:  true,
 	}
 }
@@ -73,16 +76,16 @@ func (c *dohClient) Exchange(ctx context.Context, q Query) (Response, error) {
 
 	sent := time.Now()
 	transport := c.currentTransport()
-	reply, reused, err := c.post(ctx, transport, query)
-	if err != nil && reused && ctx.Err() == nil {
+	reply, connection, err := c.post(ctx, transport, query)
+	if err != nil && connection == reusedConnection && ctx.Err() == nil {
 		// The server may close a connection at any time, and the transport does
 		// not always notice before it has sent the question.
 		c.replace(transport)
 		transport = c.currentTransport()
-		reply, _, err = c.post(ctx, transport, query)
+		reply, connection, err = c.post(ctx, transport, query)
 	}
 	if err != nil {
-		if ctx.Err() != nil && c.wasSilentSince(sent) {
+		if ctx.Err() != nil && connection != noConnection && c.wasSilentSince(sent) {
 			c.replace(transport)
 		}
 		return Response{}, err
@@ -113,6 +116,16 @@ func (c *dohClient) wasSilentSince(sent time.Time) bool {
 	return c.lastReceived.Before(sent)
 }
 
+// connectionUse is which connection a question went over. It has none while the
+// transport still connects, which goes on for later questions.
+type connectionUse int32
+
+const (
+	noConnection connectionUse = iota
+	newConnection
+	reusedConnection
+)
+
 type httpReply struct {
 	status      int
 	contentType string
@@ -123,12 +136,18 @@ type httpReply struct {
 }
 
 // post fails only if the server did not reply.
-func (c *dohClient) post(ctx context.Context, transport *http.Transport, query *dns.Msg) (httpReply, bool, error) {
-	var reused atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
+func (c *dohClient) post(ctx context.Context, transport *http.Transport, query *dns.Msg) (httpReply, connectionUse, error) {
+	var used atomic.Int32
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		if info.Reused {
+			used.Store(int32(reusedConnection))
+		} else {
+			used.Store(int32(newConnection))
+		}
+	}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(query.Data[dns.MsgPrefixSize:]))
 	if err != nil {
-		return httpReply{}, false, err
+		return httpReply{}, noConnection, err
 	}
 	request.Header.Set("Content-Type", dnsMessageType)
 	request.Header.Set("Accept", dnsMessageType)
@@ -136,18 +155,18 @@ func (c *dohClient) post(ctx context.Context, transport *http.Transport, query *
 	// An http.Client would follow redirects.
 	response, err := transport.RoundTrip(request)
 	if err != nil {
-		return httpReply{}, reused.Load(), err
+		return httpReply{}, connectionUse(used.Load()), err
 	}
 	defer response.Body.Close()
 	body := bytes.NewBuffer(make([]byte, dns.MsgPrefixSize, 1024))
 	if _, err := body.ReadFrom(io.LimitReader(response.Body, dns.MaxMsgSize+1)); err != nil {
-		return httpReply{}, reused.Load(), err
+		return httpReply{}, connectionUse(used.Load()), err
 	}
 	c.mu.Lock()
 	c.lastReceived = time.Now()
 	c.mu.Unlock()
 	age, _ := strconv.ParseUint(response.Header.Get("Age"), 10, 32)
-	return httpReply{response.StatusCode, response.Header.Get("Content-Type"), uint32(age), body.Bytes()}, reused.Load(), nil
+	return httpReply{response.StatusCode, response.Header.Get("Content-Type"), uint32(age), body.Bytes()}, connectionUse(used.Load()), nil
 }
 
 func (r httpReply) read(query *dns.Msg) (Response, error) {
@@ -158,7 +177,7 @@ func (r httpReply) read(query *dns.Msg) (Response, error) {
 		return Response{}, fmt.Errorf("it answered with the type %q, not %s", r.contentType, dnsMessageType)
 	}
 	if len(r.message) > dns.MsgPrefixSize+dns.MaxMsgSize {
-		return Response{}, errors.New("the answer is larger than a DNS message can be")
+		return Response{}, fmt.Errorf("%w: it is larger than a DNS message can be", ErrUnusable)
 	}
 	answer, err := decodeAnswer(r.message, query)
 	if err != nil {

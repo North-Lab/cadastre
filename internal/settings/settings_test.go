@@ -1,6 +1,7 @@
 package settings_test
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"reflect"
@@ -261,5 +262,33 @@ func TestSnapshotRestoresTheSettings(t *testing.T) {
 	restore(t, restored, settings.Snapshot{})
 	if len(restored.Servers()) != 0 || !restored.Allows(netip.MustParseAddr("10.0.0.1")) {
 		t.Errorf("an empty snapshot left %+v", restored.Snapshot())
+	}
+}
+
+// Before there was a protocol, a node read an upstream like this and asked it
+// over plain DNS.
+func TestOlderVersionsCannotReadAnEncryptedUpstream(t *testing.T) {
+	t.Parallel()
+	type oldUpstream struct{ ID, Name, Address string }
+	for _, test := range []struct {
+		upstream settings.Upstream
+		readable bool
+	}{
+		{settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1", Protocol: wire.Plain, MixWithEncrypted: true}, true},
+		{*encrypted("", "1", "a", nil).Upstream, false},
+		{settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1", Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"}, false},
+	} {
+		stored, err := json.Marshal(test.upstream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old oldUpstream
+		if err := json.Unmarshal(stored, &old); (err == nil) != test.readable {
+			t.Errorf("an old version reads %s as %+v, %v", stored, old, err)
+		}
+		var again settings.Upstream
+		if err := json.Unmarshal(stored, &again); err != nil || again != test.upstream {
+			t.Errorf("%s is read as %+v, %v", stored, again, err)
+		}
 	}
 }

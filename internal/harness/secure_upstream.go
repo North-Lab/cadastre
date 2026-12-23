@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -27,6 +28,8 @@ type SecureUpstream struct {
 	Address string
 	// Age is how many seconds a DoH upstream says its answers were in an HTTP cache.
 	Age atomic.Int32
+	// HandshakeDelay is how many nanoseconds pass before the TLS handshake of a new connection.
+	HandshakeDelay atomic.Int64
 
 	certificate string
 	listener    *trackingListener
@@ -47,6 +50,7 @@ func StartSecureUpstream(t *testing.T, protocol, tlsName string, answer func(Ups
 		t.Fatal(err)
 	}
 	u := &SecureUpstream{Address: inner.Addr().String(), certificate: pair.certificate, listener: &trackingListener{Listener: inner}}
+	u.listener.delay = &u.HandshakeDelay
 	t.Cleanup(func() { inner.Close(); u.CloseConnections() })
 	config := &tls.Config{Certificates: []tls.Certificate{certificate}}
 	respond := responder(t, answer)
@@ -91,11 +95,13 @@ type trackingListener struct {
 	mu       sync.Mutex
 	accepted int
 	open     []net.Conn
+	delay    *atomic.Int64
 }
 
 type numberedConn struct {
 	net.Conn
-	number int
+	number     int
+	readableAt time.Time
 }
 
 func (l *trackingListener) Accept() (net.Conn, error) {
@@ -107,7 +113,12 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	defer l.mu.Unlock()
 	l.accepted++
 	l.open = append(l.open, c)
-	return &numberedConn{c, l.accepted}, nil
+	return &numberedConn{c, l.accepted, time.Now().Add(time.Duration(l.delay.Load()))}, nil
+}
+
+func (c *numberedConn) Read(p []byte) (int, error) {
+	time.Sleep(time.Until(c.readableAt))
+	return c.Conn.Read(p)
 }
 
 func numberOf(c net.Conn) int { return c.(*tls.Conn).NetConn().(*numberedConn).number }

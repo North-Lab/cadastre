@@ -89,6 +89,43 @@ func TestQuestionsToAnEncryptedUpstreamShareAConnection(t *testing.T) {
 	})
 }
 
+func TestBurstOfQuestionsOpensFewConnections(t *testing.T) {
+	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
+		upstream := startSecureUpstream(t, protocol, tlsName, answerWith(1))
+		node := startTrusting(t, upstream)
+		createUpstreamWith(t, node, upstream.settings("secure"))
+		var asking sync.WaitGroup
+		for i := range 50 {
+			asking.Go(func() {
+				name := fmt.Sprintf("host%d.example.", i)
+				requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.1")
+			})
+		}
+		asking.Wait()
+		if got := upstream.Connections(); got > 4 {
+			t.Errorf("the node opened %d connections", got)
+		}
+	})
+}
+
+func TestConnectionThatTakesLongToOpenServesLaterQuestions(t *testing.T) {
+	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
+		upstream := startSecureUpstream(t, protocol, tlsName, answerWith(1))
+		upstream.HandshakeDelay.Store(int64(2500 * time.Millisecond))
+		node := startTrusting(t, upstream)
+		createUpstreamWith(t, node, upstream.settings("secure"))
+		start := time.Now()
+		for i := 0; ; i++ {
+			if got := (clientQuery{name: fmt.Sprintf("host%d.example.", i)}).ask(t, node); len(got.Answers) == 1 {
+				break
+			}
+			if time.Since(start) > 15*time.Second {
+				t.Fatal("the upstream was never usable")
+			}
+		}
+	})
+}
+
 func TestSlowAnswerDoesNotHoldBackOthersOnItsConnection(t *testing.T) {
 	forEachSecureProtocol(t, func(t *testing.T, protocol string) {
 		arrived, release := make(chan struct{}), make(chan struct{})
@@ -125,6 +162,10 @@ func TestConnectionsClosedByTheUpstreamFailNoQuestion(t *testing.T) {
 			name := fmt.Sprintf("host%d.example.", i)
 			requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.1")
 			upstream.CloseConnections()
+			if i%2 == 0 {
+				// The node may notice before the next question or while it sends it.
+				time.Sleep(30 * time.Millisecond)
+			}
 		}
 		if strings.Contains(node.Log(), "no upstream answered") {
 			t.Error("a question failed")

@@ -122,7 +122,7 @@ func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
 	for range rounds {
 		var silent []*upstream
 		for i, u := range round {
-			response, seconds, err := a.exchange(ctx, a.share(ctx, len(round)-i), u, q)
+			response, seconds, err := a.exchange(ctx, a.share(ctx, len(round)-i+len(rest)), u, q)
 			if err == nil {
 				a.keep(q, response, seconds)
 				return response, nil
@@ -154,9 +154,12 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 		if attempt.Err() != nil {
 			err = attempt.Err()
 		}
-		a.upstreams.failed(u)
+		if !errors.Is(err, wire.ErrUnusable) {
+			a.upstreams.failed(u)
+		}
 		return wire.Response{}, 0, err
 	}
+	u.ignored.Store(0)
 	if response.Code != wire.Success && response.Code != wire.NameError {
 		return wire.Response{}, 0, fmt.Errorf("it answered %s", response.Code)
 	}

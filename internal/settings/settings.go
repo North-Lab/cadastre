@@ -16,16 +16,15 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Upstream is an upstream as it was written.
+// Upstream is an upstream as it was written. An empty protocol means plain DNS.
 type Upstream struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	// Protocol is empty in what older versions wrote, which means plain DNS.
-	Protocol         wire.Protocol `json:"protocol,omitempty"`
-	TLSName          string        `json:"tls_name,omitempty"`
-	Path             string        `json:"path,omitempty"`
-	MixWithEncrypted bool          `json:"mix_with_encrypted,omitempty"`
+	ID               string
+	Name             string
+	Address          string
+	Protocol         wire.Protocol
+	TLSName          string
+	Path             string
+	MixWithEncrypted bool
 }
 
 // ClientAccess is which clients may ask, as it was written.

@@ -26,7 +26,7 @@ const (
 
 var (
 	errConnectionLost = errors.New("the connection was lost")
-	errTruncated      = errors.New("the answer is truncated, though its size has no limit")
+	errTruncated      = fmt.Errorf("%w: it is truncated, though its size has no limit here", ErrUnusable)
 )
 
 func tlsConfig(serverName string) *tls.Config {
