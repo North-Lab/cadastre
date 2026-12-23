@@ -204,6 +204,7 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	rule := createRule(t, node, "TS.net", client.Upstream{Id: plain}).Id
 	requireStatus(t, "setting stale answers", http.StatusCreated, "")(admin.CreateStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
 	requireStatus(t, "setting the query log", http.StatusCreated, "")(admin.CreateQueryLogWithResponse(ctx, client.QueryLogSettings{}))
+	requireStatus(t, "setting the snapshot schedule", http.StatusCreated, "")(admin.CreateSnapshotScheduleWithResponse(ctx, client.SnapshotScheduleSettings{Keep: 1}))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
 	set := createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1")).Id
 	token := createToken(t, node, "tool", "read-only", inAnHour()).Id
@@ -249,6 +250,7 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(rule)(admin.GetForwardingRuleWithResponse(ctx, rule))
 	require("stale-answers")(admin.GetStaleAnswersWithResponse(ctx))
 	require("query-log")(admin.GetQueryLogWithResponse(ctx))
+	require("snapshot-schedule")(admin.GetSnapshotScheduleWithResponse(ctx))
 	require(set)(admin.GetRecordSetWithResponse(ctx, zone, set))
 	require(zone)(admin.GetZoneWithResponse(ctx, zone))
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))

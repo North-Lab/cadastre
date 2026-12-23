@@ -16,7 +16,7 @@ type ownedSetting[T any] interface {
 // singleton is a setting of which there is always one: its defaults, which have
 // no owner and which anyone may replace, or what an owner set.
 type singleton[T ownedSetting[T]] struct {
-	name     string
+	id, name string
 	defaults func() T
 	// set is nil while the defaults apply. What it points to never changes.
 	set *T
@@ -79,6 +79,8 @@ func (s *singleton[T]) checkWriter(writer owners.Owner) error {
 	}
 	return s.get().owner().Check(s.name, writer)
 }
+
+func (s *singleton[T]) objectID() string { return s.id }
 
 func (s *singleton[T]) isOwnedBy(owner owners.Owner) bool {
 	return s.set != nil && s.get().owner() == owner

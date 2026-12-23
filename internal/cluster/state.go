@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,8 @@ type replicatedState struct {
 	// it started. Applying those again is no event (ADR 0021).
 	replayedUntil uint64
 	progress      *progress
+	// changing is held while the state changes, so that a copy is of one moment.
+	changing sync.Mutex
 	// nodesChanged is called after each change to the nodes. It can be nil.
 	nodesChanged func()
 }
@@ -111,6 +114,8 @@ type snapshot struct {
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
+	s.changing.Lock()
+	defer s.changing.Unlock()
 	applied := s.applyLog(log)
 	s.progress.record(log.Index, applied)
 	return applied
@@ -286,6 +291,8 @@ func (s *replicatedState) current() snapshot {
 // Restore stops the state at a snapshot that it cannot read. The changes before that
 // are gone from the leader's log, so nothing could follow the state that it has.
 func (s *replicatedState) Restore(from io.ReadCloser) error {
+	s.changing.Lock()
+	defer s.changing.Unlock()
 	err := s.restore(from)
 	if err != nil {
 		s.stop(fmt.Errorf("this version of Cadastre cannot read the snapshot: %w", err))
