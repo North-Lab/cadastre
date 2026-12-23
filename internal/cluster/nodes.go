@@ -23,6 +23,7 @@ const (
 	watchInterval = 2 * time.Second
 	// removeTimeout includes the election of another leader.
 	removeTimeout = 20 * time.Second
+	hearTimeout   = 5 * time.Second
 	retryInterval = 200 * time.Millisecond
 )
 
@@ -147,21 +148,12 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 	}
 	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
 	defer cancel()
-	asked := removal{Origin: origin, NodeID: id}
-	var numbered bool
+	asked := removal{Origin: origin, NodeID: id, Number: n.numberOf(ctx, id)}
 	for {
 		if n.isCutOff() {
 			return errNoLeader
 		}
-		var index uint64
-		var err error
-		if !numbered {
-			asked.Number, err = n.numberOf(ctx, id)
-			numbered = err == nil
-		}
-		if numbered {
-			index, err = n.removeOnce(ctx, asked)
-		}
+		index, err := n.removeOnce(ctx, asked)
 		switch {
 		case err == nil && id != string(n.id):
 			return unavailable(n.waitForLog(ctx, index))
@@ -181,23 +173,29 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 	}
 }
 
-// numberOf returns the number of the node that has the ID now, or 0 if none on the
-// roster has it.
-func (n *Node) numberOf(ctx context.Context, id string) (uint64, error) {
-	if node, ok := n.state.nodes.Roster().Named(id); ok {
-		return node.Number, nil
+// numberOf returns the number of the node that has the ID now, or 0 if none on the roster
+// has it. Without a leader, that is as far as this node has heard.
+func (n *Node) numberOf(ctx context.Context, id string) uint64 {
+	before, _ := n.state.nodes.Roster().Named(id)
+	if err := n.hearOfAll(ctx); err != nil {
+		return before.Number
 	}
-	// This node can be behind.
-	var err error
+	now, _ := n.state.nodes.Roster().Named(id)
+	return now.Number
+}
+
+// hearOfAll returns once this node has every change that is committed now.
+func (n *Node) hearOfAll(ctx context.Context) error {
 	if n.raft.State() == raft.Leader {
-		err = n.await(n.raft.Barrier(applyTimeout))
-	} else if n.link != nil {
-		_, err = n.attendAndWait(ctx, false)
-	} else {
-		err = errNoLeader
+		return n.await(n.raft.Barrier(applyTimeout))
 	}
-	node, _ := n.state.nodes.Roster().Named(id)
-	return node.Number, err
+	if n.link == nil {
+		return errNoLeader
+	}
+	ctx, cancel := context.WithTimeout(ctx, hearTimeout)
+	defer cancel()
+	_, err := n.attendAndWait(ctx, false)
+	return err
 }
 
 func (n *Node) removeOnce(ctx context.Context, asked removal) (index uint64, err error) {

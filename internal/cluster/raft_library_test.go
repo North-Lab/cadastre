@@ -169,7 +169,9 @@ func TestRaftHasOneOpenChangeOfTheServersThatCountsAtOnce(t *testing.T) {
 func TestRaftSendsARemovalAlsoToTheRemovedNode(t *testing.T) {
 	t.Parallel()
 	var wires relay
-	leader := startPlainCluster(t, &wires, "a", "b", "c")[0]
+	all := startPlainCluster(t, &wires, "a", "b", "c")
+	leader := all[0]
+	eventually(t, "c has all of the log", func() bool { return all[2].LastIndex() == leader.LastIndex() })
 	sent := make(chan struct{})
 	var once sync.Once
 	wires.use(func(_, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {

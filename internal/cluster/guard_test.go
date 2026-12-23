@@ -3,6 +3,7 @@ package cluster
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/raft"
 )
@@ -60,7 +61,7 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 		"the vote of c":                        {latest: three, before: two, b: takes, to: "c", held: true},
 		"to one that had a vote":               {latest: three, before: two, b: takes, to: "b"},
 		"once it is committed":                 {latest: three, before: two, b: takes, committed: index, to: "c"},
-		"while b is gone":                      {latest: three, before: two, b: isGone, to: "c"},
+		"just after b gave no answer":          {latest: three, before: two, b: isGone, to: "c", held: true},
 		"while the disk of b is full":          {latest: three, before: two, b: isFull, to: "c"},
 		"while b lacks earlier entries":        {latest: three, before: two, b: lacksEarlier, to: "c", held: true},
 		"without a list before it":             {latest: three, b: takes, to: "c", held: true},
@@ -104,6 +105,49 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 			t.Errorf("%s: a heartbeat gives %v", name, err)
 		}
 	}
+}
+
+// A leader that was just elected has heard of nobody yet, and one whose disk hangs answers
+// heartbeats.
+func TestGuardGivesTheOthersTimeBeforeItTakesThemForGone(t *testing.T) {
+	t.Parallel()
+	transport := answering{answers: map[raft.ServerID]func(*raft.AppendEntriesResponse) error{"b": isGone, "c": takes}}
+	guard := newGuard(transport, "a", func() (latestServers, error) {
+		return latestServers{index: 7, latest: voters("a", "b", "c"), before: withLearner(voters("a", "b"), "c")}, nil
+	})
+	now := time.Now()
+	guard.now = func() time.Time { return now }
+	send := func(term uint64, to raft.ServerID, entries ...*raft.Log) error {
+		return guard.AppendEntries(to, "", &raft.AppendEntriesRequest{Term: term, Entries: entries}, &raft.AppendEntriesResponse{Term: term})
+	}
+	vote := &raft.Log{Index: 7, Type: raft.LogConfiguration}
+	require := func(when string, term uint64, held bool) {
+		t.Helper()
+		if err := send(term, "c", vote); errors.Is(err, errHeldBack) != held {
+			t.Errorf("%s, sending the vote gives %v, want it held back: %t", when, err, held)
+		}
+	}
+	require("at first", 3, true)
+	now = now.Add(reachedFor)
+	require("once b had time to answer", 3, false)
+	require("in the next term", 4, true)
+
+	transport.answers["b"] = takes
+	for range 2 * storesWithin / reachedFor {
+		now = now.Add(reachedFor)
+		send(4, "b")
+	}
+	require("while b answers", 4, true)
+	transport.answers["b"] = isGone
+	send(4, "b", vote)
+	transport.answers["b"] = takes
+	send(4, "b")
+	require("while b has not stored entries for a moment", 4, true)
+	now = now.Add(storesWithin)
+	send(4, "b")
+	require("while b answers and stores nothing", 4, false)
+	send(4, "b", vote)
+	require("once b stores again", 4, true)
 }
 
 func TestStoreFindsTheLatestServers(t *testing.T) {

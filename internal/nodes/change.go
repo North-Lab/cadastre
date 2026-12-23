@@ -167,7 +167,7 @@ var ErrOtherTerm = problem.New(problem.Conflict, "", "another node has led the c
 
 // JoinedAgain refuses to remove a node that nobody asked to remove.
 func JoinedAgain(id string) error {
-	return problem.New(problem.Conflict, "", fmt.Sprintf("a node %q has joined since this node was asked to remove the one with that ID; to remove the new one, ask again", id))
+	return problem.New(problem.Conflict, "", fmt.Sprintf("a node %q has joined that this node had not heard of when it was asked to remove the one with that ID; to remove the new one, ask again", id))
 }
 
 func NotFound(id string) error {

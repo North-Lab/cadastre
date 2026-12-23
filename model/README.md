@@ -44,13 +44,13 @@ TLC tried every order of the steps within these bounds, with the results that th
 | `Nodes-finish-vote-four` | 3 nodes, 1 joins, 1 loss for good | yes | 7,716 |
 | `Nodes-four` | 4 nodes, 1 of them dead, 2 removals, 1 change of leader |  | 146,472 |
 | `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564† |
-| `Formats-large-finish-back` | 3 nodes, 2 stops, 1 goes back | yes | @BACK@ |
+| `Formats-large-finish-back` | 3 nodes, 2 stops, 1 goes back | yes | 134,920 |
 | `Formats-large-finish-three` | 3 nodes, 3 stops | yes | 117,868 |
 | `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | 12,895,747† |
 | `Formats-large-remove` | 3 nodes, 1 of them not started yet, 1 removal, 2 stops |  | 993,550 |
 | `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023† |
 | `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,284,465 |
-| `Nodes-large-control-behind` | 2 nodes, 1 joins, 1 removal, 1 crash, 1 change of leader | yes | @CTL@ |
+| `Nodes-large-control-behind` | 2 nodes, 1 joins, 1 removal, 1 crash, 1 change of leader | yes | 1,975,223 |
 | `Nodes-large-control-unlisted` | 2 nodes, 1 joins, 1 removal, 2 changes of leader | yes | 244,025 |
 | `Nodes-large-finish-two` | 3 nodes, 2 removals, 1 change of leader | yes | 97,795 |
 | `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
@@ -156,7 +156,7 @@ The first four need **a leader that loses its place and gets it back while one o
 | `Nodes-broken-quorum` | A removal goes on after another one, and too few voters are left |
 | `Nodes-broken-strike` | With `GuardRaft` alone, an old removal still takes a node off the roster that has joined again |
 | `Nodes-broken-last-word` | Only the removed node has the entry that removes it. It refuses its vote to the others, whose logs are older, and does not stand for election. Without its vote, two of four nodes are too few once the leader is lost for good |
-| `Nodes-broken-behind` | The same with three nodes, all of them alive. One was stopped while another one got its vote. It refuses its vote to that one, because it does not know of it yet. The removed node refuses its own to the one that is behind. `Nodes-large-control-behind` is the same with `CutFirst`, and passes |
+| `Nodes-large-broken-behind` | The same with three nodes, all of them alive. One was stopped while another one got its vote. It refuses its vote to that one, because it does not know of it yet. The removed node refuses its own to the one that is behind. `Nodes-large-control-behind` is the same with `CutFirst`, and passes |
 | `Nodes-broken-vote` | Only the node that gets a vote has the entry with it. The others refuse it their votes, because they do not know of its vote, and it refuses them its own, because their logs are older. Two of three nodes are alive and can never elect a leader |
 | `Nodes-large-broken-unlisted` | A node that only Raft has can never be removed (`TestNodeThatIsOnlyInRaftCanBeRemoved`) |
 | `Nodes-broken-enough` | `VoteLast` without its exception: a node that joins one that is alone never gets its vote. No version of the code did this |
@@ -169,4 +169,4 @@ The repairs:
 - **`CutFirst`** (`guard`): the leader never sends a node the entry that takes it out of Raft.
 - **`VoteLast`** (`guard`): the leader does not send a node the entry with its vote until that is committed, as long as it reaches enough of the others to commit it. So those know of the vote first.
 
-The last two look at each request that Raft sends, and at the last two lists of servers in the log. Only the latest can be uncommitted, so the one before says who had a vote. This depends on the log and not on what the leader is doing, so it also holds for one that lost its place and leads again, or was restarted. A node counts as reached if it answered within the last second and could store what it was sent, so one with a full disk does not count.
+The last two look at each request that Raft sends, and at the last two lists of servers in the log. Only the latest can be uncommitted, so the one before says who had a vote. This depends on the log and not on what the leader is doing, so it also holds for one that lost its place and leads again, or was restarted. A node counts as reached until it has not answered for a second, also at the start of a term. One that cannot store what it is sent does not count: at once if its disk is full, and after two seconds if it hangs.

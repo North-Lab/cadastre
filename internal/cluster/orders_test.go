@@ -289,7 +289,7 @@ func TestRemovedNodeIsNotTheOnlyOneToKnow(t *testing.T) {
 	t.Parallel()
 	var wires relay
 	all := openCluster(t, &wires, "node-1", "node-2", "node-3", "node-4")
-	a, others, d := all[0], all[1:3], all[3].id
+	a, d := all[0], all[3].id
 	lost, tried := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	wires.use(func(from, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
@@ -310,10 +310,10 @@ func TestRemovedNodeIsNotTheOnlyOneToKnow(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	requireALeader(t, others...)
+	requireALeader(t, all[1:]...)
 }
 
-// Nodes-broken-behind. No node is lost.
+// Nodes-large-broken-behind. No node is lost.
 func TestRemovedLeaderIsNotTheOnlyOneToKnowWhileAnotherIsBehind(t *testing.T) {
 	t.Parallel()
 	var wires relay
@@ -400,11 +400,44 @@ func TestLeaderThatIsRemovedHandsOverToANodeThatRuns(t *testing.T) {
 	if err := all[1].Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.RemoveNode(t.Context(), origin, "node-1"); err != nil {
-		t.Fatal(err)
+	// RemoveNode writes something of its own first, and then asks again elsewhere.
+	if _, err := a.removeAsLeader(t.Context(), removalOf(a, "node-1")); !errors.Is(err, errNotLeader) {
+		t.Errorf("the leader answers %v, want that another one leads", err)
 	}
 	requireALeader(t, all[2:]...)
-	if all[2].hasServer("node-1") {
-		t.Error("Raft still has the removed node")
+	if err := a.RemoveNode(t.Context(), origin, "node-1"); err != nil {
+		t.Errorf("the removal gives %v", err)
+	}
+}
+
+// node-2 still has the number from before node-3 joined again.
+func TestNodeThatIsBehindRemovesTheNodeThatHasTheIDNow(t *testing.T) {
+	t.Parallel()
+	var wires relay
+	all := openCluster(t, &wires, "node-1", "node-2", "node-4")
+	a, b := all[0], all[1]
+	join(t, a, "node-3")
+	eventually(t, "node-2 hears of node-3", func() bool { return removalOf(b, "node-3").Number != 0 })
+	open := make(chan struct{})
+	var once sync.Once
+	wires.use(func(from, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
+		if to == b.id && len(request.Entries) > 0 {
+			<-open
+		}
+		return deliver()
+	})
+	defer once.Do(func() { close(open) })
+	if err := a.RemoveNode(t.Context(), origin, "node-3"); err != nil {
+		t.Fatal(err)
+	}
+	join(t, a, "node-3")
+	if behind, now := removalOf(b, "node-3").Number, removalOf(a, "node-3").Number; behind == now {
+		t.Fatal("node-2 is not behind")
+	}
+	removed := make(chan error, 1)
+	go func() { removed <- b.RemoveNode(t.Context(), origin, "node-3") }()
+	once.Do(func() { close(open) })
+	if err := <-removed; err != nil {
+		t.Errorf("the removal gives %v", err)
 	}
 }

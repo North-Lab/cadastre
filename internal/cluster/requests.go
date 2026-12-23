@@ -108,7 +108,7 @@ type removal struct {
 	Origin audit.Origin `json:"origin"`
 	NodeID string       `json:"node_id"`
 	// Number is that of the node when somebody asked, or 0 if the roster had none with the
-	// ID. Another one has joined again since.
+	// ID. One with another number has joined since.
 	Number uint64 `json:"number"`
 }
 

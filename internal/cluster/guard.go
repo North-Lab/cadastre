@@ -9,9 +9,14 @@ import (
 	"github.com/hashicorp/raft"
 )
 
-// reachedFor is how long a node counts as reached after an answer. It gets a heartbeat
-// at least five times in that time.
-const reachedFor = time.Second
+const (
+	// reachedFor is how long a node counts as reached after an answer, or after the leader's
+	// term began. It gets a heartbeat at least five times in that time.
+	reachedFor = time.Second
+	// storesWithin is how long a node may take to store entries. One whose disk hangs still
+	// answers heartbeats.
+	storesWithin = 2 * time.Second
+)
 
 // errHeldBack is for Raft, which then tries again.
 var errHeldBack = errors.New("the node must not get this change of the servers before the others")
@@ -35,27 +40,35 @@ type guard struct {
 	self    raft.ServerID
 	servers func() (latestServers, error)
 
+	now func() time.Time
+
 	mu sync.Mutex
+	// term is the latest in which this node led, and began is when it first sent something
+	// in it.
+	term  uint64
+	began time.Time
 	// answered is when each node last answered.
 	answered map[raft.ServerID]time.Time
-	// refused has the term in which a node last could not store entries, as with a full disk.
-	refused map[raft.ServerID]uint64
+	// storing is since when a node was sent entries in this term without storing any.
+	storing map[raft.ServerID]time.Time
+	// refused has the nodes that could not store entries in this term, as with a full disk.
+	refused map[raft.ServerID]bool
 }
 
 func newGuard(transport raftTransport, self raft.ServerID, servers func() (latestServers, error)) *guard {
-	return &guard{
-		raftTransport: transport, self: self, servers: servers,
-		answered: map[raft.ServerID]time.Time{}, refused: map[raft.ServerID]uint64{},
-	}
+	return &guard{raftTransport: transport, self: self, servers: servers, now: time.Now, answered: map[raft.ServerID]time.Time{}}
 }
 
 func (g *guard) AppendEntries(id raft.ServerID, address raft.ServerAddress, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) error {
 	if err := g.check(id, request); err != nil {
 		return err
 	}
-	err := g.raftTransport.AppendEntries(id, address, request, response)
-	g.note(id, request, response, err)
-	return err
+	g.noteRequest(id, request)
+	if err := g.raftTransport.AppendEntries(id, address, request, response); err != nil {
+		return err
+	}
+	g.noteAnswer(id, request, response)
+	return nil
 }
 
 func (g *guard) AppendEntriesPipeline(id raft.ServerID, address raft.ServerAddress) (raft.AppendPipeline, error) {
@@ -80,6 +93,7 @@ func (p guardedPipeline) AppendEntries(request *raft.AppendEntriesRequest, respo
 }
 
 func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) error {
+	g.follow(request.Term)
 	if !slices.ContainsFunc(request.Entries, isServers) {
 		return nil
 	}
@@ -94,7 +108,7 @@ func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) erro
 		return errHeldBack
 	}
 	getsVote := hasVote(found.latest, id) && !hasVote(found.before, id)
-	if getsVote && found.index > request.LeaderCommitIndex && g.enoughWithout(id, found.latest, request.Term) {
+	if getsVote && found.index > request.LeaderCommitIndex && g.enoughWithout(id, found.latest) {
 		return errHeldBack
 	}
 	return nil
@@ -106,9 +120,18 @@ func hasVote(servers []raft.Server, id raft.ServerID) bool {
 	return slices.ContainsFunc(servers, func(s raft.Server) bool { return s.ID == id && s.Suffrage == raft.Voter })
 }
 
+func (g *guard) follow(term uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if term > g.term {
+		g.term, g.began = term, g.now()
+		g.storing, g.refused = map[raft.ServerID]time.Time{}, map[raft.ServerID]bool{}
+	}
+}
+
 // enoughWithout reports whether the leader reaches enough voters to commit an entry
 // without this one.
-func (g *guard) enoughWithout(id raft.ServerID, servers []raft.Server, term uint64) bool {
+func (g *guard) enoughWithout(id raft.ServerID, servers []raft.Server) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var voters, reached int
@@ -117,28 +140,42 @@ func (g *guard) enoughWithout(id raft.ServerID, servers []raft.Server, term uint
 			continue
 		}
 		voters++
-		takes := time.Since(g.answered[server.ID]) < reachedFor && g.refused[server.ID] != term
-		if server.ID != id && (server.ID == g.self || takes) {
+		if server.ID != id && (server.ID == g.self || g.takesEntries(server.ID)) {
 			reached++
 		}
 	}
 	return reached > voters/2
 }
 
-func (g *guard) note(id raft.ServerID, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse, err error) {
+// takesEntries needs g.mu. A node that had no time to answer yet counts, or a leader that
+// was just elected would take every other node for one that is gone.
+func (g *guard) takesEntries(id raft.ServerID) bool {
+	heard := g.answered[id]
+	if heard.Before(g.began) {
+		heard = g.began
+	}
+	since, storing := g.storing[id]
+	return !g.refused[id] && g.now().Sub(heard) < reachedFor && (!storing || g.now().Sub(since) < storesWithin)
+}
+
+func (g *guard) noteRequest(id raft.ServerID, request *raft.AppendEntriesRequest) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err != nil {
-		delete(g.answered, id)
+	if _, storing := g.storing[id]; !storing && len(request.Entries) > 0 && request.Term == g.term {
+		g.storing[id] = g.now()
+	}
+}
+
+func (g *guard) noteAnswer(id raft.ServerID, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.answered[id] = g.now()
+	if len(request.Entries) == 0 || request.Term != g.term || response.Term > request.Term {
 		return
 	}
-	g.answered[id] = time.Now()
-	switch {
-	case len(request.Entries) == 0:
-	case response.Success:
-		delete(g.refused, id)
-	case !response.NoRetryBackoff && response.Term <= request.Term:
-		// With NoRetryBackoff, it only lacks earlier entries.
-		g.refused[id] = request.Term
+	// With NoRetryBackoff, it only lacks earlier entries.
+	g.refused[id] = !response.Success && !response.NoRetryBackoff
+	if !g.refused[id] {
+		delete(g.storing, id)
 	}
 }
