@@ -76,13 +76,14 @@ let
     # A Go test compares the same list with what the node reads.
     "the settings are those of the bootstrap file, in nix/tests/settings.json" =
       lib.naturalSort settingNames == lib.naturalSort (lib.importJSON ./settings.json);
-    "a node that was removed or waits to join is not started again" =
+    "a node that was removed, has the wrong version or waits to join is not started again" =
       lib.all
         (
           config:
           (serviceOf config).RestartPreventExitStatus == [
             3
             4
+            5
           ]
         )
         [

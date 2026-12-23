@@ -44,7 +44,7 @@ func FuzzChangeFromAnotherNode(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, change []byte) {
 		fuzztest.EndIfHung(t)
-		if err := checkChangeForAnother(change); err != nil {
+		if err := checkChangeForAnother(proposal{1, change}, 1); err != nil {
 			return
 		}
 		state := restored(t, held)

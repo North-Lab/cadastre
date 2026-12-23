@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
@@ -88,7 +89,14 @@ func TestThreeNodesGiveTheSameAnswers(t *testing.T) {
 	for i, node := range nodes {
 		want = append(want, client.Node{Id: fmt.Sprintf("node-%d", i+1), Address: &node.ClusterAddress, State: client.Active})
 	}
-	if got := listNodes(t, first); !reflect.DeepEqual(got, want) {
+	got := listNodes(t, first)
+	for i := range got {
+		if deref(got[i].Version) == "" || deref(got[i].ReadsFormat) != formats.Newest {
+			t.Errorf("%s has the version %q and reads format %d", got[i].Id, deref(got[i].Version), deref(got[i].ReadsFormat))
+		}
+		got[i].Version, got[i].ReadsFormat = nil, nil
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the nodes are %+v, want %+v", got, want)
 	}
 

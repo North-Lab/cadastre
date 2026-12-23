@@ -27,7 +27,7 @@ A node that restarts without quorum cannot do either. It answers from the last s
 
 ## A change that a node cannot read
 
-A node on an older version can meet a committed change that it does not know. Skipping it would give the node other zones than the rest of the cluster, so its state stops there instead. It logs an error, applies nothing after that change, and takes no Raft snapshot, which would delete the change from its log before a newer version could read it.
+A node on an older version can meet a committed change that it does not know. Skipping it would give the node other zones than the rest of the cluster, so its state stops there instead. It logs an error, applies nothing after that change, and takes no Raft snapshot, which would delete the change from its log before a newer version could read it. Formats (ADR 0022) keep this from happening in an upgrade: nobody writes what a node on the roster has not said that it can read.
 
 A field that a node does not know, in a change or in a snapshot, counts as one that it cannot read, because ignoring it would lose what the newer version meant by it. A zone whose `overlay` is ignored, for example, would deny every public name that it does not hold. So a new field stops older nodes as a new operation does, but only when it is written: leave it out of the JSON (`omitempty`) while it has the value that older versions assume. A field that was ever stored must stay known, even once nothing uses it.
 

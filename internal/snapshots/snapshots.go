@@ -26,7 +26,8 @@ const (
 	retryDelay    = 5 * time.Minute
 )
 
-// Kind says whether the schedule or a request took a snapshot. It is an open set.
+// Kind says whether the schedule took a snapshot. One that is Requested was asked for, or
+// taken by the cluster before a new format. It is an open set.
 type Kind string
 
 const (
@@ -83,7 +84,18 @@ var ErrNoDirectory = problem.New(problem.Conflict, "", "this node keeps no snaps
 // Take takes a snapshot now. No schedule ever deletes it.
 func (k *Keeper) Take() (Snapshot, error) { return k.take(Requested) }
 
+// TakeOf is Take for a state from an earlier moment. The function writes it as a Source
+// does.
+func (k *Keeper) TakeOf(write func(to io.Writer) error, at time.Time) (Snapshot, error) {
+	return k.takeOf(Requested, write, at)
+}
+
 func (k *Keeper) take(kind Kind) (Snapshot, error) {
+	return k.takeOf(kind, k.Source.WriteSnapshot, time.Time{})
+}
+
+// takeOf writes a state from an earlier moment, or from now if that is zero.
+func (k *Keeper) takeOf(kind Kind, state func(to io.Writer) error, at time.Time) (Snapshot, error) {
 	if k.Directory == "" {
 		return Snapshot{}, ErrNoDirectory
 	}
@@ -92,9 +104,12 @@ func (k *Keeper) take(kind Kind) (Snapshot, error) {
 	if err := os.MkdirAll(k.Directory, 0o700); err != nil {
 		return Snapshot{}, err
 	}
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	at = at.UTC().Truncate(time.Millisecond)
 	taken := Snapshot{Name: k.prefix() + at.Format(timeForm) + "-" + string(kind) + ".snapshot", TakenAt: at, Kind: kind}
-	size, err := k.writeFile(taken)
+	size, err := k.writeFile(taken, state)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -106,7 +121,7 @@ func (k *Keeper) take(kind Kind) (Snapshot, error) {
 func (k *Keeper) prefix() string { return "cadastre-" + k.NodeID + "-" }
 
 // writeFile gives the file its name only once it is whole and on disk.
-func (k *Keeper) writeFile(s Snapshot) (size int64, err error) {
+func (k *Keeper) writeFile(s Snapshot, state func(to io.Writer) error) (size int64, err error) {
 	// One name for all, so that what a crash leaves is replaced by the next snapshot.
 	temporary := filepath.Join(k.Directory, "."+k.prefix()+"unfinished")
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -118,7 +133,7 @@ func (k *Keeper) writeFile(s Snapshot) (size int64, err error) {
 			os.Remove(temporary)
 		}
 	}()
-	err = write(file, Header{format, k.Version, k.NodeID, s.TakenAt}, k.Source)
+	err = write(file, Header{format, k.Version, k.NodeID, s.TakenAt}, state)
 	if err == nil {
 		err = file.Sync()
 	}

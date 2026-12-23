@@ -75,7 +75,7 @@ Every setting is required except `metrics.listen`, `cluster.address`, `virtual_i
 | `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
 | `virtual_ip.interface` | The network interface, such as `eth0`, on which this node can hold a [virtual IP](#share-a-virtual-ip). Without it, the node holds none. |
-| `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning. |
+| `snapshots.directory` | Where the node writes its [snapshots](#take-snapshots). Created if missing. It cannot be inside `data_dir`, which is empty when you restore one. Without it the node takes none, and logs a warning, and no [new format](#upgrade) starts while it leads. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
 ## Run it on NixOS
@@ -219,9 +219,45 @@ While a node is cut off, it does not hear what the others change. So it can give
 
 **Replace a dead node** while the others run. [Remove it](#run-three-nodes) through one of them, then join a new one with a new token. It can have the same `node.id`, with an empty `data_dir`. Do that soon, because with two nodes left, both are needed for changes.
 
-**A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one. If too few nodes with room are left, only the leader reports that there is no quorum, once a change has waited 10 seconds. The others still report one, because they reach the leader, so ask every node.
+**A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one. If too few nodes with room are left, only the leader reports that there is no quorum: within seconds if its own disk is full, and otherwise once a change has waited 10 seconds. The others still report one, because they reach the leader, so ask every node.
 
 **Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what). A node whose clock is off by more than about 5 minutes refuses signed DNS updates and zone transfers with [`BADTIME`](#let-dns-software-change-records), so a tool such as external-dns stops working through it. With more than a month between them, the nodes refuse each other. So keep the clocks right with NTP.
+
+## Upgrade
+
+Upgrade one node at a time, while the others answer and take changes. If the stopped node was the leader, a change that was under way can get an answer of 503 that says that it may have been made or not: do what [the loss of a node](#when-nodes-fail) asks for. Each node must run the version before or a later one that [can take part](#versions-that-can-take-part):
+
+1. Check that every node works. With three nodes, `quorum` in `/v1/status` must be true on each, and no disk may be full.
+2. Stop one node, replace the `cadastre` binary, and start it.
+3. Wait until its log says `node ready`, and it is `active` in `GET /v1/nodes` with the new `version`. Then go on with the next one.
+
+With two nodes, neither takes changes while the other one is stopped. DNS goes on. Clients that ask only the stopped node need [another address](#share-a-virtual-ip).
+
+**A new format starts by itself.** The nodes share data in a form with a number, the format. Most versions keep it. If a version brings a new one, the cluster goes on with the old format until every node can read the new one and all have worked for 10 minutes. Then the leader takes a [snapshot](#take-snapshots) and starts it. `format` in `/v1/status`, and `cadastre status`, have the one `in_use`, and `waits` says what the next one waits for:
+
+| `waits` | What to do |
+|---|---|
+| `these nodes cannot read format 2 yet` | Upgrade the nodes that it names. One that is gone for good has to be [removed](#run-three-nodes). |
+| `waits until these nodes work` | Start them, or make room on their disks. The leader can be among them. |
+| `starts at` a time | Nothing. This is your last chance to go back without a restore. |
+| `has no snapshots.directory` | Give the leader a `snapshots.directory` and restart it, or restart it so that a node with one leads. |
+| `the snapshot before it failed` | Repair what the reason says. The leader tries again every minute. |
+| `the leader decides when it starts` | Ask the node in `leader_id`. |
+
+**Go back** before the new format starts by doing the same with the previous version. Nothing is lost.
+
+**After it started,** the previous version refuses to start, ends with exit code 5, and names the snapshot and the node that has it. To go back, [restore](#restore-a-snapshot) that file with the previous version. Changes since then are lost. The other nodes with a `snapshots.directory` also have a file from that moment. It ends in `-requested.snapshot`, and can have a few changes more, up to the very start. The schedule deletes none of them, so delete them yourself once you are sure of the new version.
+
+### Versions that can take part
+
+A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A node that starts while it cannot reach the others answers from its last known state at first, and stops once they refuse it. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
+
+In both cases `cadastre serve` ends with exit code 5, and its log says whether the version is too old or too new, and what to install. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: it would be refused again, and until the node reaches the others, it could answer from old zones.
+
+- **Too old:** install a newer version.
+- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. That format waits for this node too, so install the version in between here as well.
+
+So give every node a `snapshots.directory`. Without one on the leader, no format starts, and a later upgrade is refused.
 
 ## Share a virtual IP
 
@@ -309,7 +345,7 @@ curl --user admin -X PUT --json '{"interval_hours": 6, "keep": 28}' $api/snapsho
 
 With `"interval_hours": 0` there are no scheduled snapshots. `DELETE` on the same address brings the first schedule back. Like client access, the schedule [belongs](#owners) to whoever sets it.
 
-To take one now, before an upgrade for example, use either of these. The node that you ask writes it to its own directory. The schedule never deletes it, so delete it yourself:
+To take one now, use either of these. Before a [new format](#upgrade) starts, the cluster does it by itself. The node that you ask writes it to its own directory. The schedule never deletes it, so delete it yourself:
 
 ```sh
 cadastre snapshot
@@ -349,7 +385,7 @@ API tokens, update keys, sessions and the history work as they did when the snap
 
 Servers that [copied a zone](#let-dns-software-read-a-whole-zone) may have a version from after the snapshot. Restoring raises the serial number of every zone by the seconds since the snapshot and an hour more, so that they fetch the restored one. If the clock is wrong while you restore, or a zone changed more often than once a second, delete their copies.
 
-The command checks the whole snapshot before it writes anything. It refuses one that is damaged, that a newer version of Cadastre took in a form that this one cannot read, or whose secrets need another encryption key. If it is interrupted, run it again.
+The command checks the whole snapshot before it writes anything. It refuses one that is damaged, that has a newer [format](#upgrade) than this version of Cadastre reads, or whose secrets need another encryption key. If it is interrupted, run it again.
 
 ## Renew the certificate
 
@@ -363,7 +399,7 @@ Replace the certificate and key files. New connections use them at once, with no
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
-`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the cluster can make changes, as far as the node knows, and `leader_id` is left out while the node reaches no leader. Every other request without valid credentials answers 401.
+`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the cluster can make changes, as far as the node knows, `leader_id` is left out while the node reaches no leader, and `format` is about [upgrades](#upgrade). Every other request without valid credentials answers 401.
 
 ## Create an API token
 
@@ -764,7 +800,7 @@ The key's name needs the dot at its end here. The provider knows `hmac-sha256` a
 
 ## See who changed what
 
-The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, `join` for a [node that joined](#run-three-nodes), whose writer is its join token, or `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key. Any token can read it, also a read-only one. To find out why a name stopped working:
+The audit history has an entry for every change: who made it, when, by which route and from which address, and the object before and after. The `route` is `api`, `join` for a [node that joined](#run-three-nodes), whose writer is its join token, `dns-update` for a [DNS update](#let-dns-software-change-records), whose writer is its update key, or `cluster` for what a node does by itself, whose writer is that node: `say-version` when it runs another version, and `start-format` when a [new format](#upgrade) starts. Any token can read it, also a read-only one. To find out why a name stopped working:
 
 ```sh
 curl --user admin "$api/audit-history?object=www.home.example"
@@ -1511,4 +1547,4 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 
 ## Logs
 
-The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. DNS names in the fields `name`, `zone` and `key` are in zone-file syntax, as in the [query log](#log-every-query). If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `the node could not record which changes are committed` means that a write to `data_dir` failed: if the node starts without a quorum before one works again, its answers are older than they need to be. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `this node holds the virtual IP` and `this node no longer holds the virtual IP` say when a [virtual IP](#share-a-virtual-ip) moved, and `this node cannot hold the virtual IP, and still answers DNS on its own addresses` gives the reason. `ignored a VRRP packet` names a machine that uses the same virtual router ID for something else, or sends broken packets, at most once a minute. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version. `the node starts from an older snapshot and its log, because it cannot read a newer one` has the reason in `error`. This is about a snapshot that the node keeps for itself in `data_dir`, not one [that you take](#take-snapshots). If it is from a newer version of Cadastre, run that. Otherwise it is damaged: the node made up for it from its log, but check the disk, which may be failing.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. DNS names in the fields `name`, `zone` and `key` are in zone-file syntax, as in the [query log](#log-every-query). If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `the node could not record which changes are committed` means that a write to `data_dir` failed: if the node starts without a quorum before one works again, its answers are older than they need to be. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a client has too many connections, and gets no more` names a client at its [limit](#limits-for-each-client), at most once a minute. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `a snapshot was taken` names the [snapshot](#take-snapshots), and `a scheduled snapshot failed` gives the reason and the `next_try`. `the cluster uses a new format` names it and the [snapshot](#upgrade) from before it, and `a new format waits` gives the `reason`. `the state from before the new format could not be written` is about this node's own copy: the snapshot of the node that led is still there. `this node holds the virtual IP` and `this node no longer holds the virtual IP` say when a [virtual IP](#share-a-virtual-ip) moved, and `this node cannot hold the virtual IP, and still answers DNS on its own addresses` gives the reason. `ignored a VRRP packet` names a machine that uses the same virtual router ID for something else, or sends broken packets, at most once a minute. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version. `the node starts from an older snapshot and its log, because it cannot read a newer one` has the reason in `error`. This is about a snapshot that the node keeps for itself in `data_dir`, not one [that you take](#take-snapshots). If it is from a newer version of Cadastre, run that. Otherwise it is damaged: the node made up for it from its log, but check the disk, which may be failing.

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
@@ -80,7 +81,7 @@ func TestStatusShowsAClusterOfOneAndSurvivesARestart(t *testing.T) {
 	node := harness.Start(t, config)
 
 	leader := "dns-1"
-	want := client.Status{NodeId: "dns-1", LeaderId: &leader, Quorum: true, Nodes: []client.NodeStatus{{Id: "dns-1"}}}
+	want := client.Status{NodeId: "dns-1", LeaderId: &leader, Quorum: true, Nodes: []client.NodeStatus{{Id: "dns-1"}}, Format: client.FormatStatus{InUse: formats.Newest}}
 	if got := status(t, node); !reflect.DeepEqual(got, want) {
 		t.Fatalf("status %+v, want %+v", got, want)
 	}

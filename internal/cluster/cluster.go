@@ -3,9 +3,9 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,9 +22,11 @@ import (
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -92,8 +94,20 @@ type Node struct {
 	roster      *savedRoster
 	removed     chan struct{}
 	removedOnce sync.Once
+	refused     chan error
 	// taking is held while the leader takes a node in or out.
 	taking sync.Mutex
+
+	// version is what this node says about itself.
+	version atomic.Pointer[nodes.Reads]
+	// caughtUp is set once the node has every change from before its start, and the cluster
+	// has heard its version. ready can come earlier, without a quorum.
+	caughtUp atomic.Bool
+	// stuck is whether this node leads with a full disk, and no other can take over.
+	stuck    atomic.Bool
+	starting formatStart
+	// settle, poll and retry are formats.Settle, formats.Poll and snapshotRetry except in tests.
+	settle, poll, retry time.Duration
 
 	// wrapTransport and between are nil except in tests. between is called where another
 	// leader can come between two steps of taking a node in or out.
@@ -109,6 +123,7 @@ type Status struct {
 	// take changes.
 	HasQuorum bool
 	NodeIDs   []string
+	Format    FormatStatus
 }
 
 type Options struct {
@@ -124,7 +139,15 @@ type Options struct {
 	NoNewCluster bool
 	// Now is the node's clock. Without one it is time.Now.
 	Now func() time.Time
+	// Version is what the other nodes show for this one.
+	Version string
 
+	// newest, settle and poll replace those of the package formats unless they are 0, and
+	// retry replaces snapshotRetry.
+	newest              int
+	settle, poll, retry time.Duration
+	// free replaces how the free space of the disk is found out, unless it is nil.
+	free          func(dir string) (uint64, error)
 	wrapTransport func(raftTransport) raftTransport
 }
 
@@ -134,9 +157,12 @@ type Options struct {
 func Open(options Options) (node *Node, err error) {
 	n := &Node{
 		id: raft.ServerID(options.ID), secrets: options.Secrets, log: options.Log,
-		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), now: options.Now,
+		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), refused: make(chan error, 1), now: options.Now,
 		wrapTransport: options.wrapTransport,
+		starting:      formatStart{copies: make(chan stateBefore, 1)},
+		settle:        cmp.Or(options.settle, formats.Settle), poll: cmp.Or(options.poll, formats.Poll), retry: cmp.Or(options.retry, snapshotRetry),
 	}
+	n.state.newest = cmp.Or(options.newest, formats.Newest)
 	if n.now == nil {
 		n.now = time.Now
 	}
@@ -150,6 +176,12 @@ func Open(options Options) (node *Node, err error) {
 		n.link = link.New(options.Listener, options.Log, n.now)
 	}
 	if n.store, err = openStore(options.DataDir, options.Log); err != nil {
+		return nil, err
+	}
+	if options.free != nil {
+		n.store.free = options.free
+	}
+	if err := n.useFormats(options.Version); err != nil {
 		return nil, err
 	}
 	if n.roster, err = readRoster(n.store); err != nil {
@@ -168,11 +200,12 @@ func Open(options Options) (node *Node, err error) {
 	if err := n.startRaft(options.DataDir, options.NoNewCluster); err != nil {
 		return nil, err
 	}
-	n.background.Go(func() { n.followLeader(n.running) })
-	n.background.Go(func() { n.followCommitted(n.running) })
 	if n.link != nil {
 		n.startRequests()
 	}
+	n.background.Go(func() { n.followLeader(n.running) })
+	n.background.Go(func() { n.followCommitted(n.running) })
+	n.background.Go(func() { n.followRoom(n.running) })
 	return n, nil
 }
 
@@ -205,7 +238,16 @@ func (n *Node) startRaft(dataDir string, noNewCluster bool) error {
 			return ErrNoCluster
 		}
 		alone := raft.Configuration{Servers: []raft.Server{{ID: n.id, Address: address}}}
-		if err := raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone); err != nil {
+		create := func() error {
+			return raft.BootstrapCluster(config, n.store, n.store, snapshots, transport, alone)
+		}
+		if n.state.newest > nodes.First.Number {
+			// There is nobody whom a newer format could leave behind.
+			create = func() error {
+				return createFrom(snapshot{Format: nodes.Format{Number: n.state.newest}}, snapshots, transport, alone)
+			}
+		}
+		if err := create(); err != nil {
 			return fmt.Errorf("creating the cluster: %w", err)
 		}
 	}
@@ -306,6 +348,10 @@ func (n *Node) announceAddress() error {
 
 // Removed is closed once the node knows that it was removed from the cluster.
 func (n *Node) Removed() <-chan struct{} { return n.removed }
+
+// Refused has an ErrWrongFormat once this node knows that its version cannot take part,
+// which can be after it became ready without a leader.
+func (n *Node) Refused() <-chan error { return n.refused }
 
 func (n *Node) isRemoved() bool {
 	select {
@@ -524,7 +570,7 @@ func apply[C any](n *Node, entry logEntry) (C, error) {
 
 func (n *Node) commit(entry logEntry) (any, error) { return n.commitWith(entry, n.propose) }
 
-func (n *Node) commitWith(entry logEntry, propose func(encoded []byte) (result, error)) (any, error) {
+func (n *Node) commitWith(entry logEntry, propose func(proposal) (result, error)) (any, error) {
 	if entry.Writer == (owners.Owner{}) && entry.Update == nil {
 		return nil, errors.New("the change has no writer")
 	}
@@ -535,11 +581,11 @@ func (n *Node) commitWith(entry logEntry, propose func(encoded []byte) (result, 
 	if latest := n.state.audit.Latest(); latest.Sub(entry.Time) > clockTolerance {
 		n.log.Warn("the clock of this node is behind, or that of the node that made an earlier change was ahead, so the audit history has wrong times", "now", entry.Time, "latest_entry", latest)
 	}
-	encoded, err := json.Marshal(entry)
+	made, err := n.newProposal(entry)
 	if err != nil {
 		return nil, err
 	}
-	applied, err := propose(encoded)
+	applied, err := propose(made)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +598,7 @@ func NewID() string { return strings.ToLower(rand.Text()) }
 
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()
-	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: n.hasQuorum()}
+	status := Status{NodeID: string(n.id), LeaderID: string(leader), HasQuorum: n.hasQuorum(), Format: n.formatStatus()}
 	configuration := n.raft.GetConfiguration()
 	for _, server := range configuration.Configuration().Servers {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))

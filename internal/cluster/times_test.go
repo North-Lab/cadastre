@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/raft"
 
@@ -40,15 +41,14 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 			t.Run(now.text+" until "+end.text, func(t *testing.T) {
 				t.Parallel()
 				state := replay(t, saved)
-				apply := func(change string) {
+				apply := func(change string, mayBeRefused bool) {
 					index, _ := state.progress.now()
 					applied := state.Apply(&raft.Log{Index: index + 1, Data: []byte(change)}).(result)
 					if err := state.unreadable(); err != nil {
 						t.Fatalf("%s: %v", change, err)
 					}
-					// A join token that is over lets nobody in, and one without its session or
-					// token would compare less than this test is for.
-					if applied.err != nil && !strings.Contains(change, `"join-node"`) {
+					// A state without the object would compare less than this test is for.
+					if applied.err != nil && !mayBeRefused {
 						t.Fatalf("%s: %v", change, applied.err)
 					}
 				}
@@ -57,8 +57,10 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 				if tokenEnd == "0001-01-01T00:00:00Z" {
 					tokenEnd = "0001-01-01T00:00:02Z"
 				}
+				// A join token that is over lets nobody in.
+				isOver := !parsed(t, tokenEnd).After(parsed(t, now.text))
 				apply(strings.NewReplacer("NOW", now.text, "CERTIFICATE", base64.StdEncoding.EncodeToString(certificate)).Replace(
-					`{"time":"NOW","nodes":{"operation":"create-cluster-ca","node":{"id":"node-1","number":0,"joined_at":"NOW"},"authority":{"certificate":"CERTIFICATE","sealed_key":"b25l"}}}`))
+					`{"time":"NOW","nodes":{"operation":"create-cluster-ca","node":{"id":"node-1","number":0,"joined_at":"NOW"},"authority":{"certificate":"CERTIFICATE","sealed_key":"b25l"}}}`), false)
 				for _, id := range []string{"0-first", "zz-last"} {
 					filled := strings.NewReplacer("NOW", now.text, "TOKEN_END", tokenEnd, "END", end.text, "ID", id,
 						"RECEIVED", strconv.FormatInt(now.unix, 10), "VALID_UNTIL", strconv.FormatInt(end.unix, 10))
@@ -67,12 +69,12 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 						`"api_tokens":{"operation":"create-token","token":{"id":"ID","name":"ID","role":"admin","expires_at":"END","hash":"ID"}}`,
 						`"nodes":{"operation":"create-join-token","join_token":{"id":"ID","hash":"ID","expires_at":"TOKEN_END"}}`,
 						`"nodes":{"operation":"create-join-token","join_token":{"id":"used","hash":"used","expires_at":"TOKEN_END"}}`,
-						`"nodes":{"operation":"join-node","node":{"id":"ID","number":0,"joined_at":"NOW"},"join_token":{"id":"","hash":"used","expires_at":"TOKEN_END"}}`,
+						`"nodes":{"operation":"join-node","node":{"id":"ID","number":0,"joined_at":"NOW","reads":{"format":1,"count":1}},"join_token":{"id":"","hash":"used","expires_at":"TOKEN_END"}}`,
 						`"login":{}`,
 					} {
-						apply(filled.Replace(`{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","time":"NOW",` + change + `}`))
+						apply(filled.Replace(`{"writer":{"kind":"emergency-admin","name":"admin"},"route":"api","time":"NOW",`+change+`}`), isOver && strings.Contains(change, `"join-node"`))
 					}
-					apply(filled.Replace(`{"route":"dns-update","time":"NOW","update":{"key_id":"k3","secret_version":2,"signature":"ID","received":RECEIVED,"valid_until":VALID_UNTIL,"zone":"home.example.","steps":[]}}`))
+					apply(filled.Replace(`{"route":"dns-update","time":"NOW","update":{"key_id":"k3","secret_version":2,"signature":"ID","received":RECEIVED,"valid_until":VALID_UNTIL,"zone":"home.example.","steps":[]}}`), false)
 				}
 				before, err := json.Marshal(state.current())
 				if err != nil {
@@ -92,6 +94,15 @@ func TestStateIsTheSameAfterARestartWhateverTheTimesOfAChangeAre(t *testing.T) {
 			})
 		}
 	}
+}
+
+func parsed(t *testing.T, text string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }
 
 // Only the hashes of sessions differ for certain. Nodes that ordered those with one ID by

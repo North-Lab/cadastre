@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
+
+	"github.com/North-Lab/cadastre/internal/nodes"
 )
 
 var errUnseen = fmt.Errorf("%w: the change was made or refused, but this node only got a copy of the state after it; read the object again", ErrUnavailable)
@@ -18,17 +20,30 @@ var errOutcomeUnknown = fmt.Errorf("%w: too few nodes answered during the change
 
 var errStalled = fmt.Errorf("%w: too few nodes take changes, because others are down or have a full disk", ErrUnavailable)
 
+// proposal is an entry for the log, as the node that makes it sends it to the leader.
+type proposal struct {
+	Format int             `json:"format"`
+	Entry  json.RawMessage `json:"entry"`
+}
+
+// newProposal writes the entry in the format that the cluster uses, as far as this node
+// knows. Any version that can take part reads one from just before another one started.
+func (n *Node) newProposal(entry logEntry) (proposal, error) {
+	encoded, err := json.Marshal(entry)
+	return proposal{n.state.nodes.Format().Number, encoded}, err
+}
+
 // propose puts a change in the log, and returns what applying it gave on this node.
 // It waits for the end of an election, which it can because no node has begun with
 // the change while there is no leader.
-func (n *Node) propose(encoded []byte) (result, error) {
+func (n *Node) propose(made proposal) (result, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), forwardTimeout)
 	defer cancel()
 	for {
 		if n.isCutOff() {
 			return result{}, errNoLeader
 		}
-		applied, err := n.proposeOnce(ctx, encoded)
+		applied, err := n.proposeOnce(ctx, made)
 		if !errors.Is(err, errNoLeader) {
 			return applied, err
 		}
@@ -42,13 +57,13 @@ func (n *Node) propose(encoded []byte) (result, error) {
 	}
 }
 
-func (n *Node) proposeOnce(ctx context.Context, encoded []byte) (result, error) {
-	applied, err := n.proposeAsLeader(encoded)
+func (n *Node) proposeOnce(ctx context.Context, made proposal) (result, error) {
+	applied, err := n.proposeAsLeader(made)
 	if n.link == nil || !errors.Is(err, errNotLeader) {
 		return applied, unavailable(err)
 	}
 	defer n.state.progress.follow()()
-	done, err := askLeader[committed](ctx, n, changePath, json.RawMessage(encoded))
+	done, err := askLeader[committed](ctx, n, changePath, made)
 	if err != nil {
 		return result{}, unavailable(err)
 	}
@@ -63,8 +78,8 @@ func (n *Node) proposeOnce(ctx context.Context, encoded []byte) (result, error) 
 }
 
 // proposeAsLeader fails with errNotLeader, and has done nothing, on any other node.
-func (n *Node) proposeAsLeader(encoded []byte) (result, error) {
-	future, err := n.logAsLeader(encoded)
+func (n *Node) proposeAsLeader(made proposal) (result, error) {
+	future, err := n.logAsLeader(made)
 	if err != nil {
 		return result{}, err
 	}
@@ -125,14 +140,14 @@ func (n *Node) await(entry raft.Future) error {
 }
 
 // logAsLeader returns once the change is committed and applied here.
-func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
+func (n *Node) logAsLeader(made proposal) (raft.ApplyFuture, error) {
 	if err := n.leadOrHandOver(); err != nil {
 		return nil, err
 	}
 	if n.stalled.Load() > 0 {
 		return nil, errStalled
 	}
-	future := n.raft.Apply(encoded, applyTimeout)
+	future := n.raft.ApplyLog(raft.Log{Data: made.Entry, Extensions: extensionsFor(made.Format)}, applyTimeout)
 	if err := n.await(future); err != nil {
 		return nil, err
 	}
@@ -141,14 +156,14 @@ func (n *Node) logAsLeader(encoded []byte) (raft.ApplyFuture, error) {
 
 // changeForAnother puts the change of another node in the log. That node gets the
 // result from its own state.
-func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
+func (n *Node) changeForAnother(change proposal) (committed, error) {
 	if err := n.leadOrHandOver(); err != nil {
 		return committed{}, err
 	}
 	if err := n.checkLoaded(); err != nil {
 		return committed{}, err
 	}
-	if err := checkChangeForAnother(change); err != nil {
+	if err := checkChangeForAnother(change, n.state.newest); err != nil {
 		return committed{}, errors.New("the leader's version of Cadastre cannot read the change: " + err.Error())
 	}
 	future, err := n.logAsLeader(change)
@@ -160,10 +175,16 @@ func (n *Node) changeForAnother(change json.RawMessage) (committed, error) {
 
 // checkChangeForAnother refuses a change that only a newer version can read, because
 // it would stop this node.
-func checkChangeForAnother(change json.RawMessage) error {
+func checkChangeForAnother(change proposal, newest int) error {
+	if change.Format < nodes.First.Number || change.Format > newest {
+		return fmt.Errorf("it is in format %d", change.Format)
+	}
 	var entry logEntry
-	if err := decode(bytes.NewReader(change), &entry); err != nil {
+	if err := decode(bytes.NewReader(change.Entry), &entry); err != nil {
 		return err
+	}
+	if c := entry.Nodes; c != nil && (c.Operation == nodes.SayVersion || c.Operation == nodes.StartFormat) {
+		return fmt.Errorf("only the leader itself makes the change %q", c.Operation)
 	}
 	return entry.check()
 }

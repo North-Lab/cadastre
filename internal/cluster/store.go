@@ -14,6 +14,8 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 	"golang.org/x/sys/unix"
+
+	"github.com/North-Lab/cadastre/internal/nodes"
 )
 
 // minFree stays free for what a node must still write when it takes no more changes,
@@ -50,6 +52,15 @@ type store struct {
 
 	saving    sync.Mutex
 	committed uint64
+	// writeCommitted puts the last committed entry on disk.
+	writeCommitted func(index uint64) error
+
+	needing sync.Mutex
+	// needed is the format that a version has to read to start on this disk.
+	needed nodes.Format
+	// formatNeeded is called when the disk needs a newer format, and before the log gets the
+	// first entry in it. It can be nil.
+	formatNeeded func(number int)
 }
 
 func openStore(dataDir string, log *slog.Logger) (*store, error) {
@@ -69,6 +80,11 @@ func openStore(dataDir string, log *slog.Logger) (*store, error) {
 	}
 	s := &store{BoltStore: bolt, dataDir: dataDir, log: log, free: freeSpace}
 	if s.committed, err = s.GetUint64(committedKey); err != nil && !errors.Is(err, raftboltdb.ErrKeyNotFound) {
+		return nil, errors.Join(err, bolt.Close())
+	}
+	s.writeCommitted = func(index uint64) error { return s.BoltStore.SetUint64(committedKey, index) }
+	s.needed = nodes.First
+	if err := s.readJSON(neededKey, &s.needed); err != nil {
 		return nil, errors.Join(err, bolt.Close())
 	}
 	return s, nil
@@ -184,6 +200,9 @@ func (s *store) StoreLogs(entries []*raft.Log) error {
 			return err
 		}
 	}
+	if err := s.needFormatOf(entries); err != nil {
+		return err
+	}
 	if slices.ContainsFunc(entries, isServers) {
 		s.cachedServers = nil
 	}
@@ -296,7 +315,7 @@ func (s *store) saveCommitted(latest func() uint64) error {
 		return nil
 	}
 	wanted = latest()
-	if err := s.BoltStore.SetUint64(committedKey, wanted); err != nil {
+	if err := s.writeCommitted(wanted); err != nil {
 		return err
 	}
 	s.committed = wanted

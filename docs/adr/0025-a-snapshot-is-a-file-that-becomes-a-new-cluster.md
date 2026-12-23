@@ -41,4 +41,4 @@ A snapshot is the replicated state of one moment, except what concerns only the 
 - Building a cluster anew from a snapshot without update keys changes its encryption key, until there is a command for that (#54).
 - The checksum finds damage, not forgery. Whoever can write to the directory can change what is restored.
 - The data format decides whether a version can restore a snapshot, not the version that took it. One from a newer version can be restored as long as it has nothing that this version cannot read, because going back after an upgrade (#25) needs that.
-- A version that knows a field but takes it to mean something else would misread it without an error. So a change of what existing data means needs a new format number, which older versions refuse. #25 brings that number and decides when a new format starts.
+- A version that knows a field but takes it to mean something else would misread it without an error. So a change of what existing data means needs a new format, which older versions refuse. The state in the file has its format, and ADR 0022 decides when a new one starts. The number in the header is another one, for the file around that state.

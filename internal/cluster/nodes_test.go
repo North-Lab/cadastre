@@ -84,11 +84,16 @@ func TestLeaderRefusesAnothersChangeThatItCannotRead(t *testing.T) {
 		"an unknown field":     `{"future":true}`,
 		"an unknown operation": `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
 		"an unknown value":     `{"zones":{"operation":"create-record-set","record_set":{"id":"r","zone_id":"z","name":"a.home.example","type":"FUTURE","ttl":60,"values":["x"]}}}`,
+		"a start of a format":  `{"time":"2027-01-01T00:00:00Z","nodes":{"operation":"start-format","format":{"number":2}}}`,
+		"another's version":    `{"time":"2027-01-01T00:00:00Z","nodes":{"operation":"say-version","node":{"id":"node-1","number":1,"reads":{"format":1,"count":9}}}}`,
 		"no kind of change":    `{"time":"2027-01-01T00:00:00Z"}`,
 	} {
-		if _, err := leader.changeForAnother(json.RawMessage(change)); err == nil {
+		if _, err := leader.changeForAnother(proposal{1, json.RawMessage(change)}); err == nil {
 			t.Errorf("a change with %s was accepted", name)
 		}
+	}
+	if _, err := leader.changeForAnother(proposal{2, json.RawMessage(`{"login":{}}`)}); err == nil {
+		t.Error("a change in a newer format was accepted")
 	}
 	if after := leader.raft.LastIndex(); after != before || leader.state.unreadable() != nil {
 		t.Errorf("the log went from %d to %d, and the state has the fault %v", before, after, leader.state.unreadable())
@@ -126,14 +131,14 @@ func TestRemovedNodeCannotSendRequests(t *testing.T) {
 		_, err := post[committed](t.Context(), node.requester, leader.link.Address(), path, in)
 		return err
 	}
-	if err := send(changePath, json.RawMessage(change)); err != nil {
+	if err := send(changePath, proposal{1, change}); err != nil {
 		t.Fatalf("a node of the cluster cannot send a change: %v", err)
 	}
 	if err := leader.RemoveNode(t.Context(), origin, "node-2"); err != nil {
 		t.Fatal(err)
 	}
 	before := leader.raft.LastIndex()
-	if err := send(changePath, json.RawMessage(change)); !errors.Is(err, ErrRemoved) {
+	if err := send(changePath, proposal{1, change}); !errors.Is(err, ErrRemoved) {
 		t.Errorf("a change of the removed node gives %v, want %v", err, ErrRemoved)
 	}
 	if err := send(removePath, removalOf(leader, "node-1")); !errors.Is(err, ErrRemoved) {

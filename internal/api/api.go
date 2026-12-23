@@ -125,7 +125,14 @@ type Status struct {
 	NodeID   string       `json:"node_id" doc:"The node that answered."`
 	LeaderID string       `json:"leader_id,omitempty" doc:"The node that leads the cluster. Absent while there is none."`
 	Quorum   bool         `json:"quorum" doc:"Whether enough nodes reach each other and can take changes, as far as this one knows. Without a quorum it answers from its last known state, and takes no changes."`
+	Format   FormatStatus `json:"format"`
 	Nodes    []NodeStatus `json:"nodes" nullable:"false" doc:"Every node in the cluster."`
+}
+
+// FormatStatus shows where an upgrade of the cluster is.
+type FormatStatus struct {
+	InUse int    `json:"in_use" example:"1" doc:"The format of what the nodes share. An older version of Cadastre that cannot read it cannot take part."`
+	Waits string `json:"waits,omitempty" doc:"What the next format waits for, once a node can read that. Only the leader knows everything. Absent if there is nothing to start."`
 }
 
 type NodeStatus struct {
@@ -135,7 +142,7 @@ type NodeStatus struct {
 // Owner is a pointer in the objects that have one, because those from before
 // Cadastre recorded owners have none.
 type Owner struct {
-	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID. Later versions have more kinds."`
+	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID, or a node, for what it did by itself. Later versions have more kinds."`
 	Name string `json:"name" example:"opentofu" doc:"Which one of its kind, such as the name of the API token. For a person it is the identity provider's issuer, a #, and its stable subject for them."`
 }
 
@@ -147,7 +154,7 @@ func fromOwner(o owners.Owner) *Owner {
 }
 
 func newStatus(s cluster.Status) Status {
-	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Quorum: s.HasQuorum, Nodes: []NodeStatus{}}
+	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Quorum: s.HasQuorum, Format: FormatStatus{s.Format.InUse.Number, s.Format.Waits}, Nodes: []NodeStatus{}}
 	for _, id := range s.NodeIDs {
 		status.Nodes = append(status.Nodes, NodeStatus{ID: id})
 	}

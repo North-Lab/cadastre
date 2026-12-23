@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,39 @@ func openReady(t *testing.T, dataDir string) *Node {
 		t.Fatal(err)
 	}
 	return node
+}
+
+func loginEntry(index, term uint64, writer string) *raft.Log {
+	return &raft.Log{Index: index, Term: term, Type: raft.LogCommand, Data: fmt.Appendf(nil, `{"login":{},"writer":{"kind":"api-token","name":%q},"route":"api","time":"2027-01-01T00:00:00Z"}`, writer)}
+}
+
+// openLogged is open, and also returns what the node logs.
+// openLogged opens a node with a version that reads formats up to the newest one.
+func openLogged(t *testing.T, dataDir string, newest int) (*Node, *safeBuffer) {
+	t.Helper()
+	logged := &safeBuffer{}
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(logged, nil)), newest: newest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node, logged
+}
+
+type safeBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 // homeZone creates the zone that address adds to.

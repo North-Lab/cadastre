@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/sealed"
+	"github.com/North-Lab/cadastre/internal/version"
 )
 
 const joinTimeout = 30 * time.Second
@@ -62,7 +63,7 @@ func join(bootstrapFile, address string, stdin io.Reader, prompt io.Writer) (id 
 	ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
 	defer cancel()
 	return settings.Node.ID, cluster.Join(ctx, cluster.JoinOptions{
-		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Address: address, Token: token,
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Address: address, Token: token, Version: version.String(),
 	})
 }
 

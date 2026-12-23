@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
@@ -148,7 +149,7 @@ func TestSomeoneLogsInUsesTheCommandLineAndLogsOut(t *testing.T) {
 
 	// The session remembers the node, so nothing else needs to be set.
 	joe.env = append(provider.Trust(), "HOME="+joe.home)
-	if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, "node-1") || !strings.Contains(got.Stdout, "Quorum:   yes\n") || !strings.Contains(got.Stdout, "stable-id") || strings.Contains(got.Stdout, saved.Value) {
+	if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, "node-1") || !strings.Contains(got.Stdout, "Quorum:   yes\n") || !strings.Contains(got.Stdout, fmt.Sprintf("Format:   %d\n", formats.Newest)) || !strings.Contains(got.Stdout, "stable-id") || strings.Contains(got.Stdout, saved.Value) {
 		t.Errorf("the status is %+v", got)
 	}
 	if got := joe.run("logout"); got.Code != 0 {
@@ -165,6 +166,26 @@ func TestSomeoneLogsInUsesTheCommandLineAndLogsOut(t *testing.T) {
 			t.Errorf("after the logout, %s gave %+v", command, got)
 		}
 	}
+}
+
+func TestCommandLineShowsWhyAFormatWaits(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	// It listens on another port afterwards, so the login comes later.
+	node.Stop()
+	node.Config.UseNextVersion(t)
+	node.StartAgain()
+	joe := newCommandLine(t, node, provider)
+	if got := joe.login(joe.approveAs(claims{"sub": "stable-id", "groups": []string{"dns_admins"}})); got.Code != 0 {
+		t.Fatalf("the login gave %+v", got)
+	}
+	harness.Eventually(t, func() error {
+		want := fmt.Sprintf("Format:   %d (format %d waits for a snapshot", formats.Newest, formats.Newest+1)
+		if got := joe.run("status"); got.Code != 0 || !strings.Contains(got.Stdout, want) || !strings.Contains(got.Stdout, "snapshots.directory") {
+			return fmt.Errorf("without a directory for snapshots, the status is %+v", got)
+		}
+		return nil
+	})
 }
 
 func TestLoginThatIsNotAllowedStoresNothing(t *testing.T) {

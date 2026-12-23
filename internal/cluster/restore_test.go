@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/nodes"
-	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -99,12 +98,8 @@ func restored(t *testing.T, state snapshot, takenAt time.Time) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dataDir := t.TempDir()
-	if err := Restore(RestoreOptions{DataDir: dataDir, ID: "node-1", Secrets: secrets, TakenAt: takenAt}, bytes.NewReader(content)); err != nil {
+	if err := Restore(RestoreOptions{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), TakenAt: takenAt}, bytes.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}
 	node := openReady(t, dataDir)
@@ -172,6 +167,34 @@ func TestRestoringRaisesSerialNumbersByTheAgeOfTheSnapshot(t *testing.T) {
 			// The clock goes on between the two calls.
 			if got := store.Zones()[0].Serial; got-test.want > 60 {
 				t.Errorf("the serial number went from %d to %d, want %d", test.serial, got, test.want)
+			}
+		})
+	}
+}
+
+func TestRestoredClusterKeepsTheFormatIfTheVersionStillWritesIt(t *testing.T) {
+	t.Parallel()
+	old := newUpgradable(t, "node-1")
+	old.start(1, "")
+	createHome(t, old.Node)
+	var written bytes.Buffer
+	if err := old.WriteSnapshot(&written); err != nil {
+		t.Fatal(err)
+	}
+	for newest, want := range map[int]int{1: 1, 2: 1, 3: 2} {
+		t.Run(fmt.Sprintf("with a version that reads format %d", newest), func(t *testing.T) {
+			t.Parallel()
+			node := newUpgradable(t, "node-1")
+			if err := Restore(RestoreOptions{DataDir: node.dataDir, ID: node.id, Secrets: newSecrets(t, 1), TakenAt: time.Now(), newest: newest}, bytes.NewReader(written.Bytes())); err != nil {
+				t.Fatal(err)
+			}
+			// Without a directory for snapshots, no other format starts.
+			node.start(newest, "")
+			if got := node.state.nodes.Format().Number; got != want {
+				t.Errorf("the restored cluster uses format %d, want %d", got, want)
+			}
+			if store, err := node.Zones(); err != nil || len(store.Zones()) != 1 {
+				t.Errorf("the zones are gone: %v", err)
 			}
 		})
 	}

@@ -140,8 +140,12 @@ func status(ctx context.Context, stdout io.Writer) error {
 	for _, n := range node.JSON200.Nodes {
 		nodes = append(nodes, n.Id)
 	}
-	fmt.Fprintf(stdout, "Address:  %s\nNode:     %s\nLeader:   %s\nQuorum:   %s\nNodes:    %s\nYou:      %s\nRole:     %s\nExpires:  %s\n",
-		saved.URL, node.JSON200.NodeId, leader, quorum, strings.Join(nodes, ", "),
+	format := fmt.Sprint(node.JSON200.Format.InUse)
+	if waits := node.JSON200.Format.Waits; waits != nil {
+		format += " (" + *waits + ")"
+	}
+	fmt.Fprintf(stdout, "Address:  %s\nNode:     %s\nLeader:   %s\nQuorum:   %s\nFormat:   %s\nNodes:    %s\nYou:      %s\nRole:     %s\nExpires:  %s\n",
+		saved.URL, node.JSON200.NodeId, leader, quorum, format, strings.Join(nodes, ", "),
 		session.JSON200.Subject, session.JSON200.Role, session.JSON200.ExpiresAt.Local().Format("2006-01-02 15:04 MST"))
 	return nil
 }

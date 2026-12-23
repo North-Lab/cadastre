@@ -31,6 +31,8 @@ const (
 	DNSUpdate Route = "dns-update"
 	// Join is how a new node reaches the cluster.
 	Join Route = "join"
+	// Cluster is for what the nodes do by themselves.
+	Cluster Route = "cluster"
 )
 
 // Origin is where a change comes from. It is stored with every change.
@@ -66,6 +68,7 @@ const (
 	Node                   Kind = "node"
 	JoinToken              Kind = "join-token"
 	ClusterCA              Kind = "cluster-ca"
+	Format                 Kind = "format"
 )
 
 // Object says which object an entry is about, also once the object is gone.
