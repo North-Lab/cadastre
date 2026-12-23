@@ -32,6 +32,20 @@ func (s *Store) Route(name wire.Name) (domain wire.Name, servers []wire.Server) 
 	return "", r.defaults
 }
 
+// HasRuleIn reports whether there is a rule for a name or for one below it.
+func (s *Store) HasRuleIn(name wire.Name) bool {
+	s.mu.RLock()
+	r := s.routes
+	s.mu.RUnlock()
+	key := name.Key()
+	for domain := range r.byDomain {
+		if _, in := domain.LabelsBelow(key); in {
+			return true
+		}
+	}
+	return false
+}
+
 // Servers returns every upstream that is asked for some name.
 func (s *Store) Servers() []wire.Server {
 	s.mu.RLock()
