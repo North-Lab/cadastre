@@ -1,11 +1,11 @@
 ---
 type: adr
-id: cadastre/adr/0014-audit-entries-are-made-by-applying-a-change
+id: cadastre/adr/0016-audit-entries-are-made-by-applying-a-change
 project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [audit, data-model, raft, api]
-related: ["#19", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
+related: ["#19", "#22", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0003-only-what-nodes-must-agree-on-is-replicated", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name"]
 supersedes: []
 ---
 
@@ -17,11 +17,13 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 
 **One entry is about one object.** Deleting a zone makes an entry for each of its record sets, and a token's new name makes one for each object that it owns. Otherwise the history of a record set would not say how it ended.
 
-**Values are stored as JSON**, in the form that the object had. A later version shows them without understanding them.
+**Values are stored as JSON**, with the fields that the API gave the object then, except secrets and a zone's serial. A later version shows them without understanding them.
 
 **Secrets are left out where the entry is made**, not where it is read. The entry says only that the secret is another one. A new kind of object with a secret, such as an update key, must do the same in `held`.
 
 **A refusal is recorded when a takeover or force would have solved it.** The log already holds the refused change, so this costs no extra write. An invalid change never gets into the log, and a read-only token is refused before that. Recording those would let someone who may change nothing write to the cluster. The same refusal is recorded once an hour, judged by the times in the history, because a tool that never stops trying would push out everything else.
+
+**A creation that meets another's object has no entry**, although its answer names the owner. It asks for a new object, not to change that one, and a takeover would not make it work (ADR 0013). So two tools that compete for one name show only in the answers that they get.
 
 **A login of the emergency admin is a change of its own**, which only makes an entry. HTTP basic authentication has no session, so every request is a login. A node records one an hour for each address. It lets the emergency admin in even when it cannot record that, and waits 2 seconds for it at most, because they are there to repair a cluster that does not work. Wrong passwords are not recorded, because anyone can send them.
 
@@ -37,4 +39,6 @@ The Raft log therefore carries what only the first node knows: the writer, the r
 - A node whose clock is far ahead can remove the whole history with one change, and the entry of one whose clock is far behind is hidden at once. The node logs a warning when its clock is behind the latest entry.
 - A value larger than 384 KiB is left out of its entry. Otherwise one change with padded values could push out everything else.
 - Changes from before there was an audit history have no time in the log, and make no entries.
-- What `held` returns decides whether an object has changed. A new kind of object needs a case there and in `touchedBy`, or its changes make no entries.
+- What `held` returns decides whether an object has changed. A new kind of object needs a case there, and each new operation one in `touchedBy`. Without it the change is not applied, and the state stops as at any change that it cannot read (ADR 0002). `TestEveryOperationHasAnEntry` finds that before a release: it reads the operations from the source and requires an entry of each.
+- The default limits, the largest value that an entry keeps and the hour between equal refusals decide which entries exist, but are in the code and not in the log. Nodes of two versions that differ in one of them would keep different histories without any error. So a new value has to be carried in the log, or take effect by a change that is written once every node has the new version.
+- Every change carries its time, route and client, so a version from before the audit history stops at the first one (ADR 0002). That is harmless while a cluster has one node. Joining nodes (#22) must keep such versions out.

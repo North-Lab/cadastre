@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -80,11 +79,8 @@ func (r *clientAccessResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 	access, err := call[client.ClientAccess](r.api.CreateClientAccess(ctx, wanted))
-	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, clientAccessID)
-	}
 	if err != nil {
-		report(&resp.Diagnostics, summary, err)
+		report(&resp.Diagnostics, summary, hintedSettingImport(err, clientAccessID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
@@ -139,8 +135,8 @@ func (r *clientAccessResource) takeOver(ctx context.Context) request {
 
 func (r *clientAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "Client access was not imported"
-	if req.ID != clientAccessID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", clientAccessID, req.ID))
+	if err := checkSettingID(clientAccessID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	access, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))

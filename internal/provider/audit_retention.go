@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -82,11 +81,8 @@ func (r *auditRetentionResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 	retention, err := call[client.AuditRetention](r.api.CreateAuditRetention(ctx, plan.settings()))
-	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, auditRetentionID)
-	}
 	if err != nil {
-		report(&resp.Diagnostics, summary, err)
+		report(&resp.Diagnostics, summary, hintedSettingImport(err, auditRetentionID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, plan.Takeover))...)
@@ -140,8 +136,8 @@ func (r *auditRetentionResource) takeOver(ctx context.Context) request {
 
 func (r *auditRetentionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "Audit retention was not imported"
-	if req.ID != auditRetentionID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", auditRetentionID, req.ID))
+	if err := checkSettingID(auditRetentionID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	retention, err := call[client.AuditRetention](r.api.GetAuditRetention(ctx))

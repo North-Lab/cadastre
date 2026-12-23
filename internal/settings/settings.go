@@ -41,6 +41,15 @@ type ClientAccess struct {
 	Owner owners.Owner `json:"owner,omitzero"`
 }
 
+func (a ClientAccess) owner() owners.Owner { return a.Owner }
+
+func (a ClientAccess) ownedBy(owner owners.Owner) ClientAccess {
+	a.Owner = owner
+	return a
+}
+
+func defaultClientAccess() ClientAccess { return ClientAccess{AllowedRanges: defaultAllowedRanges()} }
+
 // defaultAllowedRanges are the private, loopback, link-local and Tailscale
 // addresses (ADR 0007).
 func defaultAllowedRanges() []string {
@@ -68,16 +77,18 @@ type Store struct {
 	// upstreams are in the order of their names.
 	upstreams []Upstream
 	servers   []wire.Server
-	// access is nil while the defaults apply.
-	access  *ClientAccess
-	allowed []netip.Prefix
-	// retention is nil while the defaults apply.
-	retention *AuditRetention
+	access    singleton[ClientAccess]
+	// allowed are the ranges of access.
+	allowed   []netip.Prefix
+	retention singleton[AuditRetention]
 }
 
 func NewStore() *Store {
-	s := &Store{}
-	s.resetClientAccess()
+	s := &Store{
+		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
+		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
+	}
+	s.updateAllowed()
 	return s
 }
 
@@ -108,10 +119,7 @@ func (s *Store) find(id string) (int, error) {
 func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.access == nil {
-		return ClientAccess{AllowedRanges: defaultAllowedRanges()}
-	}
-	return *s.access
+	return s.access.get()
 }
 
 // Servers returns the upstreams to ask, in their order. While there is an
@@ -140,7 +148,7 @@ type Snapshot struct {
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), s.access, s.retention}
+	return Snapshot{append([]Upstream{}, s.upstreams...), s.access.set, s.retention.set}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -153,12 +161,13 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.access.create(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
+		restored.updateAllowed()
 	}
 	if snapshot.AuditRetention != nil {
-		if _, err := restored.createAuditRetention(*snapshot.AuditRetention); err != nil {
+		if _, err := restored.retention.create(*snapshot.AuditRetention); err != nil {
 			return nil, fmt.Errorf("audit retention: %w", err)
 		}
 	}

@@ -13,6 +13,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
+// These decide which entries exist, so nodes that have other values keep other
+// histories. New values need a change in the log that all nodes can read (ADR 0016).
 const (
 	// maxValueSize is more than any record set needs whose values are written
 	// without padding. Two values fit in the smallest history that can be set, so

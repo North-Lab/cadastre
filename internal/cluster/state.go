@@ -20,6 +20,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
+var errUnknownChange = errors.New("unknown kind of change")
+
 // replicatedState stops at the first committed change that it cannot read, such
 // as one from a newer version. Going on without it would give this node other
 // zones than the rest of the cluster.
@@ -122,7 +124,7 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 	case entry.Login != nil:
 		return nil, nil
 	default:
-		return nil, errors.New("unknown kind of change")
+		return nil, errUnknownChange
 	}
 }
 

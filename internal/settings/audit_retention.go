@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/owners"
-	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 // AuditRetentionID is the ID of the only audit retention there is.
@@ -27,6 +26,8 @@ type AuditRetention struct {
 	Owner owners.Owner `json:"owner,omitzero"`
 }
 
+// Every node removes entries by these defaults, so other ones need a change in
+// the log that all nodes can read (ADR 0016).
 func defaultAuditRetention() AuditRetention { return AuditRetention{MaxAgeDays: 90, MaxSizeMiB: 32} }
 
 func (r AuditRetention) MaxAge() time.Duration { return time.Duration(r.MaxAgeDays) * 24 * time.Hour }
@@ -45,63 +46,15 @@ func (r AuditRetention) Check() error {
 	return nil
 }
 
-func (r AuditRetention) ownedBy(owner owners.Owner) AuditRetention {
-	r.Owner = owner
-	return r
-}
-
 func (s *Store) AuditRetention() AuditRetention {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.retention == nil {
-		return defaultAuditRetention()
-	}
-	return *s.retention
+	return s.retention.get()
 }
 
-// createAuditRetention refuses even the limits that are already set, for the
-// same reason as createClientAccess.
-func (s *Store) createAuditRetention(wanted AuditRetention) (AuditRetention, error) {
-	if s.retention != nil {
-		return AuditRetention{}, problem.New(problem.Conflict, "", fmt.Sprintf("audit retention is already set and belongs to %s, so the defaults no longer apply", s.retention.Owner))
-	}
-	return s.setAuditRetention(wanted)
-}
+func (r AuditRetention) owner() owners.Owner { return r.Owner }
 
-func (s *Store) replaceAuditRetention(wanted AuditRetention) (AuditRetention, error) {
-	if err := s.checkAuditRetentionWriter(wanted.Owner); err != nil {
-		return AuditRetention{}, err
-	}
-	return s.setAuditRetention(wanted)
-}
-
-func (s *Store) setAuditRetention(wanted AuditRetention) (AuditRetention, error) {
-	if err := wanted.Check(); err != nil {
-		return AuditRetention{}, err
-	}
-	s.retention = &wanted
-	return wanted, nil
-}
-
-func (s *Store) takeOverAuditRetention(writer owners.Owner) (AuditRetention, error) {
-	if s.retention == nil {
-		return AuditRetention{}, problem.New(problem.NotFound, "", "audit retention has its defaults, which belong to nobody; set it to own it")
-	}
-	return s.setAuditRetention(s.retention.ownedBy(writer))
-}
-
-func (s *Store) resetAuditRetention(writer owners.Owner) error {
-	if err := s.checkAuditRetentionWriter(writer); err != nil {
-		return err
-	}
-	s.retention = nil
-	return nil
-}
-
-// checkAuditRetentionWriter lets anyone replace the defaults, which have no owner.
-func (s *Store) checkAuditRetentionWriter(writer owners.Owner) error {
-	if s.retention == nil {
-		return nil
-	}
-	return s.retention.Owner.Check("audit retention", writer)
+func (r AuditRetention) ownedBy(owner owners.Owner) AuditRetention {
+	r.Owner = owner
+	return r
 }

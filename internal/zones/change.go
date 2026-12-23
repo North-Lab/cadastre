@@ -352,6 +352,22 @@ func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (Recor
 	return set.RecordSet, nil
 }
 
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) (zones []Zone, sets []RecordSet) {
+	for _, zone := range s.Zones() {
+		if zone.Owner == owner {
+			zones = append(zones, zone)
+		}
+		held, _ := s.RecordSets(zone.ID)
+		for _, set := range held {
+			if set.Owner == owner {
+				sets = append(sets, set)
+			}
+		}
+	}
+	return zones, sets
+}
+
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

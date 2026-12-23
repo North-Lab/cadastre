@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
@@ -154,7 +155,7 @@ func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {
 
 	upstream := createUpstream(t, node, "quad9", "192.0.2.53")
 	requireStatus(t, "deleting the upstream", http.StatusNoContent, "")(admin.DeleteUpstreamWithResponse(ctx, upstream.Id))
-	quad9 := fields{"id": upstream.Id, "name": "quad9", "address": "192.0.2.53", "owner": owner}
+	quad9 := fields{"id": upstream.Id, "name": "quad9", "address": "192.0.2.53", "protocol": "plain", "mix_with_encrypted": false, "owner": owner}
 	requireEntries(t, "the upstream", entriesOf(t, node, "quad9"),
 		summary{"admin", "create-upstream", nil, quad9}, summary{"admin", "delete-upstream", quad9, nil})
 
@@ -165,7 +166,7 @@ func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {
 	requireStatus(t, "resetting the defaults", http.StatusNoContent, "")(admin.ResetClientAccessWithResponse(ctx))
 	requireStatus(t, "setting client access", http.StatusOK, "")(admin.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "resetting client access", http.StatusNoContent, "")(admin.ResetClientAccessWithResponse(ctx))
-	unset, set := fields{"allowed_ranges": defaults}, fields{"allowed_ranges": []any{"127.0.0.0/8"}, "owner": owner}
+	unset, set := fields{"id": "client-access", "allowed_ranges": defaults}, fields{"id": "client-access", "allowed_ranges": []any{"127.0.0.0/8"}, "owner": owner}
 	requireEntries(t, "client access", entriesOf(t, node, "client-access"),
 		summary{"admin", "replace-client-access", unset, set}, summary{"admin", "reset-client-access", set, unset})
 
@@ -186,6 +187,48 @@ func TestEveryKindOfObjectHasEntriesWithoutSecrets(t *testing.T) {
 			t.Errorf("the token's entry %d says that its secret changed: %v, want %v", i, got, want)
 		}
 	}
+}
+
+// A field that the API adds to an object, but not to its entries, fails here.
+func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, admin := t.Context(), node.AdminClient()
+	name := "dns.quad9.net"
+	doh := client.UpstreamSettingsProtocolDoh
+	plain := createUpstream(t, node, "plain", "192.0.2.53").Id
+	encrypted, err := admin.CreateUpstreamWithResponse(ctx, client.UpstreamSettings{Name: "encrypted", Address: "192.0.2.53", Protocol: &doh, TlsName: &name})
+	if err != nil || encrypted.JSON201 == nil {
+		t.Fatalf("creating an encrypted upstream: %v", err)
+	}
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
+	set := createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1")).Id
+	token := createToken(t, node, "tool", "read-only", inAnHour()).Id
+	requireStatus(t, "setting client access", http.StatusCreated, "")(admin.CreateClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
+	requireStatus(t, "setting audit retention", http.StatusCreated, "")(admin.CreateAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}))
+
+	require := func(object string) func(answer, error) {
+		return func(got answer, err error) {
+			t.Helper()
+			var shown fields
+			if err != nil || json.Unmarshal(got.GetBody(), &shown) != nil || shown["id"] != object {
+				t.Fatalf("reading %s: %v, %s", object, err, got.GetBody())
+			}
+			delete(shown, "$schema")
+			delete(shown, "serial")
+			entries := entriesOf(t, node, object)
+			if len(entries) != 1 || entries[0].After == nil || !reflect.DeepEqual(*entries[0].After, shown) {
+				t.Errorf("the entries of %s are %s, want one with %s", object, describe(entries), describe(shown))
+			}
+		}
+	}
+	require(plain)(admin.GetUpstreamWithResponse(ctx, plain))
+	require(encrypted.JSON201.Id)(admin.GetUpstreamWithResponse(ctx, encrypted.JSON201.Id))
+	require(set)(admin.GetRecordSetWithResponse(ctx, zone, set))
+	require(zone)(admin.GetZoneWithResponse(ctx, zone))
+	require(token)(admin.GetApiTokenWithResponse(ctx, token))
+	require("client-access")(admin.GetClientAccessWithResponse(ctx))
+	require("audit-retention")(admin.GetAuditRetentionWithResponse(ctx))
 }
 
 func TestDeletionOfAZoneHasAnEntryForEachRecordSet(t *testing.T) {
