@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -125,7 +126,11 @@ func registerBlocklists(api huma.API, node *cluster.Node, keeper *blocklists.Kee
 			if err != nil {
 				return nil, toHTTP(err)
 			}
-			if err := keeper.Update(ctx, list.ID); err != nil {
+			err = keeper.Update(ctx, list.ID)
+			if errors.Is(err, blocklists.ErrStopped) {
+				return nil, huma.Error503ServiceUnavailable(err.Error())
+			}
+			if err != nil {
 				return nil, toHTTP(err)
 			}
 			return &body[BlocklistStatus]{statusFrom(keeper)(list)}, nil

@@ -4,6 +4,7 @@ package blocklists
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,15 @@ const (
 	firstRetryDelay = time.Minute
 	maxRetryDelay   = time.Hour
 )
+
+// ErrStopped means that the node is stopping.
+var ErrStopped = errors.New("the node is stopping")
+
+// errForgotten means that a list was changed or deleted during its update.
+var errForgotten = errors.New("the list is not the current one any more")
+
+// errNoTurn means that whoever asked for an update stopped waiting for it.
+var errNoTurn = errors.New("another update of the list is still running")
 
 // Source says which blocklists there are.
 type Source interface {
@@ -73,8 +83,8 @@ type list struct {
 	filtering.Blocklist
 	ctx  context.Context
 	stop context.CancelFunc
-	// updating lets one update at a time run.
-	updating sync.Mutex
+	// turn holds a value while an update runs, so that one runs at a time.
+	turn chan struct{}
 
 	// Keeper.mu guards these.
 	copy      *listCopy
@@ -152,7 +162,7 @@ func (k *Keeper) sync() (changed <-chan struct{}) {
 			next[b.ID] = current
 			continue
 		}
-		l := &list{Blocklist: b}
+		l := &list{Blocklist: b, turn: make(chan struct{}, 1)}
 		if known {
 			l.copy = current.copy
 		} else {
@@ -199,7 +209,7 @@ func (k *Keeper) keepUpToDate(l *list) {
 	retry := firstRetryDelay
 	for {
 		delay := checkInterval
-		if err := k.update(l); err != nil {
+		if err := k.update(l.ctx, l); err != nil {
 			delay, retry = retry, min(2*retry, maxRetryDelay)
 		} else {
 			retry = firstRetryDelay
@@ -212,12 +222,20 @@ func (k *Keeper) keepUpToDate(l *list) {
 	}
 }
 
-func (k *Keeper) update(l *list) error {
-	l.updating.Lock()
-	defer l.updating.Unlock()
+// update waits for its turn until ctx ends, but not longer than the list is
+// followed. What went wrong with the list itself is also in its status.
+func (k *Keeper) update(ctx context.Context, l *list) error {
+	select {
+	case l.turn <- struct{}{}:
+		defer func() { <-l.turn }()
+	case <-l.ctx.Done():
+		return errForgotten
+	case <-ctx.Done():
+		return errors.Join(errNoTurn, ctx.Err())
+	}
 	err := k.fetch(l)
 	if l.ctx.Err() != nil {
-		return l.ctx.Err()
+		return errForgotten
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -245,29 +263,45 @@ func (k *Keeper) Status(b filtering.Blocklist) Status {
 	return status
 }
 
-// Update checks one blocklist now. Its Status then says how that went. The context ends
-// only the wait for a turn.
+// Update checks one blocklist now. Its Status then says how that went. The context
+// ends only the wait for a turn.
 func (k *Keeper) Update(ctx context.Context, id string) error {
+	for {
+		l, err := k.current(ctx, id)
+		if err != nil {
+			return err
+		}
+		err = k.update(ctx, l)
+		if errors.Is(err, errNoTurn) {
+			return err
+		}
+		if !errors.Is(err, errForgotten) {
+			return nil
+		}
+	}
+}
+
+// current looks at the subscriptions first, which can have changed just now.
+func (k *Keeper) current(ctx context.Context, id string) (*list, error) {
 	select {
 	case <-k.started:
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	synced := make(chan struct{})
 	select {
 	case k.syncs <- synced:
 		<-synced
 	case <-k.ctx.Done():
-		return k.ctx.Err()
+		return nil, ErrStopped
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	l, known := k.lists[id]
-	k.mu.Unlock()
 	if !known {
-		return problem.New(problem.NotFound, "", fmt.Sprintf("there is no blocklist with the ID %q", id))
+		return nil, problem.New(problem.NotFound, "", fmt.Sprintf("there is no blocklist with the ID %q", id))
 	}
-	k.update(l)
-	return nil
+	return l, nil
 }

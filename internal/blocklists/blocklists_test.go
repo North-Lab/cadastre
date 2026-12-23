@@ -2,6 +2,7 @@ package blocklists
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -161,4 +162,69 @@ func TestDamagedCopyIsDownloadedAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stalled answers no request until it is cancelled, but any for another path.
+type stalled struct{ host }
+
+func (s *stalled) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != ads.URL[len("https://lists.example"):] {
+		return s.host.RoundTrip(r)
+	}
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestWaitingForAnUpdateEndsWithTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := start(t, t.TempDir(), &stalled{}, ads)
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		started := time.Now()
+		if err := k.Update(ctx, ads.ID); !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != 30*time.Second {
+			t.Errorf("after %s: %v", time.Since(started), err)
+		}
+	})
+}
+
+// changing is a subscription whose URL changes once.
+type changing struct {
+	mu      sync.Mutex
+	list    filtering.Blocklist
+	changed chan struct{}
+}
+
+func (c *changing) Subscriptions() ([]filtering.Blocklist, <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return []filtering.Blocklist{c.list}, c.changed
+}
+
+func (c *changing) moveTo(url string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.list.URL = url
+	close(c.changed)
+	c.changed = nil
+}
+
+func TestUpdateGoesOnWithTheNewURLWhenItChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := New(t.TempDir(), &stalled{host{body: "ads.example\n"}}, slog.New(slog.DiscardHandler))
+		source := &changing{list: ads, changed: make(chan struct{})}
+		if err := k.Start(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		updated := make(chan error)
+		go func() { updated <- k.Update(t.Context(), ads.ID) }()
+		synctest.Wait()
+		source.moveTo("https://lists.example/other")
+		if err := <-updated; err != nil {
+			t.Error(err)
+		}
+		if got := k.Status(ads); got.Domains != 1 || got.LastError != "" || got.CheckedAt.IsZero() {
+			t.Errorf("the status is %+v", got)
+		}
+	})
 }

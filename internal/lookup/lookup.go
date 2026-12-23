@@ -57,6 +57,9 @@ func (d dialer) addressesOf(ctx context.Context, host string) ([]netip.Addr, err
 	if err != nil {
 		return nil, err
 	}
+	if _, below := name.Key().LabelsBelow("localhost."); below {
+		return []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1}), netip.IPv6Loopback()}, nil
+	}
 	types := []wire.Type{wire.TypeA, wire.TypeAAAA}
 	answers := make([]chan wire.Response, len(types))
 	for i, t := range types {
