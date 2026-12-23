@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,7 +60,7 @@ type snapshot struct {
 	Zones    zones.Snapshot    `json:"zones"`
 	Settings settings.Snapshot `json:"settings"`
 	Tokens   tokens.Snapshot   `json:"api_tokens"`
-	Identity identity.Snapshot `json:"identity"`
+	Identity identity.Snapshot `json:"identity,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -76,9 +77,26 @@ func (s *replicatedState) Apply(log *raft.Log) any {
 	return result{change, err}
 }
 
+// decode refuses a field that this version does not know. Ignoring it would lose
+// what a newer version meant by it.
+func decode(from io.Reader, into any) error {
+	decoder := json.NewDecoder(from)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	switch _, err := decoder.Token(); {
+	case err == nil:
+		return errors.New("there is more after the JSON value")
+	case err != io.EOF:
+		return err
+	}
+	return nil
+}
+
 func (s *replicatedState) apply(data []byte) (any, error) {
 	var entry logEntry
-	if err := json.Unmarshal(data, &entry); err != nil {
+	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
 	switch {
@@ -128,7 +146,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 func (s *replicatedState) Restore(from io.ReadCloser) error {
 	defer from.Close()
 	var saved snapshot
-	if err := json.NewDecoder(from).Decode(&saved); err != nil {
+	if err := decode(from, &saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
 	// Nothing is replaced until every store can read its part, or the node would

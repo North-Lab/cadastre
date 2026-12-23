@@ -29,31 +29,19 @@ func TestDNAMERedirectsTheNamesBelowIt(t *testing.T) {
 		set("z", "11", "www.hop.example", "CNAME", "end.twice.example."),
 		set("z", "12", "end.hop.example", "A", "192.0.2.4"),
 	)
-	for _, test := range []struct {
-		name       wire.Name
-		recordType wire.Type
-		code       wire.Code
-		answer     string
-		authority  string
-	}{
-		{"Www.OLD.example.", wire.TypeA, wire.Success, "old.example. Www.OLD.example. Www.new.example.", ""},
-		{"www.old.example.", wire.TypeCNAME, wire.Success, "old.example. www.old.example.", ""},
-		{"www.old.example.", wire.TypeANY, wire.Success, "old.example. www.old.example.", ""},
-		{"a.b.old.example.", wire.TypeA, wire.NameError, "old.example. a.b.old.example.", "example."},
-		{"old.example.", wire.TypeA, wire.Success, "old.example.", ""},
-		{"old.example.", wire.TypeDNAME, wire.Success, "old.example.", ""},
-		{"x.away.example.", wire.TypeA, wire.NameError, "away.example. x.away.example.", "other.test."},
-		{wire.Name(long + "long.example."), wire.TypeA, wire.NameTooLong, "long.example.", ""},
-		{"x.loop.example.", wire.TypeA, wire.Success, "loop.example. x.loop.example.", ""},
-		{"host.top.example.", wire.TypeA, wire.Success, "top.example. host.top.example. host.", ""},
-		{"www.twice.example.", wire.TypeA, wire.Success, "twice.example. www.twice.example. www.hop.example. end.twice.example. end.hop.example.", ""},
-	} {
-		got, local := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
-		if !local || got.Code != test.code || ownerNames(got.Answer) != test.answer || ownerNames(got.Authority) != test.authority {
-			t.Errorf("%s %s: local %v, code %d, answer %q, authority %q; want %+v",
-				test.name, test.recordType, local, got.Code, ownerNames(got.Answer), ownerNames(got.Authority), test)
-		}
-	}
+	checkLookups(t, store, []lookupTest{
+		{"Www.OLD.example.", wire.TypeA, wire.Success, "old.example. Www.OLD.example. Www.new.example.", none, none},
+		{"www.old.example.", wire.TypeCNAME, wire.Success, "old.example. www.old.example.", none, none},
+		{"www.old.example.", wire.TypeANY, wire.Success, "old.example. www.old.example.", none, none},
+		{"a.b.old.example.", wire.TypeA, wire.NameError, "old.example. a.b.old.example.", "example.", none},
+		{"old.example.", wire.TypeA, wire.Success, "old.example.", none, none},
+		{"old.example.", wire.TypeDNAME, wire.Success, "old.example.", none, none},
+		{"x.away.example.", wire.TypeA, wire.NameError, "away.example. x.away.example.", "other.test.", none},
+		{wire.Name(long + "long.example."), wire.TypeA, wire.NameTooLong, "long.example.", none, none},
+		{"x.loop.example.", wire.TypeA, wire.Success, "loop.example. x.loop.example.", none, none},
+		{"host.top.example.", wire.TypeA, wire.Success, "top.example. host.top.example. host.", none, none},
+		{"www.twice.example.", wire.TypeA, wire.Success, "twice.example. www.twice.example. www.hop.example. end.twice.example. end.hop.example.", none, none},
+	})
 }
 
 func TestDSIsAnsweredByTheZoneAbove(t *testing.T) {

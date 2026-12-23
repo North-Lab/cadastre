@@ -590,6 +590,10 @@ components:
           examples:
             - home.example.
           type: string
+        overlay:
+          default: false
+          description: Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+          type: boolean
         owner:
           $ref: "#/components/schemas/Owner"
           description: Who created the zone or took it over. Nobody else can change or delete it, but others can have record sets in it.
@@ -624,6 +628,10 @@ components:
           examples:
             - home.example.
           type: string
+        overlay:
+          default: false
+          description: Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+          type: boolean
         soa:
           $ref: "#/components/schemas/SOA"
           description: The settings of the zone's SOA record.

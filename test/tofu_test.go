@@ -536,3 +536,44 @@ output "owners" {
 		t.Errorf("the answer is %q", got)
 	}
 }
+
+func TestTofuSwitchesAZoneBetweenAuthoritativeAndOverlay(t *testing.T) {
+	t.Parallel()
+	overlay := strings.Replace(homeZone, "}", "  overlay = true\n}", 1)
+	node, tofu := startWithTofu(t, homeZone)
+	requireOverlay := func(want bool) {
+		t.Helper()
+		if got := listZones(t, node); len(got) != 1 || *got[0].Overlay != want {
+			t.Errorf("the zones are %s, want overlay %v", describe(got), want)
+		}
+	}
+	tofu.Apply()
+	requireOverlay(false)
+	tofu.Write(overlay)
+	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "update"})
+	tofu.Apply()
+	requireOverlay(true)
+
+	tofu.MustRun("state", "rm", "cadastre_zone.home")
+	tofu.MustRun("import", "cadastre_zone.home", "home.example")
+	tofu.RequireEmptyPlan()
+
+	tofu.Write(overlay + `
+data "cadastre_zone" "home" {
+  name = "home.example"
+}
+resource "terraform_data" "check" {
+  lifecycle {
+    precondition {
+      condition     = data.cadastre_zone.home.overlay
+      error_message = "The data source does not show an overlay."
+    }
+  }
+}
+`)
+	tofu.Apply()
+
+	tofu.Write(homeZone)
+	tofu.Apply()
+	requireOverlay(false)
+}
