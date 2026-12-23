@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -33,30 +34,52 @@ type upstream struct {
 	out    atomic.Bool
 	// ignored counts how often it went out of use since it last answered a question.
 	ignored atomic.Int32
+	// failing is whether it gave no answer to the last question. An upstream that
+	// ignores checks can be out of use and still answer questions.
+	failing atomic.Bool
 }
 
 // upstreams remembers the state of each server between questions.
 type upstreams struct {
 	// ctx ends when the node stops.
 	ctx          context.Context
-	servers      func() []wire.Server
+	settings     Settings
 	log          *slog.Logger
 	checkTimeout time.Duration
 
 	mu    sync.Mutex
 	known map[wire.Server]*upstream
-	// encrypted is whether there was an encrypted upstream at the last question.
+	// encrypted is whether there was an encrypted default upstream at the last
+	// question that no rule covers.
 	encrypted bool
 }
 
-// current returns the configured upstreams in their order, those in use
-// apart from those that are out of use.
-func (us *upstreams) current() (inUse, out []*upstream) {
+// route is which upstreams a question may go to, and the domain of the forwarding
+// rule that says so, which is empty for the default upstreams.
+type route struct {
+	domain  wire.Name
+	servers []wire.Server
+}
+
+// partition is the part of the cache for a route. A rule with other upstreams
+// gets another one, so that a new or corrected rule applies at once (ADR 0018).
+// The default upstreams always have the same one.
+func (r route) partition() string {
+	if r.domain == "" {
+		return ""
+	}
+	return fmt.Sprint(r.domain, " ", r.servers)
+}
+
+// current returns the upstreams of a route in their order, those in use apart
+// from those that are out of use.
+func (us *upstreams) current(r route) (inUse, out []*upstream) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	servers := us.servers()
-	us.warnIfNowPlain(servers)
-	for _, server := range servers {
+	if r.domain == "" {
+		us.warnIfNowPlain(r.servers)
+	}
+	for _, server := range r.servers {
 		u, ok := us.known[server]
 		if !ok {
 			u = &upstream{server: server, client: wire.NewClient(server)}
@@ -68,9 +91,9 @@ func (us *upstreams) current() (inUse, out []*upstream) {
 			inUse = append(inUse, u)
 		}
 	}
-	if len(us.known) > len(servers) {
+	if configured := us.settings.Servers(); len(us.known) > len(configured) {
 		for server := range us.known {
-			if !slices.Contains(servers, server) {
+			if !slices.Contains(configured, server) {
 				delete(us.known, server)
 			}
 		}
@@ -78,12 +101,23 @@ func (us *upstreams) current() (inUse, out []*upstream) {
 	return inUse, out
 }
 
-// warnIfNowPlain says so when the last encrypted upstream is gone, because that
-// lets the plain ones be asked that were left out before.
+// allFailing reports whether every upstream of a route is out of use and failed
+// its last question too.
+func (us *upstreams) allFailing(r route) bool {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	return !slices.ContainsFunc(r.servers, func(server wire.Server) bool {
+		u, ok := us.known[server]
+		return !ok || !u.out.Load() || !u.failing.Load()
+	})
+}
+
+// warnIfNowPlain says so when the last encrypted default upstream is gone, because
+// that lets the plain ones be asked that were left out before.
 func (us *upstreams) warnIfNowPlain(servers []wire.Server) {
 	encrypted := slices.ContainsFunc(servers, func(s wire.Server) bool { return s.Protocol != wire.Plain })
 	if us.encrypted && !encrypted && len(servers) > 0 {
-		us.log.Warn("no encrypted upstream is left, so questions go over plain DNS")
+		us.log.Warn("no encrypted default upstream is left, so questions go over plain DNS")
 	}
 	us.encrypted = encrypted
 }
@@ -93,7 +127,7 @@ func (us *upstreams) warnIfNowPlain(servers []wire.Server) {
 func (us *upstreams) keeps(u *upstream) bool {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	servers := us.servers()
+	servers := us.settings.Servers()
 	if us.known[u.server] != u {
 		return false
 	}
@@ -106,6 +140,7 @@ func (us *upstreams) keeps(u *upstream) bool {
 
 // failed takes an upstream out of use until it answers a check.
 func (us *upstreams) failed(u *upstream) {
+	u.failing.Store(true)
 	if us.ctx.Err() == nil && u.out.CompareAndSwap(false, true) {
 		go us.bringBack(u, u.ignored.Add(1))
 	}

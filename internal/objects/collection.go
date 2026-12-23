@@ -77,7 +77,12 @@ func (c Collection[T]) named(name string) int {
 }
 
 func (c Collection[T]) nameTaken(by int) error {
-	return problem.New(problem.Conflict, "name", fmt.Sprintf("another %s has this name, with the ID %q, and belongs to %s", c[by].Kind(), idOf(c[by]), c[by].OwnedBy()))
+	field := "name"
+	// Some kinds have another field for a name, such as a domain.
+	if kind, ok := any(c[by]).(interface{ NameField() string }); ok {
+		field = kind.NameField()
+	}
+	return problem.New(problem.Conflict, field, fmt.Sprintf("another %s has this %s, with the ID %q, and belongs to %s", c[by].Kind(), field, idOf(c[by]), c[by].OwnedBy()))
 }
 
 func (c Collection[T]) sorted() Collection[T] {

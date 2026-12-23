@@ -104,7 +104,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 
 	dnsContext, stopDNS := context.WithCancel(ctx)
 	var loaded atomic.Pointer[loadedState]
-	elsewhere := forward.New(dnsContext, upstreamsOf(&loaded), log)
+	elsewhere := forward.New(dnsContext, forwardSettings{&loaded}, log)
 	transport := lookup.Transport(ownResolver(&loaded, elsewhere))
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
 
@@ -199,14 +199,28 @@ type loadedState struct {
 	settings settings.Reader
 }
 
-// upstreamsOf has none until the node has loaded its state.
-func upstreamsOf(loaded *atomic.Pointer[loadedState]) func() []wire.Server {
-	return func() []wire.Server {
-		if state := loaded.Load(); state != nil {
-			return state.settings.Servers()
-		}
-		return nil
+// forwardSettings has no upstreams until the node has loaded its state.
+type forwardSettings struct{ loaded *atomic.Pointer[loadedState] }
+
+func (s forwardSettings) Route(name wire.Name) (domain wire.Name, servers []wire.Server) {
+	if state := s.loaded.Load(); state != nil {
+		return state.settings.Route(name)
 	}
+	return "", nil
+}
+
+func (s forwardSettings) Servers() []wire.Server {
+	if state := s.loaded.Load(); state != nil {
+		return state.settings.Servers()
+	}
+	return nil
+}
+
+func (s forwardSettings) MaxStaleAge() time.Duration {
+	if state := s.loaded.Load(); state != nil {
+		return state.settings.MaxStaleAge()
+	}
+	return 0
 }
 
 // ownResolver answers the node's own questions, once it has loaded its state.

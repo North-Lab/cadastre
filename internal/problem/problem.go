@@ -17,6 +17,7 @@ type Type string
 const (
 	NotOwner        Type = "urn:cadastre:problem:not-owner"
 	ZoneHoldsOthers Type = "urn:cadastre:problem:zone-holds-others"
+	UpstreamInRule  Type = "urn:cadastre:problem:upstream-in-rule"
 )
 
 // Problem is a refusal that the person who asked can act on.

@@ -30,6 +30,15 @@ const (
 	ResetClientAccess    Operation = "reset-client-access"
 	TakeOverClientAccess Operation = "take-over-client-access"
 
+	CreateForwardingRule   Operation = "create-forwarding-rule"
+	ReplaceForwardingRule  Operation = "replace-forwarding-rule"
+	DeleteForwardingRule   Operation = "delete-forwarding-rule"
+	TakeOverForwardingRule Operation = "take-over-forwarding-rule"
+
+	CreateStaleAnswers     Operation = "create-stale-answers"
+	ReplaceStaleAnswers    Operation = "replace-stale-answers"
+	ResetStaleAnswers      Operation = "reset-stale-answers"
+	TakeOverStaleAnswers   Operation = "take-over-stale-answers"
 	CreateAuditRetention   Operation = "create-audit-retention"
 	ReplaceAuditRetention  Operation = "replace-audit-retention"
 	ResetAuditRetention    Operation = "reset-audit-retention"
@@ -42,7 +51,9 @@ const (
 type Change struct {
 	Operation      Operation       `json:"operation"`
 	Upstream       *Upstream       `json:"upstream,omitempty"`
+	ForwardingRule *ForwardingRule `json:"forwarding_rule,omitempty"`
 	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	StaleAnswers   *StaleAnswers   `json:"stale_answers,omitempty"`
 	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
 }
 
@@ -56,6 +67,10 @@ func (c Change) Check() error {
 		return c.Upstream.Check()
 	case CreateClientAccess, ReplaceClientAccess:
 		return c.ClientAccess.Check()
+	case CreateForwardingRule, ReplaceForwardingRule:
+		return c.ForwardingRule.Check()
+	case CreateStaleAnswers, ReplaceStaleAnswers:
+		return c.StaleAnswers.Check()
 	case CreateAuditRetention, ReplaceAuditRetention:
 		return c.AuditRetention.Check()
 	}
@@ -70,9 +85,13 @@ func (c Change) checkForm() error {
 		hasObject = c.Upstream != nil
 	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
+	case CreateForwardingRule, ReplaceForwardingRule, DeleteForwardingRule, TakeOverForwardingRule:
+		hasObject = c.ForwardingRule != nil
+	case CreateStaleAnswers, ReplaceStaleAnswers:
+		hasObject = c.StaleAnswers != nil
 	case CreateAuditRetention, ReplaceAuditRetention:
 		hasObject = c.AuditRetention != nil
-	case ResetClientAccess, TakeOverClientAccess, ResetAuditRetention, TakeOverAuditRetention:
+	case ResetClientAccess, TakeOverClientAccess, ResetStaleAnswers, TakeOverStaleAnswers, ResetAuditRetention, TakeOverAuditRetention:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -105,6 +124,12 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	ofAccess := func(a ClientAccess, err error) (Change, error) {
 		return Change{Operation: c.Operation, ClientAccess: &a}, err
 	}
+	ofRule := func(r ForwardingRule, err error) (Change, error) {
+		return Change{Operation: c.Operation, ForwardingRule: &r}, err
+	}
+	ofStale := func(a StaleAnswers, err error) (Change, error) {
+		return Change{Operation: c.Operation, StaleAnswers: &a}, err
+	}
 	ofRetention := func(r AuditRetention, err error) (Change, error) {
 		return Change{Operation: c.Operation, AuditRetention: &r}, err
 	}
@@ -125,6 +150,22 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 		return ofAccess(s.access.takeOver(writer))
 	case ResetClientAccess:
 		return Change{Operation: c.Operation}, s.resetAccess(writer)
+	case CreateForwardingRule:
+		return ofRule(s.changeRules(s.rules.Create(writer, *c.ForwardingRule)))
+	case ReplaceForwardingRule:
+		return ofRule(s.changeRules(s.rules.Replace(writer, *c.ForwardingRule)))
+	case TakeOverForwardingRule:
+		return ofRule(s.changeRules(s.rules.TakeOver(writer, c.ForwardingRule.ID)))
+	case DeleteForwardingRule:
+		return Change{Operation: c.Operation}, s.deleteRule(writer, c.ForwardingRule.ID)
+	case CreateStaleAnswers:
+		return ofStale(s.stale.create(c.StaleAnswers.ownedBy(writer)))
+	case ReplaceStaleAnswers:
+		return ofStale(s.stale.replace(c.StaleAnswers.ownedBy(writer)))
+	case TakeOverStaleAnswers:
+		return ofStale(s.stale.takeOver(writer))
+	case ResetStaleAnswers:
+		return Change{Operation: c.Operation}, s.stale.reset(writer)
 	case CreateAuditRetention:
 		return ofRetention(s.retention.create(c.AuditRetention.ownedBy(writer)))
 	case ReplaceAuditRetention:
@@ -161,22 +202,37 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkInNoRule(id); err != nil {
+		return err
+	}
 	s.setUpstreams(changed)
 	return nil
 }
 
+// Owned is the part of the settings that one owner has.
+type Owned struct {
+	Upstreams                                  []Upstream
+	ForwardingRules                            []ForwardingRule
+	ClientAccess, StaleAnswers, AuditRetention bool
+}
+
 // OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) (upstreams []Upstream, access, retention bool) {
+func (s *Store) OwnedBy(owner owners.Owner) Owned {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.upstreams.OwnedBy(owner), s.access.isOwnedBy(owner), s.retention.isOwnedBy(owner)
+	return Owned{
+		Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner),
+		ClientAccess: s.access.isOwnedBy(owner), StaleAnswers: s.stale.isOwnedBy(owner), AuditRetention: s.retention.isOwnedBy(owner),
+	}
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.upstreams = s.upstreams.RenameOwner(from, to)
+	s.rules = s.rules.RenameOwner(from, to)
 	s.access.renameOwner(from, to)
+	s.stale.renameOwner(from, to)
 	s.retention.renameOwner(from, to)
 }
 
@@ -229,6 +285,9 @@ var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?
 func (u Upstream) Check() error {
 	if err := objects.CheckName("an upstream", u.Name); err != nil {
 		return err
+	}
+	if u.OnlyForRules && u.MixWithEncrypted {
+		return invalid("mix_with_encrypted", errors.New("this is about default upstreams, and one with only_for_rules is not a default one"))
 	}
 	_, err := u.server()
 	return err

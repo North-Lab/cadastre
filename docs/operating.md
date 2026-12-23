@@ -265,7 +265,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, a network, a client group, a filtering policy, a blocklist, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a forwarding rule, a network, a client group, a filtering policy, a blocklist, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -283,7 +283,7 @@ curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
-**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`.
+**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`, and for the setting for [stale answers](#answer-while-every-upstream-is-down), at `/v1/stale-answers/takeover`.
 
 **The [default filtering policy](#filter-by-client-group)** works the same way, with its takeover at `/v1/default-filtering-policy/takeover`. While there is none, anyone with the admin role can set it.
 
@@ -332,7 +332,7 @@ The history starts with the version of Cadastre that brought it. Earlier changes
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names.
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams).
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -349,17 +349,48 @@ An address is always an IP address, so that a node can start without DNS. It can
 
 **Certificates.** `dot` and `doh` need `tls_name`, the host name that the upstream's certificate must have. If the certificate has another name, has expired or is from an authority that the system does not trust, the node sends that upstream no questions. For an upstream with a private authority, add that to the system's certificates, or name a file with every authority to trust, including the [identity provider's](#log-in-as-yourself), in the environment variable `SSL_CERT_FILE`. A change of either needs a restart.
 
-**Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
+**Encrypted and plain upstreams together.** The node never asks an encrypted upstream over plain DNS. As long as there is any encrypted default upstream, it also leaves out every plain one, even if no encrypted one answers. To have a plain one asked too, set `mix_with_encrypted` to `true` on it. Your internet provider can then read the questions that go there.
 
-Deleting the last encrypted upstream, even for a moment to replace it, sends all questions to the plain ones that were left out. The node then logs `no encrypted upstream is left, so questions go over plain DNS`. To avoid that, delete the plain ones first, or create the new encrypted one before you delete the old one. In OpenTofu, `create_before_destroy` does that if the new one has another name.
+Deleting the last encrypted default upstream, even for a moment to replace it, sends all questions to the plain ones that were left out. The node then logs `no encrypted default upstream is left, so questions go over plain DNS`. To avoid that, delete the plain ones first, or create the new encrypted one before you delete the old one. In OpenTofu, `create_before_destroy` does that if the new one has another name.
 
 **Failover.** Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. One that gives no answer, cannot be connected to, or answers with an HTTP error is out of use at once, and later questions go straight to the others. The node checks it in the background, first at once and then at least every 5 seconds, by asking for the name servers of the root. Any DNS answer brings it back. So a single lost packet has hardly any effect, and an upstream that answers only with DNS errors stays in use. One that passes these checks but ignores three questions in a row stays out of use for longer each time, up to 30 seconds. When every upstream is out of use, the node still asks them all.
 
-When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
+When none answers, the client gets [a stale answer](#answer-while-every-upstream-is-down) or, within 5 seconds, SERVFAIL. The node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second, or after 30 seconds if it had a stale answer. At most 4096 questions wait for upstreams at once. More get a stale answer or SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
 
-**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
+**Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. Answers past their TTL stay as long as they may be used as stale ones, or until the space is needed. A restart empties the cache. Changing the default upstreams does not, so restart the node if the old one gave wrong answers.
 
 **DNSSEC.** Cadastre does not validate answers. It passes DNSSEC records and the upstream's verdict (the AD flag) to clients that ask for them, so choose upstreams that validate, and ask them over `dot` or `doh`. Over plain DNS, anyone on the way can change both.
+
+## Send a domain to certain upstreams
+
+A forwarding rule sends a domain and everything below it to the upstreams that it names. This one sends the names of a tailnet to Tailscale's resolver, which the node reaches if Tailscale runs on its machine:
+
+```sh
+curl --user admin --json '{"name": "tailscale", "address": "100.100.100.100", "only_for_rules": true}' $api/upstreams
+curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}' $api/forwarding-rules
+```
+
+- **The most specific rule wins.** With a second rule for `lab.ts.net`, the first one does not cover `nas.lab.ts.net`.
+- **No other upstream is ever asked** for these names, even when none of the rule's own answers. The client then gets [a stale answer](#answer-while-every-upstream-is-down) or SERVFAIL.
+- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers. Set it when you create a private resolver, or that is asked public names until you do.
+- **A plain upstream** that a rule names is asked for the rule's domain even while there are encrypted upstreams. It does not need `mix_with_encrypted`.
+- **Several upstreams** in one rule are asked in the order of their names, with the same failover as the default ones.
+- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
+- **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
+
+A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+
+## Answer while every upstream is down
+
+When no upstream for a name answers, or all of them answer with errors, the node uses the last answer it had, even if its TTL has ended. Such a stale answer has a TTL of 30 seconds. While the upstreams still have a chance to answer, a client waits up to 1.8 seconds before it gets one. When an upstream is back, a fresh answer replaces the stale one within about 30 seconds.
+
+A stale answer can be up to 1 day past its TTL. To change that, set another number of seconds, up to 7 days (604800). `0` turns stale answers off:
+
+```sh
+curl --user admin -X PUT --json '{"max_age": 259200}' $api/stale-answers
+```
+
+`DELETE` on the same address brings the default back. Stale answers come from the cache, so a restart or a full cache loses them, and a name that was not asked before gets SERVFAIL.
 
 ## Choose who may ask
 
@@ -439,7 +470,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -534,7 +565,7 @@ resource "cadastre_record_set" "nas" {
 }
 ```
 
-**Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path` and `mix_with_encrypted`. **Client access** takes `allowed_ranges`, whose order has no meaning:
+**Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path`, `mix_with_encrypted` and `only_for_rules`. **Client access** takes `allowed_ranges`, whose order has no meaning:
 
 ```hcl
 resource "cadastre_upstream" "quad9" {
@@ -550,6 +581,27 @@ resource "cadastre_client_access" "lab" {
 ```
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
+
+**Forwarding rules** take `domain` and `upstream_ids`, whose order has no meaning. **Stale answers** take `max_age`, and there is only one of those too:
+
+```hcl
+resource "cadastre_upstream" "tailscale" {
+  name           = "tailscale"
+  address        = "100.100.100.100"
+  only_for_rules = true
+}
+
+resource "cadastre_forwarding_rule" "tailnet" {
+  domain       = "ts.net"
+  upstream_ids = [cadastre_upstream.tailscale.id]
+}
+
+resource "cadastre_stale_answers" "lab" {
+  max_age = 259200
+}
+```
+
+OpenTofu deletes an upstream before it changes a rule that named it, and the node refuses that. To do both in one apply, first apply `create_before_destroy = true` in the upstream's `lifecycle` block. Otherwise take the upstream out of the rule in one apply and delete it in the next.
 
 **Audit retention** takes `max_age_days` and `max_size_mib`, both required. There is only one of it too, and deleting its block brings the [first limits](#see-who-changed-what) back:
 
@@ -657,6 +709,8 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_upstream.quad9 1-quad9
+tofu import cadastre_forwarding_rule.tailnet ts.net
+tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_network.lan lan
@@ -668,10 +722,10 @@ tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy, blocklist or token, or the domain of a forwarding rule, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens, logins or the audit history. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

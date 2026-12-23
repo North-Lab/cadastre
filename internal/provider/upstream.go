@@ -41,6 +41,7 @@ type upstreamModel struct {
 	TLSName          types.String `tfsdk:"tls_name"`
 	Path             types.String `tfsdk:"path"`
 	MixWithEncrypted types.Bool   `tfsdk:"mix_with_encrypted"`
+	OnlyForRules     types.Bool   `tfsdk:"only_for_rules"`
 	Takeover         types.Bool   `tfsdk:"takeover"`
 }
 
@@ -59,6 +60,7 @@ func (r *upstreamResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"tls_name":           schema.StringAttribute{Optional: true, Description: "The host name that the server's certificate must have. dot and doh need it, and plain does not take it."},
 			"path":               schema.StringAttribute{Optional: true, Description: "The path of the server's URL, for doh only. Left out, it is /dns-query."},
 			"mix_with_encrypted": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. The default is false."},
+			"only_for_rules":     schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: "Whether to ask this upstream only for the domains of forwarding rules that name it. Otherwise it is a default upstream, which is asked for every name that no rule covers. The default is false."},
 			"takeover":           takeoverAttribute(),
 		},
 	}
@@ -87,6 +89,7 @@ func (r *upstreamResource) ValidateConfig(ctx context.Context, req resource.Vali
 	reportInvalid(&resp.Diagnostics, settings.Upstream{
 		Name: config.Name.ValueString(), Address: config.Address.ValueString(), Protocol: wire.Protocol(config.Protocol.ValueString()),
 		TLSName: config.TLSName.ValueString(), Path: config.Path.ValueString(), MixWithEncrypted: config.MixWithEncrypted.ValueBool(),
+		OnlyForRules: config.OnlyForRules.ValueBool(),
 	}.Check())
 }
 
@@ -97,6 +100,7 @@ func (m upstreamModel) settings(context.Context, *diag.Diagnostics) client.Upstr
 	return client.UpstreamSettings{
 		Name: m.Name.ValueString(), Address: m.Address.ValueString(), Protocol: &protocol,
 		TlsName: m.TLSName.ValueStringPointer(), Path: m.Path.ValueStringPointer(), MixWithEncrypted: m.MixWithEncrypted.ValueBoolPointer(),
+		OnlyForRules: m.OnlyForRules.ValueBoolPointer(),
 	}
 }
 
@@ -105,6 +109,7 @@ func (m upstreamModel) showing(_ context.Context, u client.Upstream, _ *diag.Dia
 		ID: types.StringValue(u.Id), Name: types.StringValue(u.Name), Address: types.StringValue(u.Address),
 		Protocol: types.StringValue(string(wire.Plain)), TLSName: types.StringPointerValue(u.TlsName), Path: types.StringPointerValue(u.Path),
 		MixWithEncrypted: types.BoolValue(u.MixWithEncrypted != nil && *u.MixWithEncrypted),
+		OnlyForRules:     types.BoolValue(u.OnlyForRules != nil && *u.OnlyForRules),
 		Takeover:         m.Takeover,
 	}
 	if u.Protocol != nil {
