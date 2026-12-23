@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
@@ -51,7 +52,7 @@ func startJoinTarget(f *testing.F) *joinTarget {
 		f.Fatal(err)
 	}
 	target := &joinTarget{secrets: secrets, errors: fuzztest.NewErrors()}
-	target.node, err = Open(Options{DataDir: f.TempDir(), ID: "node-1", Secrets: secrets, Log: target.errors.Log(), Listener: listener})
+	target.node, err = Open(Options{DataDir: f.TempDir(), ID: "node-1", Secrets: secrets, Events: events.NewStream(), Log: target.errors.Log(), Listener: listener})
 	if err != nil {
 		f.Fatal(err)
 	}

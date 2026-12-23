@@ -29,7 +29,7 @@
 {"id":"u3","name":"router","address":"192.0.2.1","owner":{"kind":"api-token","name":"tofu"}},
 {"id":"u7","name":"tailscale","address":"100.100.100.100","only_for_rules":true,"owner":{"kind":"api-token","name":"tofu"}}],"forwarding_rules":[
 {"id":"r1","domain":"168.192.in-addr.arpa","upstream_ids":["u3"],"owner":{"kind":"emergency-admin","name":"admin"}},
-{"id":"r3","domain":"TS.net.","upstream_ids":["u7","u1"],"owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}},"stale_answers":{"max_age":0,"owner":{"kind":"emergency-admin","name":"admin"}},"audit_retention":{"max_age_days":31,"max_size_mib":2,"owner":{"kind":"api-token","name":"tofu"}}},
+{"id":"r3","domain":"TS.net.","upstream_ids":["u7","u1"],"owner":{"kind":"api-token","name":"tofu"}}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"],"owner":{"kind":"api-token","name":"tofu"}},"stale_answers":{"max_age":0,"owner":{"kind":"emergency-admin","name":"admin"}},"audit_retention":{"max_age_days":31,"max_size_mib":2,"owner":{"kind":"api-token","name":"tofu"}},"query_log":{"enabled":true,"owner":{"kind":"emergency-admin","name":"admin"}}},
 "networks":{"networks":[{"id":"n1","name":"home","address_range":"2001:DB8::/32","owner":{"kind":"api-token","name":"tofu"}}],"client_groups":[
 {"id":"g2","name":"free","address_ranges":["198.51.100.0/24"],"owner":{"kind":"api-token","name":"tofu"}},
 {"id":"g1","name":"tv","network_ids":["n1"],"address_ranges":["192.0.2.9/32"],"filtering_policy_id":"p1","owner":{"kind":"api-token","name":"tofu"}}

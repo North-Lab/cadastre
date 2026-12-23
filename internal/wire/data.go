@@ -192,6 +192,9 @@ func ParseMailbox(text string) (Mailbox, error) {
 	return Mailbox{strings.Join(labels, ".") + "."}, nil
 }
 
+// ZoneFileText writes the mailbox as one word in zone-file syntax.
+func (m Mailbox) ZoneFileText() string { return mailboxText(m.escaped) }
+
 type SOA struct {
 	PrimaryServer                               Name
 	Mailbox                                     Mailbox
@@ -203,6 +206,15 @@ func (s SOA) Data() Data {
 		Ns: string(s.PrimaryServer), Mbox: s.Mailbox.escaped,
 		Serial: s.Serial, Refresh: s.Refresh, Retry: s.Retry, Expire: s.Expire, Minttl: s.NegativeTTL,
 	}}}
+}
+
+// SOA returns the fields of an SOA.
+func (d Data) SOA() (SOA, bool) {
+	rr, ok := d.rr.(*dns.SOA)
+	if !ok {
+		return SOA{}, false
+	}
+	return SOA{Name(rr.Ns), Mailbox{rr.Mbox}, rr.Serial, rr.Refresh, rr.Retry, rr.Expire, rr.Minttl}, true
 }
 
 // FitInMessage reports whether the largest DNS message can hold all records.

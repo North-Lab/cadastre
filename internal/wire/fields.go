@@ -2,9 +2,13 @@ package wire
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/rdata"
+	"codeberg.org/miekg/dns/svcb"
 )
 
 const maxStringLength = 255
@@ -94,8 +98,7 @@ func (d Data) Format() (string, error) {
 		if !isMailbox {
 			return Name(text).ZoneFileText(), nil
 		}
-		// The library has already escaped the dots, and a mailbox has no other backslash.
-		return strings.ReplaceAll(Name(strings.ReplaceAll(text, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`), nil
+		return mailboxText(text), nil
 	})
 	text := textOf(rr)
 	read, err := ParseData(d.Type(), text)
@@ -106,6 +109,90 @@ func (d Data) Format() (string, error) {
 		return "", fmt.Errorf("a received %s value cannot be written in zone-file syntax", d.Type())
 	}
 	return text, nil
+}
+
+// mailboxText takes a mailbox from the library, which has escaped the dots. It
+// has no other backslash.
+func mailboxText(escaped string) string {
+	return strings.ReplaceAll(Name(strings.ReplaceAll(escaped, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`)
+}
+
+// Canonical writes a value so that two of one type have the same text if they
+// mean the same. One that Format cannot write is in the form for unknown types
+// (RFC 3597, section 5).
+func (d Data) Canonical() string {
+	canonical := canonicalForm(d.Type(), d.rr)
+	if d.Type().IsStored() {
+		if text, err := (Data{rr: canonical}).Format(); err == nil && text != "" {
+			return text
+		}
+	}
+	message, err := pack(canonical)
+	if err != nil {
+		// The library reads some values that end too early, but does not pack them.
+		return `\# (` + strings.TrimSpace("malformed "+canonical.Data().String()) + ")"
+	}
+	const rootAndFields = 1 + 10
+	data := message[dns.MsgPrefixSize+dns.MsgHeaderSize+rootAndFields:]
+	return strings.TrimSpace(fmt.Sprintf(`\# %d %x`, len(data), data))
+}
+
+// Hints returns the addresses that the parameters of an HTTPS or SVCB value have.
+func (d Data) Hints() []netip.Addr {
+	var hints []netip.Addr
+	if service := serviceOf(d.rr); service != nil {
+		for _, parameter := range service.Value {
+			switch parameter := parameter.(type) {
+			case *svcb.IPV4HINT:
+				hints = append(hints, parameter.Hint...)
+			case *svcb.IPV6HINT:
+				hints = append(hints, parameter.Hint...)
+			}
+		}
+	}
+	return hints
+}
+
+// WithoutChangingParameters leaves out what a content network changes all the time
+// in an HTTPS or SVCB value: the keys for an encrypted hello, and the hints except
+// those to keep. Other values stay as they are.
+func (d Data) WithoutChangingParameters(keepHint func(netip.Addr) bool) Data {
+	rr := d.rr.Clone()
+	service := serviceOf(rr)
+	if service == nil {
+		return d
+	}
+	withoutChanging := func(hints []netip.Addr) []netip.Addr {
+		return slices.DeleteFunc(hints, func(hint netip.Addr) bool { return !keepHint(hint) })
+	}
+	var kept []svcb.Pair
+	for _, parameter := range service.Value {
+		switch hints := parameter.(type) {
+		case *svcb.ECHCONFIG:
+			continue
+		case *svcb.IPV4HINT:
+			if hints.Hint = withoutChanging(hints.Hint); len(hints.Hint) == 0 {
+				continue
+			}
+		case *svcb.IPV6HINT:
+			if hints.Hint = withoutChanging(hints.Hint); len(hints.Hint) == 0 {
+				continue
+			}
+		}
+		kept = append(kept, parameter)
+	}
+	service.Value = kept
+	return Data{rr: rr, target: d.target}
+}
+
+func serviceOf(rr dns.RR) *rdata.SVCB {
+	switch rr := rr.(type) {
+	case *dns.HTTPS:
+		return &rr.SVCB.SVCB
+	case *dns.SVCB:
+		return &rr.SVCB
+	}
+	return nil
 }
 
 // textOf writes the strings that readCAA and readURI unescape by itself, because

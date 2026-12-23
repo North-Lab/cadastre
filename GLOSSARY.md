@@ -46,6 +46,28 @@ _Avoid_: backup, dump, export
 An address clients use for DNS that moves to a healthy **Node** when its holder stops answering.
 _Avoid_: VIP, floating IP, failover address
 
+### Watching it
+
+**Event**:
+One thing that happened in a **Node**, such as an answered query or a new **Audit entry**, told to the parts of that Node that watch it.
+_Avoid_: message, notification
+
+**Event stream**:
+All **Events** of one **Node** in their order, inside its process. It never waits for a **Consumer**, and is not kept.
+_Avoid_: event log, event bus, queue
+
+**Consumer**:
+A part of a **Node** that follows the **Event stream**, such as its metrics. One that is too slow loses **Events**.
+_Avoid_: subscriber, listener, handler
+
+**Query log**:
+The lines that a **Node** logs about each query, with who asked for what, while the **Cluster** has that turned on.
+_Avoid_: access log, query history
+
+**Reason**:
+How the answer to a query came about, such as from the cache or because the name is blocked.
+_Avoid_: source, status
+
 ### Names
 
 **Zone**:
@@ -199,3 +221,21 @@ _Avoid_: adlist, feed
 **Last good copy**:
 What a **Node** last downloaded and accepted of a **Blocklist**. The Node uses it until a better one arrives, and also after a restart. It is not **Replicated state**, so Nodes can have different ones for a while.
 _Avoid_: copy in use, stored copy, cached list
+
+### Replacing another server
+
+**Captured query**:
+A name and type that a client once asked another DNS server, as that server logged it.
+_Avoid_: log entry, sample
+
+**Replay**:
+Asking an old and a new DNS server the same **Captured queries**, and also about some **Special names**, to find the answers that would change.
+_Avoid_: comparison test, shadowing, mirroring
+
+**Accepted difference**:
+A difference between the two servers that someone knows about, so a **Replay** leaves it out of its report.
+_Avoid_: ignored, baseline, allowlist
+
+**Expected difference**:
+A difference that a **Replay** only counts, because it says nothing about the new server, such as another address of a content network. Nobody has to accept it.
+_Avoid_: noise, harmless difference

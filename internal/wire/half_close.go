@@ -55,11 +55,15 @@ type halfCloseConn struct {
 	// transferring lets a client have one zone transfer at a time.
 	transferring turns
 
-	mu      sync.Mutex
-	replies int
+	mu sync.Mutex
+	// settled is how many messages need no more waiting: those that have their last
+	// reply, and those that never get one.
+	settled int
 	// serving is how many messages have a handler at work, which will reply.
 	serving   int
 	transfers int
+	// broken is whether the connection has ended while replies can still be due.
+	broken bool
 }
 
 // turns is a lock that goes to whoever has waited longest. With a sync.Mutex, a zone
@@ -108,6 +112,9 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 	if c.queries.isBetween() {
 		c.waitForPlace()
 	}
+	if c.isBroken() {
+		return 0, net.ErrClosed
+	}
 	p = p[:min(len(p), c.queries.wanted())]
 	n, err := c.from.Read(p)
 	for n == 0 && errors.Is(err, os.ErrDeadlineExceeded) && c.isTransferring() {
@@ -116,7 +123,7 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 	}
 	c.queries.add(p[:n])
 	if errors.Is(err, io.EOF) {
-		c.waitForReplies()
+		c.waitUntilUnanswered(0)
 	}
 	return n, err
 }
@@ -133,51 +140,74 @@ func (c *halfCloseConn) serve() (end func()) {
 	return func() { count(-1) }
 }
 
-// waitForPlace forgets the messages that never get a reply, such as responses. The
-// library drops them without a word, but no message waits long for its handler.
+// startReply waits until no other reply is being packed or sent, or a client that does
+// not read would cost one packed reply for each query. The caller ends it.
+func (c *halfCloseConn) startReply() (end func()) {
+	c.replying.take()
+	return c.replying.leave
+}
+
 func (c *halfCloseConn) waitForPlace() {
 	if c.unanswered() < maxUnanswered {
 		return
 	}
-	for c.unanswered() >= maxUnanswered {
-		select {
-		case <-c.replied:
-		case <-time.After(replyTimeout):
-			c.forgetUnserved()
-		}
-	}
+	c.waitUntilUnanswered(maxUnanswered - 1)
 	// The library set the deadline before the wait.
 	c.Conn.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
 }
 
-func (c *halfCloseConn) waitForReplies() {
-	for c.unanswered() > 0 {
+// waitUntilUnanswered forgets the messages that never get a reply, such as responses. The
+// library drops them without a word, but no message waits long for its handler.
+func (c *halfCloseConn) waitUntilUnanswered(atMost int) {
+	for c.unanswered() > atMost && !c.isBroken() {
 		select {
 		case <-c.replied:
 		case <-time.After(replyTimeout):
 			c.forgetUnserved()
 		}
 	}
+}
+
+// Close is for the library, which calls it when it stops reading. That can be because
+// no query came for a while, with replies to earlier ones still due.
+func (c *halfCloseConn) Close() error {
+	c.waitUntilUnanswered(0)
+	return c.Conn.Close()
+}
+
+// breakOff closes the connection without waiting for replies.
+func (c *halfCloseConn) breakOff() {
+	c.mu.Lock()
+	c.broken = true
+	c.mu.Unlock()
+	c.Conn.Close()
+	c.wake()
+}
+
+func (c *halfCloseConn) isBroken() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.broken
 }
 
 // unanswered is for the goroutine that reads, as is forgetUnserved.
 func (c *halfCloseConn) unanswered() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.queries.complete - c.replies
+	return c.queries.complete - c.settled
 }
 
 func (c *halfCloseConn) forgetUnserved() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.replies = max(c.replies, c.queries.complete-c.serving)
+	c.settled = max(c.settled, c.queries.complete-c.serving)
 }
 
 // expectAnotherReply says that the next reply is not the last one to its query.
 func (c *halfCloseConn) expectAnotherReply() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.replies--
+	c.settled--
 }
 
 // Write is called once for each reply. After an error the client cannot tell
@@ -188,16 +218,21 @@ func (c *halfCloseConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	c.writing.leave()
 	if err != nil {
-		c.Conn.Close()
+		c.breakOff()
 	}
 	c.mu.Lock()
-	c.replies++
+	c.settled++
 	c.mu.Unlock()
+	c.wake()
+	return n, err
+}
+
+// wake lets waitUntilUnanswered look again.
+func (c *halfCloseConn) wake() {
 	select {
 	case c.replied <- struct{}{}:
 	default:
 	}
-	return n, err
 }
 
 // frameCounter counts the messages in a TCP stream, each of which has its

@@ -389,6 +389,7 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	config.Set("dns.listen", []string{host + ":0"})
+	config.Set("metrics.listen", []string{host + ":0"})
 	nodes := []*harness.Node{harness.Start(t, config)}
 	nodes = append(nodes, harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), nodes[0]))
 	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
@@ -399,6 +400,10 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 			return fmt.Errorf("status %+v, want two nodes and no leader", s)
 		}
 		return nil
+	})
+	requireMetrics(t, nodes[0], map[string]float64{
+		"cadastre_raft_has_leader": 0, `cadastre_raft_state{state="leader"}`: 0, "cadastre_cluster_nodes": 2,
+		"cadastre_node_ready": 1, "cadastre_replicated_state_stopped": 0,
 	})
 	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
 	requireStatus(t, "health", http.StatusOK, "")(health, err)
@@ -411,10 +416,13 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 
 	// After a start it cannot tell which changes on its disk are committed.
 	// It logs where it answers DNS only once it does, so it has to keep that address.
-	dns := nodes[0].DNSAddresses
+	dns, metrics := nodes[0].DNSAddresses, nodes[0].MetricsAddresses
 	config.Set("dns.listen", dns)
+	config.Set("metrics.listen", metrics)
 	nodes[0].Stop()
 	nodes[0].StartUnready()
+	nodes[0].MetricsAddresses = metrics
+	requireMetrics(t, nodes[0], map[string]float64{"cadastre_node_ready": 0, "cadastre_raft_has_leader": 0})
 	zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
 	requireStatus(t, "zones of a node that has not loaded its state", http.StatusServiceUnavailable, "")(zones, err)
 	unchecked, err := nodes[0].Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())

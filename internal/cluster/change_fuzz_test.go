@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
@@ -35,7 +36,7 @@ func FuzzChangeFromAnotherNode(f *testing.F) {
 	errors := fuzztest.NewErrors()
 	restored := func(t *testing.T, from []byte) *replicatedState {
 		t.Helper()
-		state := newReplicatedState(errors.Log())
+		state := newReplicatedState(events.NewStream(), errors.Log())
 		if err := state.Restore(io.NopCloser(bytes.NewReader(from))); err != nil {
 			t.Fatalf("the snapshot cannot be read: %v", err)
 		}

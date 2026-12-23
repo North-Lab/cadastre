@@ -24,6 +24,8 @@ const (
 	TypeDNAME = Type(dns.TypeDNAME)
 	TypeDS    = Type(dns.TypeDS)
 	TypeCAA   = Type(dns.TypeCAA)
+	TypeSVCB  = Type(dns.TypeSVCB)
+	TypeHTTPS = Type(dns.TypeHTTPS)
 	TypeRRSIG = Type(dns.TypeRRSIG)
 	TypeNSEC  = Type(dns.TypeNSEC)
 	TypeNSEC3 = Type(dns.TypeNSEC3)

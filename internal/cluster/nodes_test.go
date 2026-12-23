@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/sealed"
@@ -167,7 +168,7 @@ func TestNodeMakesNoChangeBeforeItIsReady(t *testing.T) {
 func TestStateStopsAtASnapshotItCannotRead(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
-	state := newReplicatedState(slog.New(slog.NewTextHandler(&logged, nil)))
+	state := newReplicatedState(events.NewStream(), slog.New(slog.NewTextHandler(&logged, nil)))
 	for _, snapshot := range []string{`{"future":true}`, `{"zones":[{"zone":{"id":"z","name":""}}]}`} {
 		if err := state.Restore(io.NopCloser(strings.NewReader(snapshot))); err == nil || state.unreadable() == nil {
 			t.Errorf("after the snapshot %s, with the error %v, the state goes on", snapshot, err)

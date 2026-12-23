@@ -11,7 +11,7 @@ const blockedTTL = 10
 var (
 	zeroIPv4 = wire.Must(wire.ParseData(wire.TypeA, "0.0.0.0"))
 	zeroIPv6 = wire.Must(wire.ParseData(wire.TypeAAAA, "::"))
-	nobody   = wire.Must(wire.ParseMailbox("nobody.invalid."))
+	nobody   = wire.Must(wire.ParseMailbox(filtering.BlockedMailbox))
 )
 
 // filtered asks elsewhere, unless the rules block the name or what the CNAMEs in
@@ -48,7 +48,7 @@ func filtered(q wire.Query, rules *filtering.Rules, downloads filtering.Download
 }
 
 func blocked(q wire.Query, rules *filtering.Rules) wire.Response {
-	var response wire.Response
+	response := wire.Response{Reason: Blocked}
 	switch {
 	case rules.Answer == filtering.NXDOMAIN:
 		// A name error would also deny the allowed names below this one (RFC 8020).

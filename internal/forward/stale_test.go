@@ -212,7 +212,7 @@ func TestUpstreamThatWorksIsWaitedForWhileAnotherIsOutOfUse(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		return withTTL(77)(q)
 	})
-	both := append(a.settings.Servers(), second)
+	both := []wire.Server{a.settings.Servers()[0].Server, second}
 	settings := testSettings{defaults: func() []wire.Server { return both }, maxStale: time.Hour}
 	a.settings, a.upstreams.settings = settings, settings
 	requireAnswer(t, a, "lost.example.")
