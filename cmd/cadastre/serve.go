@@ -56,6 +56,21 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		return fmt.Errorf("api.certificate_file and api.private_key_file: %w", err)
 	}
 
+	// A start that fails here must not leave a cluster behind in data_dir.
+	var listeners []net.Listener
+	defer func() {
+		for _, listener := range listeners {
+			listener.Close()
+		}
+	}()
+	for _, address := range settings.API.Listen {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return fmt.Errorf("api.listen: %w", err)
+		}
+		listeners = append(listeners, listener)
+	}
+
 	node, err := cluster.Open(settings.DataDir, settings.Node.ID, log)
 	if err != nil {
 		return err
@@ -71,12 +86,8 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
 	}
 	defer server.Close()
-	stopped := make(chan error, len(settings.API.Listen))
-	for _, address := range settings.API.Listen {
-		listener, err := net.Listen("tcp", address)
-		if err != nil {
-			return fmt.Errorf("api.listen: %w", err)
-		}
+	stopped := make(chan error, len(listeners))
+	for _, listener := range listeners {
 		log.Info("API listening", "address", listener.Addr().String())
 		go func() { stopped <- server.ServeTLS(listener, "", "") }()
 	}

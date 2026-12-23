@@ -122,3 +122,16 @@ func TestAPIAnswersOnEveryListenAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthCanBeProbedWithHEAD(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	response, err := node.HTTPClient().Head(node.URL() + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status %s", response.Status)
+	}
+}

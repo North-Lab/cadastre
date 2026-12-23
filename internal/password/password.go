@@ -4,6 +4,7 @@ package password
 import (
 	"errors"
 	"fmt"
+	"regexp"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -14,6 +15,8 @@ const (
 	// maxLength is where bcrypt stops reading a password.
 	maxLength = 72
 )
+
+var bcryptHash = regexp.MustCompile(`^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$`)
 
 func Hash(password []byte) (string, error) {
 	if len(password) == 0 {
@@ -27,10 +30,11 @@ func Hash(password []byte) (string, error) {
 }
 
 // CheckHash reports whether hash is usable. Its error never quotes the hash,
-// which may be a password put there by mistake; bcrypt's own errors do.
+// which may be a password put there by mistake; bcrypt's own errors do. Nor
+// does bcrypt notice a truncated hash.
 func CheckHash(hash string) error {
 	found, err := bcrypt.Cost([]byte(hash))
-	if err != nil {
+	if err != nil || !bcryptHash.MatchString(hash) {
 		return errors.New("not a bcrypt hash; make one with `cadastre hash-password`")
 	}
 	if found < minCost {

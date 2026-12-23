@@ -26,7 +26,7 @@ const (
 	AdminPassword = "correct horse battery staple"
 )
 
-// Config is a bootstrap file and the files it points to, valid until a test
+// Config is a Bootstrap file and the files it points to, valid until a test
 // changes it.
 type Config struct {
 	Dir      string
@@ -88,7 +88,6 @@ func (c *Config) locate(name string) (map[string]any, string) {
 	return table, key
 }
 
-// Write saves the bootstrap file and returns its path.
 func (c *Config) Write(t testing.TB) string {
 	t.Helper()
 	var b bytes.Buffer

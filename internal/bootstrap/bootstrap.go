@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -75,12 +76,13 @@ func Load(path string) (*File, error) {
 	return &f, nil
 }
 
+// checkPath does not quote the path, which may be a secret put there by mistake.
 func checkPath(path string) error {
 	if path == "" {
 		return errors.New("required")
 	}
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%q is not an absolute path", path)
+		return errors.New("not an absolute path")
 	}
 	return nil
 }
@@ -135,5 +137,9 @@ func readFile(path string) (string, error) {
 		return "", err
 	}
 	content, err := os.ReadFile(path)
+	var pathError *fs.PathError
+	if errors.As(err, &pathError) {
+		err = pathError.Err
+	}
 	return strings.TrimSpace(string(content)), err
 }

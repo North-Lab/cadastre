@@ -10,19 +10,27 @@ import (
 )
 
 const (
-	emergencyAdminUser = "admin"
+	emergencyAdminUser   = "admin"
+	emergencyAdminScheme = "emergencyAdmin"
 	// Checking a password is slow on purpose. This keeps strangers' guesses
 	// from taking every CPU away from DNS.
 	concurrentPasswordChecks = 1
 )
 
+// publicPaths can be read without credentials.
+type publicPaths map[string]bool
+
+func (p publicPaths) allow(r *http.Request) bool {
+	return p[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+}
+
 type authenticator struct {
 	emergencyAdminHash string
-	public             map[string]bool
+	public             publicPaths
 	checks             chan struct{}
 }
 
-func newAuthenticator(emergencyAdminHash string, public map[string]bool) *authenticator {
+func newAuthenticator(emergencyAdminHash string, public publicPaths) *authenticator {
 	return &authenticator{emergencyAdminHash, public, make(chan struct{}, concurrentPasswordChecks)}
 }
 
@@ -30,7 +38,7 @@ func newAuthenticator(emergencyAdminHash string, public map[string]bool) *authen
 // new operation cannot be left open by mistake.
 func (a *authenticator) require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.public[r.Method+" "+r.URL.Path] || a.isEmergencyAdmin(r) {
+		if a.public.allow(r) || a.isEmergencyAdmin(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

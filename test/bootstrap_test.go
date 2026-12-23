@@ -60,6 +60,9 @@ func TestInvalidBootstrapFileStopsTheStartNamingTheSetting(t *testing.T) {
 		"no admin hash file":          {remove("admin.hash"), "emergency_admin.password_hash_file"},
 		"password instead of a hash":  {write("admin.hash", secret), "emergency_admin.password_hash_file"},
 		"weak admin hash":             {write("admin.hash", "$2a$04$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNzy"), "emergency_admin.password_hash_file"},
+		"truncated admin hash":        {write("admin.hash", "$2a$12$zVHmKQtGGQob.b/Nc7l9NO8UlrYcW05FiuCj/SxsFO/ZtiN9.mNz"), "emergency_admin.password_hash_file"},
+		"secret instead of its file":  {set("encryption_key_file", secret), "encryption_key_file"},
+		"secret that looks absolute":  {set("encryption_key_file", "/"+secret), "encryption_key_file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -142,4 +145,17 @@ func TestDataDirectoryServesOneProcess(t *testing.T) {
 	if result.Code != 1 || !strings.Contains(result.Stderr, "data_dir") || !strings.Contains(result.Stderr, "in use") {
 		t.Fatalf("exit code %d, stderr:\n%s", result.Code, result.Stderr)
 	}
+}
+
+func TestFailedFirstStartDoesNotFixTheNodeID(t *testing.T) {
+	t.Parallel()
+	config := harness.NewConfig(t)
+	config.Set("api.listen", []string{"192.0.2.1:0"})
+	if result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t)); result.Code != 1 {
+		t.Fatalf("exit code %d, stderr:\n%s", result.Code, result.Stderr)
+	}
+
+	config.Set("api.listen", []string{"127.0.0.1:0"})
+	config.Set("node.id", "node-2")
+	harness.Start(t, config)
 }

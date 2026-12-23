@@ -12,9 +12,8 @@ import (
 )
 
 type Options struct {
-	Node    *cluster.Node
-	Version string
-	// EmergencyAdminHash is the emergency admin's password hash.
+	Node               *cluster.Node
+	Version            string
 	EmergencyAdminHash string
 }
 
@@ -32,21 +31,20 @@ func Document() ([]byte, error) {
 	return api.OpenAPI().YAML()
 }
 
-func register(mux *http.ServeMux, options Options) (huma.API, map[string]bool) {
+func register(mux *http.ServeMux, options Options) (huma.API, publicPaths) {
 	config := huma.DefaultConfig("Cadastre", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	// The default hook adds a $schema field to every body, so a read would not
 	// return exactly what was written (ADR 0006).
 	config.CreateHooks = nil
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		"emergencyAdmin": {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `admin`."},
+		emergencyAdminScheme: {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `" + emergencyAdminUser + "`."},
 	}
 	api := humago.New(mux, config)
-	public := map[string]bool{}
+	public := publicPaths{}
 
 	registerPublic(api, public, huma.Operation{
 		OperationID: "get-health",
-		Method:      http.MethodGet,
 		Path:        "/v1/health",
 		Summary:     "Whether the node is working",
 		Description: "Answers 503 while the node knows of no leader.",
@@ -60,7 +58,6 @@ func register(mux *http.ServeMux, options Options) (huma.API, map[string]bool) {
 
 	registerPublic(api, public, huma.Operation{
 		OperationID: "get-version",
-		Method:      http.MethodGet,
 		Path:        "/v1/version",
 		Summary:     "The version of Cadastre the node runs",
 	}, func(context.Context, *struct{}) (*body[Version], error) {
@@ -107,13 +104,15 @@ func newStatus(s cluster.Status) Status {
 	return status
 }
 
-func registerPublic[I, O any](api huma.API, public map[string]bool, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	public[operation.Method+" "+operation.Path] = true
+// registerPublic adds a GET operation that needs no credentials.
+func registerPublic[I, O any](api huma.API, public publicPaths, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	operation.Method = http.MethodGet
+	public[operation.Path] = true
 	huma.Register(api, operation, handler)
 }
 
 func registerProtected[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Security = []map[string][]string{{"emergencyAdmin": {}}}
+	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}}
 	operation.Errors = append(operation.Errors, http.StatusUnauthorized)
 	huma.Register(api, operation, handler)
 }

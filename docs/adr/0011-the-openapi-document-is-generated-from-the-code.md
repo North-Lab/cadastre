@@ -13,7 +13,7 @@ supersedes: []
 
 ADR 0006 wants a committed OpenAPI document, a Go client generated from it, and no difference between document and code. The API is written with `huma` on the standard library's router. Huma derives the document from the Go types and operations, and checks requests against the same types. `go generate ./...` writes `api/openapi.yaml`, then `oapi-codegen` generates `internal/client` from that file. The `generated` check fails when either is out of date.
 
-Each operation is registered as public or protected. That choice sets both what the document says and what the server enforces, and the server refuses any request that is not for a public operation.
+Each operation is registered as public or protected. That choice sets both what the document says and what the server enforces, and the server refuses a request without valid credentials unless it is for a public operation.
 
 ## Considered options
 

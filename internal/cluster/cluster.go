@@ -23,14 +23,12 @@ const (
 	snapshotsRetained = 2
 )
 
-// Node is this process's member of the cluster.
 type Node struct {
 	id    raft.ServerID
 	raft  *raft.Raft
 	store *raftboltdb.BoltStore
 }
 
-// Status is what the cluster looks like from this node.
 type Status struct {
 	NodeID string
 	// LeaderID is empty while the cluster has no leader.
@@ -97,11 +95,11 @@ func startRaft(dataDir string, id raft.ServerID, store *raftboltdb.BoltStore, lo
 }
 
 func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
-	members := r.GetConfiguration()
-	if err := members.Error(); err != nil {
+	configuration := r.GetConfiguration()
+	if err := configuration.Error(); err != nil {
 		return err
 	}
-	servers := members.Configuration().Servers
+	servers := configuration.Configuration().Servers
 	if len(servers) == 0 {
 		return fmt.Errorf("data_dir: the first start in %s did not finish; empty the directory and start again", dataDir)
 	}
@@ -113,7 +111,6 @@ func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
 	return fmt.Errorf("node.id: %s belongs to node %q, not %q", dataDir, servers[0].ID, id)
 }
 
-// WaitForLeader returns once the cluster has a leader.
 func (n *Node) WaitForLeader(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
@@ -135,8 +132,8 @@ func (n *Node) WaitForLeader(ctx context.Context) error {
 func (n *Node) Status() Status {
 	_, leader := n.raft.LeaderWithID()
 	status := Status{NodeID: string(n.id), LeaderID: string(leader)}
-	members := n.raft.GetConfiguration()
-	for _, server := range members.Configuration().Servers {
+	configuration := n.raft.GetConfiguration()
+	for _, server := range configuration.Configuration().Servers {
 		status.NodeIDs = append(status.NodeIDs, string(server.ID))
 	}
 	return status

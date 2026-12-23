@@ -25,8 +25,11 @@ import (
 	"github.com/North-Lab/cadastre/internal/client"
 )
 
-// deadline only bounds a hung process. No test waits for it when things work.
-const deadline = 30 * time.Second
+// These only bound a hung process. No test waits for them when things work.
+const (
+	deadline     = 30 * time.Second
+	exitDeadline = 15 * time.Second
+)
 
 var binary string
 
@@ -57,10 +60,9 @@ type Result struct {
 	Stderr string
 }
 
-// Run runs the binary until it exits by itself.
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdin = strings.NewReader(stdin)
@@ -68,7 +70,7 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("cadastre %s was still running after %s\n%s", strings.Join(args, " "), deadline, stderr.String())
+		t.Fatalf("cadastre %s was still running after %s\n%s", strings.Join(args, " "), exitDeadline, stderr.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
@@ -80,13 +82,11 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 // Command returns the binary's command for tests that need more control than Run gives.
 func Command(args ...string) *exec.Cmd { return exec.Command(binary, args...) }
 
-// Node is one running cadastre process.
 type Node struct {
 	Config *Config
-	// Addresses are where the API listens, as host:port. They change on a restart.
+	// Addresses change on a restart, because tests listen on port 0.
 	Addresses []string
-	// Address is the first of Addresses.
-	Address string
+	Address   string
 
 	t      testing.TB
 	cmd    *exec.Cmd
@@ -171,7 +171,6 @@ func (n *Node) Stop() {
 	}
 }
 
-// Restart stops the node and starts it again on the same data directory.
 func (n *Node) Restart() {
 	n.t.Helper()
 	n.Stop()
@@ -186,7 +185,6 @@ func (n *Node) kill() {
 	<-n.exited
 }
 
-// URL is the base URL of the API.
 func (n *Node) URL() string { return "https://" + n.Address }
 
 // HTTPClient trusts the certificate the node's bootstrap file names now, and
