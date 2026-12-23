@@ -72,9 +72,9 @@ type Keeper struct {
 	// taking is held while a snapshot is written, because all use one temporary file.
 	taking sync.Mutex
 
-	mu        sync.Mutex
-	lastError string
-	retryAt   time.Time
+	mu      sync.Mutex
+	status  Status
+	retryAt time.Time
 }
 
 func New(options Options) *Keeper { return &Keeper{Options: options, now: time.Now} }
@@ -181,11 +181,19 @@ func (k *Keeper) List() ([]Snapshot, error) {
 	return found, nil
 }
 
-// LastError says why the last scheduled snapshot failed. It is empty if that did not.
-func (k *Keeper) LastError() string {
+// Status says how the schedule goes.
+type Status struct {
+	// LastError says why the last scheduled snapshot failed. It is empty if that did not.
+	LastError string
+	// LatestScheduled is zero while there is no scheduled snapshot.
+	LatestScheduled time.Time
+}
+
+// Status does not touch the directory, which can be on a disk that hangs.
+func (k *Keeper) Status() Status {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.lastError
+	return k.status
 }
 
 // Run takes the scheduled snapshots until the context ends.
@@ -220,14 +228,20 @@ func (k *Keeper) follow(schedule settings.SnapshotSchedule) {
 		return
 	}
 	earlier, err := k.scheduled()
-	if err == nil && !isDue(earlier, now, schedule.Interval()) {
+	if err != nil {
+		k.report(err)
 		return
 	}
-	if err == nil {
-		_, err = k.take(Scheduled)
+	latest := latestUntil(now, earlier)
+	k.setLatest(latest)
+	if !latest.IsZero() && now.Sub(latest) < schedule.Interval() {
+		k.report(nil)
+		return
 	}
+	taken, err := k.take(Scheduled)
 	k.report(err)
 	if err == nil {
+		k.setLatest(taken.TakenAt)
 		k.prune(earlier, schedule.Keep-1)
 	}
 }
@@ -237,18 +251,29 @@ func (k *Keeper) scheduled() ([]Snapshot, error) {
 	return slices.DeleteFunc(all, func(s Snapshot) bool { return s.Reason != Scheduled }), err
 }
 
-// isDue ignores a snapshot from the future. The clock was wrong then, and waiting for
-// that time could take years.
-func isDue(earlier []Snapshot, now time.Time, interval time.Duration) bool {
-	return !slices.ContainsFunc(earlier, func(s Snapshot) bool { return !s.TakenAt.After(now) && now.Sub(s.TakenAt) < interval })
+// latestUntil ignores a snapshot from the future. The clock was wrong then, and waiting
+// for that time could take years.
+func latestUntil(now time.Time, latestFirst []Snapshot) time.Time {
+	for _, s := range latestFirst {
+		if !s.TakenAt.After(now) {
+			return s.TakenAt
+		}
+	}
+	return time.Time{}
+}
+
+func (k *Keeper) setLatest(at time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.status.LatestScheduled = at
 }
 
 func (k *Keeper) report(err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.lastError, k.retryAt = "", time.Time{}
+	k.status.LastError, k.retryAt = "", time.Time{}
 	if err != nil {
-		k.lastError, k.retryAt = err.Error(), k.now().Add(retryDelay)
+		k.status.LastError, k.retryAt = err.Error(), k.now().Add(retryDelay)
 		k.Log.Error("a scheduled snapshot failed", "error", err, "next_try", k.retryAt.UTC())
 	}
 }

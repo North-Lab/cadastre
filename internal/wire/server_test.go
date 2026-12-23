@@ -40,9 +40,12 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	ctx, stop := context.WithCancel(t.Context())
-	served := make(chan error, 1)
+	served, answered := make(chan error, 1), make(chan Answered, 1)
 	go func() {
-		served <- listener.Serve(ctx, Handlers{Query: func(Query) Response { return Response{Answer: tooLarge} }}, slog.New(slog.NewTextHandler(&logged, nil)))
+		served <- listener.Serve(ctx, Handlers{
+			Query:    func(Query) Response { return Response{Answer: tooLarge, Reason: "local"} },
+			Answered: func(a Answered) { answered <- a },
+		}, slog.New(slog.NewTextHandler(&logged, nil)))
 	}()
 
 	connection, err := net.Dial("tcp", listener.Addr())
@@ -61,6 +64,9 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	}
 	if code := response[5] & 0xF; code != dns.RcodeServerFailure {
 		t.Errorf("code %d, want SERVFAIL", code)
+	}
+	if got := <-answered; got.Code != ServerFailure || got.Reason != Unpackable || got.Name != "big.example." {
+		t.Errorf("the query is reported as %+v, want SERVFAIL and %s", got, Unpackable)
 	}
 	stop()
 	if err := <-served; err != nil {

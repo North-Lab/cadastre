@@ -57,20 +57,20 @@ func TestScheduleFollowsTheClock(t *testing.T) {
 
 	from.err = errors.New("the disk is full")
 	at(18*h, 12*h, 6*h)
-	if k.LastError() != "the disk is full" {
-		t.Errorf("the error is %q", k.LastError())
+	if k.Status().LastError != "the disk is full" {
+		t.Errorf("the error is %q", k.Status().LastError)
 	}
 	if files, err := os.ReadDir(k.Directory); err != nil || len(files) != 2 {
 		t.Errorf("a failed snapshot left %v, %v", files, err)
 	}
 	from.err = nil
 	at(18*h+time.Minute, 12*h, 6*h)
-	if k.LastError() == "" {
+	if k.Status().LastError == "" {
 		t.Error("the error was forgotten before the next try")
 	}
 	at(18*h+retryDelay, 18*h+retryDelay, 12*h)
-	if k.LastError() != "" {
-		t.Errorf("after a success the error is %q", k.LastError())
+	if k.Status().LastError != "" {
+		t.Errorf("after a success the error is %q", k.Status().LastError)
 	}
 
 	// The clock was ahead until now.

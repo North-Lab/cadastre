@@ -70,21 +70,24 @@ func TestQuestionsOfARuleLeaveTheStateOfTheDefaultUpstreamsAlone(t *testing.T) {
 
 func TestCacheHasAPartitionForEachRuleAndItsUpstreams(t *testing.T) {
 	t.Parallel()
-	server := wire.Server{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "a.example"}
-	other := server
-	other.TLSName = "b.example"
+	server := wire.NamedServer{Name: "a", Server: wire.Server{Address: netip.MustParseAddrPort("192.0.2.1:853"), Protocol: wire.DoT, TLSName: "a.example"}}
+	other, renamed := server, server
+	other.TLSName, renamed.Name = "b.example", "b"
 	seen := map[string]bool{}
 	for _, r := range []route{
-		{"ts.net.", []wire.Server{server}}, {"ts.net.", []wire.Server{other}}, {"ts.net.", []wire.Server{server, other}},
-		{"lab.ts.net.", []wire.Server{server}}, {"", []wire.Server{server}},
+		{"ts.net.", []wire.NamedServer{server}}, {"ts.net.", []wire.NamedServer{other}}, {"ts.net.", []wire.NamedServer{server, other}},
+		{"lab.ts.net.", []wire.NamedServer{server}}, {"", []wire.NamedServer{server}},
 	} {
 		if seen[r.partition()] {
 			t.Errorf("%+v shares the partition %q", r, r.partition())
 		}
 		seen[r.partition()] = true
 	}
-	if (route{"", []wire.Server{server}}).partition() != (route{"", []wire.Server{other}}).partition() {
+	if (route{"", []wire.NamedServer{server}}).partition() != (route{"", []wire.NamedServer{other}}).partition() {
 		t.Error("other default upstreams get another partition")
+	}
+	if (route{"ts.net.", []wire.NamedServer{server}}).partition() != (route{"ts.net.", []wire.NamedServer{renamed}}).partition() {
+		t.Error("another name for the same upstream gives another partition")
 	}
 }
 

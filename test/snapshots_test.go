@@ -75,7 +75,7 @@ func everything(t *testing.T, node *harness.Node, token, zoneID string) map[stri
 	t.Helper()
 	shown := map[string]string{}
 	for _, path := range []string{
-		"zones", "zones/" + zoneID + "/record-sets", "upstreams", "forwarding-rules", "stale-answers", "client-access", "audit-retention",
+		"zones", "zones/" + zoneID + "/record-sets", "upstreams", "forwarding-rules", "stale-answers", "client-access", "audit-retention", "query-log",
 		"snapshot-schedule", "networks", "client-groups", "filtering-policies", "default-filtering-policy", "blocklists", "api-tokens", "update-keys", "identity-provider",
 		"audit-history?limit=1000",
 	} {
@@ -277,6 +277,8 @@ func TestScheduledSnapshotsReplaceTheOldestOnes(t *testing.T) {
 	if list.Snapshots[0].TakenAt.Year() < 2026 || !strings.Contains(list.Snapshots[6].Name, "20200104") || list.LastError != nil {
 		t.Errorf("the snapshots are %s", describe(list))
 	}
+	scheduled := list.Snapshots[0].TakenAt.Unix()
+	requireMetrics(t, node, map[string]float64{"cadastre_snapshot_failed": 0, "cadastre_snapshot_scheduled_timestamp_seconds": float64(scheduled)})
 	for _, name := range others {
 		if _, err := os.Stat(config.Path(name)); err != nil {
 			t.Error(err)
@@ -296,6 +298,10 @@ func TestFailedSnapshotIsReported(t *testing.T) {
 	config.Set("snapshots.directory", config.Path("file/snapshots"))
 	node := harness.Start(t, config)
 	node.RequireLogged("a scheduled snapshot failed")
+	requireMetrics(t, node, map[string]float64{"cadastre_snapshot_failed": 1})
+	if _, found := metric(t, scrape(t, node), "cadastre_snapshot_scheduled_timestamp_seconds"); found {
+		t.Error("the metrics show a scheduled snapshot, but there is none")
+	}
 	if got, err := node.AdminClient().ListSnapshotsWithResponse(t.Context()); err != nil || got.StatusCode() != http.StatusInternalServerError {
 		t.Errorf("listing them answered %s, %v", got.Status(), err)
 	}
@@ -306,12 +312,16 @@ func TestFailedSnapshotIsReported(t *testing.T) {
 	config.Set("snapshots.directory", config.Path("snapshots"))
 	node.Restart()
 	node.RequireLogged("a snapshot was taken")
+	requireMetrics(t, node, map[string]float64{"cadastre_snapshot_failed": 0})
 }
 
 func TestNodeWithoutADirectoryTakesNoSnapshots(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	node.RequireLogged("takes no snapshots")
+	if _, found := metric(t, scrape(t, node), "cadastre_snapshot_failed"); found {
+		t.Error("the metrics tell of snapshots")
+	}
 	response, err := node.AdminClient().TakeSnapshotWithResponse(t.Context())
 	requireStatus(t, "taking a snapshot", http.StatusConflict, "snapshots.directory")(response, err)
 	if got := listSnapshots(t, node); len(got.Snapshots) != 0 || got.NodeId != "node-1" {

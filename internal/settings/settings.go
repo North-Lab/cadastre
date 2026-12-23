@@ -1,7 +1,9 @@
 // Package settings holds which upstreams a cluster asks for names it does not
 // hold, how long it may use their answers, which clients may ask it anything,
-// how much audit history it keeps, and when it takes snapshots. It is part of the replicated state, so the
-// same changes in the same order give the same settings on every node.
+// how much audit history it keeps, whether it logs queries, and when it takes
+// snapshots. It is part of the
+// replicated state, so the same changes in the same order give the same settings
+// on every node.
 package settings
 
 import (
@@ -87,8 +89,9 @@ type Reader interface {
 	StaleAnswers() StaleAnswers
 	AuditRetention() AuditRetention
 	SnapshotSchedule() SnapshotSchedule
-	Route(name wire.Name) (domain wire.Name, servers []wire.Server)
-	Servers() []wire.Server
+	QueryLog() QueryLog
+	Route(name wire.Name) (domain wire.Name, servers []wire.NamedServer)
+	Servers() []wire.NamedServer
 	MaxStaleAge() time.Duration
 	Allows(client netip.Addr) bool
 }
@@ -106,6 +109,7 @@ type Store struct {
 	allowed   []netip.Prefix
 	stale     singleton[StaleAnswers]
 	retention singleton[AuditRetention]
+	queryLog  singleton[QueryLog]
 	schedule  singleton[SnapshotSchedule]
 }
 
@@ -114,6 +118,7 @@ func NewStore() *Store {
 		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
 		stale:     singleton[StaleAnswers]{name: "the setting for stale answers", defaults: defaultStaleAnswers},
 		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
+		queryLog:  singleton[QueryLog]{name: "the setting for the query log", defaults: defaultQueryLog},
 		schedule:  singleton[SnapshotSchedule]{name: "the snapshot schedule", defaults: defaultSnapshotSchedule},
 	}
 	if err := s.changeAccess(func(*singleton[ClientAccess]) error { return nil }); err != nil {
@@ -154,13 +159,14 @@ type Snapshot struct {
 	ClientAccess     *ClientAccess     `json:"client_access,omitempty"`
 	StaleAnswers     *StaleAnswers     `json:"stale_answers,omitempty"`
 	AuditRetention   *AuditRetention   `json:"audit_retention,omitempty"`
+	QueryLog         *QueryLog         `json:"query_log,omitempty"`
 	SnapshotSchedule *SnapshotSchedule `json:"snapshot_schedule,omitempty"`
 }
 
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), slices.Clone(s.rules), s.access.set, s.stale.set, s.retention.set, s.schedule.set}
+	return Snapshot{append([]Upstream{}, s.upstreams...), slices.Clone(s.rules), s.access.set, s.stale.set, s.retention.set, s.queryLog.set, s.schedule.set}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -200,6 +206,11 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 			return nil, fmt.Errorf("audit retention: %w", err)
 		}
 	}
+	if snapshot.QueryLog != nil {
+		if _, err := restored.queryLog.create(*snapshot.QueryLog); err != nil {
+			return nil, fmt.Errorf("query log: %w", err)
+		}
+	}
 	if snapshot.SnapshotSchedule != nil {
 		if _, err := restored.schedule.create(*snapshot.SnapshotSchedule); err != nil {
 			return nil, fmt.Errorf("the snapshot schedule: %w", err)
@@ -210,7 +221,8 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		defer s.mu.Unlock()
 		s.upstreams, s.rules, s.routes = restored.upstreams, restored.rules, restored.routes
 		s.access, s.allowed = restored.access, restored.allowed
-		s.stale, s.retention, s.schedule = restored.stale, restored.retention, restored.schedule
+		s.stale, s.retention, s.queryLog = restored.stale, restored.retention, restored.queryLog
+		s.schedule = restored.schedule
 	}, nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/sealed"
 )
@@ -42,7 +43,7 @@ type RestoreOptions struct {
 // The new cluster has no roster, join tokens or certificate authority. Its first join
 // token makes another authority, so no node of the old cluster can connect to it.
 func Restore(options RestoreOptions, from io.Reader) error {
-	state := newReplicatedState(slog.New(slog.DiscardHandler))
+	state := newReplicatedState(events.NewStream(), slog.New(slog.DiscardHandler))
 	if err := state.restore(io.NopCloser(from)); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}

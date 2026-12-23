@@ -203,6 +203,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	}
 	rule := createRule(t, node, "TS.net", client.Upstream{Id: plain}).Id
 	requireStatus(t, "setting stale answers", http.StatusCreated, "")(admin.CreateStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
+	requireStatus(t, "setting the query log", http.StatusCreated, "")(admin.CreateQueryLogWithResponse(ctx, client.QueryLogSettings{}))
+	requireStatus(t, "setting the snapshot schedule", http.StatusCreated, "")(admin.CreateSnapshotScheduleWithResponse(ctx, client.SnapshotScheduleSettings{Keep: 1}))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
 	set := createRecordSet(t, node, zone, recordSet("www.home.example", "A", 60, "192.0.2.1")).Id
 	token := createToken(t, node, "tool", "read-only", inAnHour()).Id
@@ -247,6 +249,8 @@ func TestEntriesShowObjectsAsTheAPIDoes(t *testing.T) {
 	require(encrypted.JSON201.Id)(admin.GetUpstreamWithResponse(ctx, encrypted.JSON201.Id))
 	require(rule)(admin.GetForwardingRuleWithResponse(ctx, rule))
 	require("stale-answers")(admin.GetStaleAnswersWithResponse(ctx))
+	require("query-log")(admin.GetQueryLogWithResponse(ctx))
+	require("snapshot-schedule")(admin.GetSnapshotScheduleWithResponse(ctx))
 	require(set)(admin.GetRecordSetWithResponse(ctx, zone, set))
 	require(zone)(admin.GetZoneWithResponse(ctx, zone))
 	require(token)(admin.GetApiTokenWithResponse(ctx, token))
@@ -340,6 +344,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	}
 	requireStatus(t, "creating a forwarding rule", http.StatusCreated, "")(tofu.CreateForwardingRuleWithResponse(ctx, ruleFor("ts.net", *upstream.JSON201)))
 	requireStatus(t, "setting stale answers", http.StatusOK, "")(tofu.ReplaceStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
+	requireStatus(t, "setting the query log", http.StatusOK, "")(tofu.ReplaceQueryLogWithResponse(ctx, client.QueryLogSettings{Enabled: true}))
 	requireStatus(t, "setting client access", http.StatusOK, "")(tofu.ReplaceClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8"}}))
 	requireStatus(t, "setting audit retention", http.StatusOK, "")(tofu.ReplaceAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(tofu.CreateIdentityProviderWithResponse(ctx, client.IdentityProviderSettings{Issuer: "https://id.example.com", ClientId: "cadastre", AdminGroups: &[]string{"a"}}))
@@ -362,7 +367,7 @@ func TestNewNameOfATokenHasAnEntryForEachObjectItOwns(t *testing.T) {
 	requireStatus(t, "the token's takeover of itself", http.StatusOK, "")(tofu.TakeOverApiTokenWithResponse(ctx, token.Id))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(tofu.ReplaceApiTokenWithResponse(ctx, token.Id, client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}))
 
-	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
+	for _, object := range []string{zone, "www.home.example", "quad9", "TS.net.", "stale-answers", "query-log", "client-access", "audit-retention", "identity-provider", "lan", "tv", "family", "ads", "default-filtering-policy", second.JSON201.Id, key.JSON201.Id, token.Id} {
 		entries := entriesOf(t, node, object)
 		renames := 0
 		for _, entry := range entries {

@@ -52,6 +52,7 @@ func NewConfig(t testing.TB) *Config {
 	c.Set("node.id", "node-1")
 	c.Set("api.listen", []string{"127.0.0.1:0"})
 	c.Set("dns.listen", []string{"127.0.0.1:0"})
+	c.Set("metrics.listen", []string{"127.0.0.1:0"})
 	c.Set("api.certificate_file", c.Path("tls.crt"))
 	c.Set("api.private_key_file", c.Path("tls.key"))
 	c.Set("emergency_admin.password_hash_file", c.Path("admin.hash"))

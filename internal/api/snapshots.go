@@ -59,7 +59,7 @@ func registerSnapshots(api huma.API, node *cluster.Node, keeper *snapshots.Keepe
 			if err != nil {
 				return nil, snapshotError(err)
 			}
-			return &body[SnapshotList]{SnapshotList{node.Status().NodeID, convert(all, fromSnapshot), keeper.LastError()}}, nil
+			return &body[SnapshotList]{SnapshotList{node.Status().NodeID, convert(all, fromSnapshot), keeper.Status().LastError}}, nil
 		})
 
 	take := described(newOperation("take-snapshot", http.MethodPost, snapshotsURL, "Take a snapshot now", snapshotTag, http.StatusConflict, http.StatusInternalServerError),

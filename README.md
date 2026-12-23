@@ -1,6 +1,6 @@
 # Cadastre
 
-> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, takes signed DNS updates for them, sends them by zone transfer, forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, to upstreams that can differ by domain, caches the answers, and blocks names by client group, with its own entries and with blocklists that it downloads. Several nodes can form a cluster, in which each takes changes and gives the same answers.
+> **Status: early development.** A node answers DNS for the zones created through its API or its OpenTofu provider, takes signed DNS updates for them, sends them by zone transfer, forwards other names over DNS over TLS, DNS over HTTPS or plain DNS, to upstreams that can differ by domain, caches the answers, and blocks names by client group, with its own entries and with blocklists that it downloads. It has metrics for Prometheus and an optional query log. Several nodes can form a cluster, in which each takes changes and gives the same answers.
 
 Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
 
