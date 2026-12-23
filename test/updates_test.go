@@ -25,12 +25,17 @@ func startWithKey(t *testing.T) (*harness.Node, client.Zone, signer) {
 	return node, zone, key
 }
 
+// recordSetLine is "NAME TTL TYPE VALUE,VALUE".
+func recordSetLine(set client.RecordSet) string {
+	return fmt.Sprintf("%s %d %s %s", set.Name, set.Ttl, set.Type, strings.Join(set.Values, ","))
+}
+
 // zoneContent describes each record set in one line.
 func zoneContent(t *testing.T, node *harness.Node, zoneID string) []string {
 	t.Helper()
 	content := []string{}
 	for _, set := range listRecordSets(t, node, zoneID) {
-		content = append(content, fmt.Sprintf("%s %d %s %s", set.Name, set.Ttl, set.Type, strings.Join(set.Values, ",")))
+		content = append(content, recordSetLine(set))
 	}
 	slices.Sort(content)
 	return content

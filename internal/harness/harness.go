@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -63,25 +64,27 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
-	return run(t, stdin, nil, args...)
+	return run(t, exitDeadline, func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader(stdin) }, binaryPath, args...)
 }
 
-func run(t testing.TB, stdin string, prefix []string, args ...string) Result {
+// run fails the test if the program is missing or is still running at the
+// limit, but not if it exits with an error.
+func run(t testing.TB, limit time.Duration, prepare func(*exec.Cmd), program string, args ...string) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	command := slices.Concat(prefix, []string{binaryPath}, args)
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd := exec.CommandContext(ctx, program, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	prepare(cmd)
 	err := cmd.Run()
+	command := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
 	if ctx.Err() != nil {
-		t.Fatalf("cadastre %s was still running after %s\n%s", strings.Join(args, " "), exitDeadline, stderr.String())
+		t.Fatalf("%s was still running after %s\n%s%s", command, limit, stdout.String(), stderr.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		t.Fatal(err)
+		t.Fatalf("running %s: %v", command, err)
 	}
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
 }
@@ -272,6 +275,15 @@ func (n *Node) StopAndReadLog() string {
 	n.t.Helper()
 	n.Stop()
 	return n.log.String()
+}
+
+func (n *Node) dnsHostAndPort() (host, port string) {
+	n.t.Helper()
+	host, port, err := net.SplitHostPort(n.DNSAddresses[0])
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return host, port
 }
 
 func (n *Node) URL() string { return "https://" + n.Address }
