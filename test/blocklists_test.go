@@ -262,8 +262,8 @@ func TestBadUpdateLeavesTheLastGoodCopyInUse(t *testing.T) {
 	}
 	node.RequireLogged("a blocklist could not be updated")
 
-	// Another URL is another list, so its size does not matter, and the old copy
-	// stays until it is there.
+	// Another URL is another list, so its size does not matter, and the last
+	// good copy stays until it is there.
 	replace := func(url string) {
 		t.Helper()
 		requireStatus(t, "changing the URL", http.StatusOK, url)(node.AdminClient().ReplaceBlocklistWithResponse(t.Context(), list.Id, client.BlocklistSettings{Name: "ads", Url: url}))

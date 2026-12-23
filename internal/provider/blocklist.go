@@ -47,7 +47,7 @@ func (r *blocklistResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 		Attributes: map[string]schema.Attribute{
 			"id":       idAttribute("The blocklist's ID in Cadastre, which never changes."),
 			"name":     schema.StringAttribute{Required: true, Description: "What people call the blocklist: letters, digits, dots, hyphens and underscores."},
-			"url":      schema.StringAttribute{Required: true, Description: "Where to download the list, over https or http. The old copy stays in use until the one from another URL is there."},
+			"url":      schema.StringAttribute{Required: true, Description: "Where to download the list, over https or http. The last good copy stays in use until the list from another URL is there."},
 			"takeover": takeoverAttribute(),
 		},
 	}

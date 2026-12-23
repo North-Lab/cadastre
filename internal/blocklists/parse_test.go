@@ -22,6 +22,10 @@ var listsOfEveryForm = map[string]struct {
 	"adblock rules": {"[Adblock Plus 2.0]\n! Title: ads\n||ads.example^\n||Sub.Tracker.example^\n||part.example^$third-party\n||*.wild.example^\n" +
 		"||path.example/ads^\n||open.example\n@@||good.example^\nexample.com##.banner\n/ads[0-9]+/\n|https://x.example|\n",
 		[]string{"ads.example.", "sub.tracker.example."}, 8},
+	"adblock rules for every site": {"##.banner\n###ad-top\n##div[id^=\"ad\"]\n##[href*=\"ads.\"]\n##:not(a)\n##+js(noeval)\n##^script\n#@#.ad\n#?#.ad:has(a)\n||ads.example^\n",
+		[]string{"ads.example."}, 9},
+	"comments with number signs": {"#\n# text\n#text\n##\n## text\n### text\n####\n#### text ####\n##-----\n##*****\n##.....\n#@# text\nads.example\n",
+		[]string{"ads.example."}, 0},
 	"names that are no domains": {"com\n*.wild.example\na..b\n-\n192.0.2.1\nbücher.example\n" + strings.Repeat("a", 64) + ".example\na\\.b.example\nok.example\n",
 		[]string{"ok.example."}, 8},
 }

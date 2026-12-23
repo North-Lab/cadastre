@@ -106,7 +106,6 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	}
 	defer func() { err = errors.Join(err, node.Close()) }()
 
-	dnsContext, stopDNS := context.WithCancel(ctx)
 	var own ownResolver
 	transport := lookup.Transport(own.answer)
 	lists := blocklists.New(filepath.Join(settings.DataDir, "blocklists"), transport, log)
@@ -128,6 +127,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		go func() { stopped <- fmt.Errorf("the API stopped: %w", server.ServeTLS(listener, "", "")) }()
 	}
 
+	dnsContext, stopDNS := context.WithCancel(ctx)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopDNS()

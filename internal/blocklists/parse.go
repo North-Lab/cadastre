@@ -6,11 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"regexp"
 	"strings"
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
+
+// ruleForEverySite is the start of an adblock rule such as "##.banner", which is
+// not supported, but is no comment either: a selector follows the signs directly.
+var ruleForEverySite = regexp.MustCompile(`^#[@?$]{0,2}#([.#][A-Za-z_-]*[A-Za-z]|[A-Za-z]|\[[A-Za-z]|:[a-z]|\+js\(|\^[a-z])`)
 
 // parse reads a list of plain domains, a hosts file or simple adblock rules, or a
 // mix of them. It counts the lines that it does not support.
@@ -29,6 +34,9 @@ func parse(from io.Reader, most limits) (domains filtering.Domains, skipped int,
 		}
 		started = true
 		if strings.ContainsRune("#![", rune(line[0])) {
+			if ruleForEverySite.MatchString(line) {
+				skipped++
+			}
 			continue
 		}
 		names := namesIn(line)

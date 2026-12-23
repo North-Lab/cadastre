@@ -40,8 +40,8 @@ type listCopy struct {
 
 func (k *Keeper) fileOf(id string) string { return filepath.Join(k.dir, id+copySuffix) }
 
-// save replaces the file at once, so that a crash leaves either the old copy or
-// the new one.
+// save replaces the file at once, so that a crash leaves either the last
+// good copy or the new one.
 func (k *Keeper) save(id string, c *listCopy) (err error) {
 	file, err := os.CreateTemp(k.dir, "*"+temporarySuffix)
 	if err != nil {
