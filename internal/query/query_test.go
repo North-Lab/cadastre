@@ -19,7 +19,12 @@ type answerer struct{ enabled bool }
 
 func (a answerer) Enabled() bool { return a.enabled }
 
-func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: fromUpstream} }
+func (a answerer) Answer(wire.Query) wire.Response {
+	if !a.enabled {
+		return wire.Response{Code: wire.Refused}
+	}
+	return wire.Response{Code: fromUpstream}
+}
 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()
@@ -58,7 +63,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{inside, "elsewhere.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
 		{inside, "elsewhere.example.", wire.TypeOPT, wire.Refused, wire.Refused},
 		{inside, "elsewhere.example.", 249, wire.Refused, wire.Refused},
-		{inside, query.SelfCheck, wire.TypeA, wire.Refused, wire.NameError},
+		{inside, query.SelfCheck, wire.TypeA, wire.NameError, wire.NameError},
 		{outside, "home.example.", wire.TypeSOA, wire.Refused, wire.Refused},
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {

@@ -1,4 +1,6 @@
 // Package query decides how a query is answered: the ordered steps of ADR 0007.
+// The last two, special names and upstreams, are in package forward, because one
+// lookup of the forwarding rule has to decide both.
 package query
 
 import (
@@ -23,12 +25,13 @@ type Filter interface {
 type Answerer interface {
 	// Enabled reports whether there is an upstream to ask.
 	Enabled() bool
+	// Answer refuses a question that needs an upstream if there is none.
 	Answer(q wire.Query) wire.Response
 }
 
 // SelfCheck is a name with which a node asks itself whether its DNS works. It takes the
 // same way as any other, but no upstream is asked. Nobody can own a name below
-// invalid (RFC 6761).
+// invalid (RFC 6761), but a forwarding rule could still send this one away.
 const SelfCheck wire.Name = "self-check.cadastre.invalid."
 
 type withSelfCheck struct{ Answerer }
@@ -41,8 +44,8 @@ func (a withSelfCheck) Answer(q wire.Query) wire.Response {
 }
 
 // Handler answers allowed clients from the local zones first, and then from
-// elsewhere, which asks upstreams, if the filter does not block the name. A local
-// CNAME can lead from one to the other.
+// elsewhere, which knows the special names and asks upstreams for the others, if
+// the filter does not block the name. A local CNAME can lead from one to the other.
 func Handler(access Access, local zones.Reader, filter Filter, downloads filtering.Downloads, elsewhere Answerer) wire.Handler {
 	elsewhere = withSelfCheck{elsewhere}
 	return func(q wire.Query) wire.Response {
@@ -52,12 +55,11 @@ func Handler(access Access, local zones.Reader, filter Filter, downloads filteri
 		filters := func(q wire.Query, ask wire.Handler) wire.Response {
 			return filtered(q, filter.RulesFor(q.Client), downloads, ask)
 		}
-		forwards := elsewhere.Enabled()
 		response := wire.Response{Code: wire.Refused}
 		if q.Type.IsForOneAnswer() {
-			response = resolve(q, local, filters, elsewhere, forwards)
+			response = resolve(q, local, filters, elsewhere)
 		}
-		response.RecursionAvailable = forwards
+		response.RecursionAvailable = elsewhere.Enabled()
 		return response
 	}
 }
@@ -66,28 +68,22 @@ func Handler(access Access, local zones.Reader, filter Filter, downloads filteri
 // nothing is filtered, or a blocklist could stop its own updates.
 func Unfiltered(local zones.Reader, elsewhere Answerer) wire.Handler {
 	return func(q wire.Query) wire.Response {
-		return resolve(q, local, func(q wire.Query, ask wire.Handler) wire.Response { return ask(q) }, elsewhere, elsewhere.Enabled())
+		return resolve(q, local, func(q wire.Query, ask wire.Handler) wire.Response { return ask(q) }, elsewhere)
 	}
 }
 
-func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer, forwards bool) wire.Response {
+func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wire.Handler) wire.Response, elsewhere Answerer) wire.Response {
 	found, elsewhereName := local.Lookup(q)
 	if elsewhereName == "" {
 		return found
 	}
 	q.Name = elsewhereName
-	ask := func(q wire.Query) wire.Response {
-		if !forwards {
-			return wire.Response{Code: wire.Refused}
-		}
-		return elsewhere.Answer(q)
-	}
 	var response wire.Response
 	if len(found.Answer) == 0 {
-		response = filters(q, ask)
+		response = filters(q, elsewhere.Answer)
 	} else {
 		// The name asked for is local, so filtering must not break where it leads.
-		response = ask(q)
+		response = elsewhere.Answer(q)
 	}
 	// A name error would also deny the local names below this one (RFC 8020).
 	// With CNAMEs in the answer, it is about the name that they lead to.

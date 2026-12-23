@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/special"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -80,12 +81,16 @@ func handlers(t testing.TB) wire.Handlers {
 	return wire.Handlers{Query: query.Handler(settings.NewStore(), local, filter, nil, fakeUpstreams{}), Updates: updater{}}
 }
 
-// fakeUpstreams give an answer that depends only on the name.
+// fakeUpstreams are asked for every name that is not special, and give an answer
+// that depends only on the name.
 type fakeUpstreams struct{}
 
 func (fakeUpstreams) Enabled() bool { return true }
 
 func (fakeUpstreams) Answer(q wire.Query) wire.Response {
+	if response, ok := special.Answer(q); ok {
+		return response
+	}
 	alias := func(target wire.Name) wire.Response {
 		return wire.Response{Answer: []wire.Record{{Name: q.Name, TTL: 60, Data: wire.Alias(target)}}}
 	}
