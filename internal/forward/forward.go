@@ -31,7 +31,7 @@ const (
 	maxWaiting = 4096
 )
 
-// Answerer answers questions about names that are in no local zone.
+// Answerer answers questions that no local zone answers.
 type Answerer struct {
 	// ctx ends when the node stops.
 	ctx            context.Context

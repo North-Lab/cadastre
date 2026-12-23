@@ -13,8 +13,9 @@ import (
 const zonesTag = "Zones"
 
 type ZoneSettings struct {
-	Name string `json:"name" example:"home.example." doc:"The full name of the zone. The trailing dot is optional. It cannot be changed, except for its case."`
-	SOA  SOA    `json:"soa" required:"false" doc:"The settings of the zone's SOA record."`
+	Name    string `json:"name" example:"home.example." doc:"The full name of the zone. The trailing dot is optional. It cannot be changed, except for its case."`
+	Overlay bool   `json:"overlay" required:"false" nullable:"false" default:"false" doc:"Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist."`
+	SOA     SOA    `json:"soa" required:"false" doc:"The settings of the zone's SOA record."`
 }
 
 // SOA has pointers because Huma would replace a 0 that was sent with the default.
@@ -227,7 +228,7 @@ func changeZone(ctx context.Context, node *cluster.Node, operation zones.Operati
 		settings.SOA.PrimaryServer = settings.Name
 	}
 	applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: operation, Zone: &zones.Zone{
-		ID: id, Name: settings.Name, SOA: settings.SOA.toZones(),
+		ID: id, Name: settings.Name, Overlay: settings.Overlay, SOA: settings.SOA.toZones(),
 	}})
 	if err != nil {
 		return nil, toHTTP(err)
@@ -246,7 +247,7 @@ func changeRecordSet(ctx context.Context, node *cluster.Node, operation zones.Op
 }
 
 func fromZone(z zones.Zone) Zone {
-	return Zone{z.ID, ZoneSettings{z.Name, fromSOA(z.SOA)}, fromOwner(z.Owner), z.Serial}
+	return Zone{z.ID, ZoneSettings{z.Name, z.Overlay, fromSOA(z.SOA)}, fromOwner(z.Owner), z.Serial}
 }
 
 func fromRecordSet(set zones.RecordSet) RecordSet {

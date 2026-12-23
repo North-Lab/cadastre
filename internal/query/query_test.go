@@ -22,8 +22,14 @@ func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()
 	local := zones.NewStore()
-	if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
-		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	for _, zone := range []zones.Zone{{ID: "z", Name: "home.example"}, {ID: "o", Name: "over.example", Overlay: true}} {
+		zone.SOA = zones.SOA{PrimaryServer: zone.Name, Mailbox: "nobody.invalid"}
+		if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zone}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
+		ID: "alias", ZoneID: "z", Name: "alias.home.example", Type: "CNAME", Values: []string{"elsewhere.example."},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +43,11 @@ func TestStepsOfAQuery(t *testing.T) {
 	}{
 		{inside, "home.example.", wire.TypeSOA, wire.Success, wire.Success},
 		{inside, "absent.home.example.", wire.TypeA, wire.NameError, wire.NameError},
+		{inside, "alias.home.example.", wire.TypeA, wire.Success, fromUpstream},
+		{inside, "over.example.", wire.TypeSOA, wire.Success, wire.Success},
+		{inside, "absent.over.example.", wire.TypeA, wire.Refused, fromUpstream},
+		{inside, "over.example.", wire.TypeAXFR, wire.Refused, wire.Refused},
+		{outside, "absent.over.example.", wire.TypeA, wire.Refused, wire.Refused},
 		{inside, "elsewhere.example.", wire.TypeA, wire.Refused, fromUpstream},
 		{inside, "elsewhere.example.", wire.TypeANY, wire.Refused, fromUpstream},
 		{inside, "elsewhere.example.", 64999, wire.Refused, fromUpstream},

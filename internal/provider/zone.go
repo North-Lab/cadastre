@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -22,9 +23,10 @@ import (
 type zoneResource struct{ configured }
 
 type zoneModel struct {
-	ID   types.String `tfsdk:"id"`
-	Name types.String `tfsdk:"name"`
-	SOA  types.Object `tfsdk:"soa"`
+	ID      types.String `tfsdk:"id"`
+	Name    types.String `tfsdk:"name"`
+	Overlay types.Bool   `tfsdk:"overlay"`
+	SOA     types.Object `tfsdk:"soa"`
 }
 
 type zoneResourceModel struct {
@@ -60,6 +62,7 @@ var soaTypes = map[string]attr.Type{
 
 const (
 	zoneIDText        = "The zone's ID in Cadastre, which never changes."
+	overlayText       = "Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist."
 	soaText           = "The settings of the zone's SOA record."
 	primaryServerText = "The full name of the zone's primary server."
 	mailboxText       = "The address of the person in charge, written as a name: the first dot stands for the @, and a dot before it is written \\."
@@ -105,6 +108,12 @@ func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Required:      true,
 				Description:   "The full name of the zone. The trailing dot is optional.",
 				PlanModifiers: []planmodifier.String{replaceIfOtherName()},
+			},
+			"overlay": schema.BoolAttribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(false),
+				Description: overlayText + " The default is false.",
 			},
 			"soa": schema.SingleNestedAttribute{
 				Optional:    true,
@@ -266,7 +275,7 @@ func (r *zoneResource) takeOver(ctx context.Context, m zoneResourceModel) reques
 func (m zoneModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ZoneSettings {
 	var soa soaModel
 	diags.Append(m.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
-	return client.ZoneSettings{Name: m.Name.ValueString(), Soa: &client.SOA{
+	return client.ZoneSettings{Name: m.Name.ValueString(), Overlay: m.Overlay.ValueBoolPointer(), Soa: &client.SOA{
 		PrimaryServer: soa.PrimaryServer.ValueStringPointer(),
 		Mailbox:       soa.Mailbox.ValueStringPointer(),
 		Refresh:       soa.Refresh.ValueInt32Pointer(),
@@ -278,7 +287,7 @@ func (m zoneModel) settings(ctx context.Context, diags *diag.Diagnostics) client
 }
 
 func newZoneModel(ctx context.Context, zone client.Zone, diags *diag.Diagnostics) zoneModel {
-	model := zoneModel{ID: types.StringValue(zone.Id), Name: types.StringValue(zone.Name), SOA: types.ObjectNull(soaTypes)}
+	model := zoneModel{ID: types.StringValue(zone.Id), Name: types.StringValue(zone.Name), Overlay: types.BoolPointerValue(zone.Overlay), SOA: types.ObjectNull(soaTypes)}
 	if zone.Soa == nil {
 		return model
 	}
