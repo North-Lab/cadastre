@@ -176,7 +176,9 @@ func (s *replicatedState) touchedInZones(change zones.Change) ([]audit.Object, e
 			return nil, err
 		}
 		for _, set := range sets {
-			touched = append(touched, recordSetObject(set))
+			if !set.Generated {
+				touched = append(touched, recordSetObject(set.RecordSet))
+			}
 		}
 		return touched, nil
 	}
@@ -385,10 +387,10 @@ func (s *replicatedState) held(object audit.Object) (held, error) {
 		object.Name = zone.Name
 		value = zoneValue{Zone: zone, Overlay: zone.Overlay}
 	case audit.RecordSet:
-		var set zones.RecordSet
+		var set zones.ShownRecordSet
 		set, err = s.zones.RecordSet(object.ZoneID, object.ID)
 		object.Name, object.Type = set.Name, set.Type
-		value = set
+		value = recordSetValue{set.RecordSet, set.ReverseRecords}
 	case audit.Upstream:
 		var upstream settings.Upstream
 		upstream, err = s.settings.Upstream(object.ID)
@@ -457,6 +459,13 @@ type zoneValue struct {
 	zones.Zone
 	Overlay bool      `json:"overlay"`
 	Serial  *struct{} `json:"serial,omitempty"`
+}
+
+// recordSetValue always has the wish for reverse records, which the state leaves out
+// while it is off.
+type recordSetValue struct {
+	zones.RecordSet
+	ReverseRecords bool `json:"reverse_records"`
 }
 
 // upstreamValue always has what the state leaves out for a plain upstream.

@@ -127,6 +127,8 @@ func show(records []dnsmessage.Resource) []string {
 			data = "CNAME " + body.CNAME.String()
 		case *dnsmessage.NSResource:
 			data = "NS " + body.NS.String()
+		case *dnsmessage.PTRResource:
+			data = "PTR " + body.PTR.String()
 		case *dnsmessage.MXResource:
 			data = fmt.Sprintf("MX %d %s", body.Pref, body.MX)
 		case *dnsmessage.TXTResource:

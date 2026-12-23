@@ -46,8 +46,13 @@ func FormatName(text string) string {
 	if err != nil || !strings.HasSuffix(text, ".") {
 		return text
 	}
+	return name.ZoneFileText()
+}
+
+// ZoneFileText writes the name as one word in zone-file syntax.
+func (n Name) ZoneFileText() string {
 	var b strings.Builder
-	for _, c := range []byte(name) {
+	for _, c := range []byte(n) {
 		if c <= ' ' || c > '~' || strings.IndexByte(`"\();@$`, c) >= 0 {
 			fmt.Fprintf(&b, `\%03d`, c)
 		} else {

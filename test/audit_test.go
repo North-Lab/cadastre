@@ -86,7 +86,7 @@ func TestEveryChangeOfARecordSetHasAnEntry(t *testing.T) {
 	end := time.Now()
 
 	set := func(ttl float64, value string, owner fields) fields {
-		return fields{"id": id, "zone_id": zone, "name": "www.home.example", "type": "A", "ttl": ttl, "values": []any{value}, "owner": owner}
+		return fields{"id": id, "zone_id": zone, "name": "www.home.example", "type": "A", "ttl": ttl, "values": []any{value}, "reverse_records": false, "owner": owner}
 	}
 	tofuOwner, adminOwner := ownedBy("api-token", "opentofu"), ownedBy("emergency-admin", "admin")
 	want := []summary{

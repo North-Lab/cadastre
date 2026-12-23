@@ -246,11 +246,11 @@ func (n *Node) checkLoaded() error {
 
 // ChangeZones returns once the change is committed and this node has applied
 // it. A refusal is a *problem.Problem.
-func (n *Node) ChangeZones(origin audit.Origin, change zones.Change) (zones.Change, error) {
+func (n *Node) ChangeZones(origin audit.Origin, change zones.Change) (zones.Applied, error) {
 	if err := change.Check(); err != nil {
-		return zones.Change{}, err
+		return zones.Applied{}, err
 	}
-	return apply[zones.Change](n, logEntry{Origin: origin, Zones: &change})
+	return apply[zones.Applied](n, logEntry{Origin: origin, Zones: &change})
 }
 
 // ChangeSettings does for the settings what ChangeZones does for the zones.
@@ -331,8 +331,8 @@ func (n *Node) ChangeIdentity(origin audit.Origin, change identity.Change) (iden
 	return apply[identity.Change](n, logEntry{Origin: origin, Identity: &change})
 }
 
-// apply returns the change as this node applied it. C is the type of the field
-// that the entry sets.
+// apply returns what the store of the entry's change returned on this node. C is
+// that type.
 func apply[C any](n *Node, entry logEntry) (C, error) {
 	change, err := n.commit(entry)
 	if err != nil {

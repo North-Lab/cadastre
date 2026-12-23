@@ -803,6 +803,9 @@ components:
     RecordSet:
       additionalProperties: false
       properties:
+        generated:
+          description: Set for a PTR record set that Cadastre generates for record sets with reverse_records. It cannot be changed, deleted or taken over. Creating a record set in its place replaces it.
+          type: boolean
         id:
           description: Never changes.
           type: string
@@ -813,7 +816,16 @@ components:
           type: string
         owner:
           $ref: "#/components/schemas/Owner"
-          description: Who created the record set or took it over. Nobody else can change or delete it.
+          description: Who created the record set or took it over. Nobody else can change or delete it. A generated one has none.
+        reverse_conflicts:
+          description: The addresses that have a reverse zone, but no generated PTR record, because something else is in the way.
+          items:
+            $ref: "#/components/schemas/ReverseConflict"
+          type: array
+        reverse_records:
+          default: false
+          description: Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard.
+          type: boolean
         ttl:
           description: Seconds for which clients may remember the values.
           format: int32
@@ -861,6 +873,10 @@ components:
           examples:
             - www.home.example.
           type: string
+        reverse_records:
+          default: false
+          description: Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard.
+          type: boolean
         ttl:
           description: Seconds for which clients may remember the values.
           format: int32
@@ -885,6 +901,18 @@ components:
         - type
         - ttl
         - values
+      type: object
+    ReverseConflict:
+      additionalProperties: false
+      properties:
+        address:
+          description: As it is written in values.
+          type: string
+        reason:
+          type: string
+      required:
+        - address
+        - reason
       type: object
     SOA:
       additionalProperties: false
@@ -6112,6 +6140,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
         "422":
           content:
             application/problem+json:
