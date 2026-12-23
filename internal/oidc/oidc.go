@@ -7,15 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
 
-const requestTimeout = 10 * time.Second
+const (
+	requestTimeout = 10 * time.Second
+	defaultExpiry  = 10 * time.Minute
+)
 
 // ErrUnavailable means that the identity provider gave no usable answer, which
 // says nothing about the ID token.
@@ -25,6 +31,21 @@ type Person struct {
 	// Subject is the provider's stable ID for the person.
 	Subject string
 	Groups  []string
+}
+
+// CheckClaims finds what is wrong with an ID token without asking the provider.
+// It does not check the signature, so passing it proves nothing.
+func CheckClaims(ctx context.Context, issuer, clientID, idToken string) error {
+	verifier := oidc.NewVerifier(issuer, nil, &oidc.Config{
+		ClientID: clientID, InsecureSkipSignatureCheck: true,
+		SupportedSigningAlgs: []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA},
+	})
+	token, err := verifier.Verify(ctx, idToken)
+	if err != nil {
+		return err
+	}
+	_, err = personIn(token, clientID)
+	return err
 }
 
 // Verify checks an ID token that came from the device-code flow. It asks for
@@ -47,6 +68,10 @@ func Verify(ctx context.Context, issuer, clientID, idToken string) (Person, erro
 	if err != nil {
 		return Person{}, err
 	}
+	return personIn(token, clientID)
+}
+
+func personIn(token *oidc.IDToken, clientID string) (Person, error) {
 	var claims struct {
 		AuthorizedParty string   `json:"azp"`
 		Groups          []string `json:"groups"`
@@ -125,8 +150,16 @@ func LogIn(ctx context.Context, issuer, clientID string, show func(address, code
 	if err != nil {
 		return "", fmt.Errorf("the identity provider refused to start a login: %w", err)
 	}
+	for name, address := range map[string]string{"verification": device.VerificationURI, "token": flow.Endpoint.TokenURL} {
+		if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			return "", fmt.Errorf("the identity provider's %s address is %q, which is not an https address", name, address)
+		}
+	}
+	if strings.ContainsFunc(device.UserCode, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return "", fmt.Errorf("the identity provider gave the code %q, which cannot be shown", device.UserCode)
+	}
 	show(device.VerificationURI, device.UserCode)
-	token, err := flow.DeviceAccessToken(ctx, device)
+	token, err := awaitApproval(ctx, flow, device)
 	if err != nil {
 		return "", explain(err)
 	}
@@ -147,4 +180,27 @@ func explain(err error) error {
 	default:
 		return fmt.Errorf("the login failed: %w", err)
 	}
+}
+
+// awaitApproval keeps asking after a failure that can pass, because the person
+// may be approving the login at that moment.
+func awaitApproval(ctx context.Context, flow oauth2.Config, device *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
+	if device.Expiry.IsZero() {
+		device.Expiry = time.Now().Add(defaultExpiry)
+	}
+	for {
+		token, err := flow.DeviceAccessToken(ctx, device)
+		if err == nil || !canPass(err) || ctx.Err() != nil || !time.Now().Before(device.Expiry) {
+			return token, err
+		}
+	}
+}
+
+func canPass(err error) bool {
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) {
+		return refused.Response.StatusCode >= http.StatusInternalServerError
+	}
+	var lost *url.Error
+	return errors.As(err, &lost)
 }

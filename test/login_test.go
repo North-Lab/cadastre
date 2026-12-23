@@ -197,6 +197,9 @@ func TestLoginExplainsWhatIsMissing(t *testing.T) {
 	if got := joe.run("login"); got.Code != 1 || !strings.Contains(got.Stderr, "no identity provider is set") {
 		t.Errorf("without an identity provider: %+v", got)
 	}
+	if got := joe.run("login", "-url", "https://admin:secret@192.0.2.1"); got.Code != 1 || !strings.Contains(got.Stderr, "password") || strings.Contains(got.Stderr, "secret") {
+		t.Errorf("with a password in the address: %+v", got)
+	}
 	if got := joe.run("login", "-url", "http://192.0.2.1"); got.Code != 1 || !strings.Contains(got.Stderr, "https://") {
 		t.Errorf("without TLS: %+v", got)
 	}
@@ -206,5 +209,27 @@ func TestLoginExplainsWhatIsMissing(t *testing.T) {
 	}
 	if got := joe.run("logout", "now"); got.Code != 2 {
 		t.Errorf("with an argument too many: %+v", got)
+	}
+}
+
+func TestLoginSurvivesABriefFailureOfTheIdentityProvider(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	joe := newCommandLine(t, node, provider)
+	got := joe.login(func(code string) {
+		provider.Stumble()
+		provider.Approve(code, claims{"groups": []string{"family"}})
+	})
+	if got.Code != 0 {
+		t.Errorf("the login gave %+v", got)
+	}
+}
+
+func TestLoginShowsOnlyAnHTTPSAddress(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	provider.VerificationURI = "http://id.example.com/activate"
+	if got := newCommandLine(t, node, provider).run("login"); got.Code != 1 || got.Stdout != "" || !strings.Contains(got.Stderr, "https") {
+		t.Errorf("the login gave %+v", got)
 	}
 }

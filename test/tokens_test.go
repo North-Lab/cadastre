@@ -329,7 +329,7 @@ func TestEveryOperationChecksTheRole(t *testing.T) {
 			if needsNoAdmin && refused(withReadOnly) || !needsNoAdmin && withReadOnly != http.StatusForbidden {
 				t.Errorf("%s: a read-only token gets %d", operation.OperationID, withReadOnly)
 			}
-			if _, documented := operation.Responses["403"]; documented == needsNoAdmin {
+			if _, documented := operation.Responses["403"]; documented == everyRole[operation.OperationID] {
 				t.Errorf("%s: 403 documented: %v", operation.OperationID, documented)
 			}
 			if len(operation.Security) != 3 {

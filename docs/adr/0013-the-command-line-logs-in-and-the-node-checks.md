@@ -31,3 +31,4 @@ A session is replicated state, stored with only the hash of its value, so every 
 
 - Both the node and the person's computer must reach the provider.
 - Until its ID token expires, someone who steals one can start a session with it. The command line never stores it.
+- Starting a session needs no credentials, so strangers can send anything. A node asks the provider about one login at a time, and only when nothing but the signature is left to check. An address that sends forged signatures has to wait, as after wrong passwords, and a person has at most 10 sessions.

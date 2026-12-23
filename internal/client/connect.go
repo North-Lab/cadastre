@@ -16,7 +16,11 @@ const requestTimeout = time.Minute
 // CheckAddress refuses an address that is not HTTPS, because credentials go
 // with the requests.
 func CheckAddress(address string) error {
-	if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	parsed, err := url.Parse(address)
+	if err == nil && parsed.User != nil {
+		return errors.New("it must not have a user name or password")
+	}
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		return errors.New("it must be an address such as https://192.0.2.1:8443")
 	}
 	return nil

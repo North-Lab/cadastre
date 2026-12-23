@@ -125,9 +125,7 @@ func registerPublic[I, O any](api huma.API, access *exceptions, operation huma.O
 }
 
 func registerProtected[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	if !changesNothing(operation.Method) {
-		operation.Errors = append(operation.Errors, http.StatusForbidden)
-	}
+	operation.Errors = append(operation.Errors, http.StatusForbidden)
 	registerWithCredentials(api, operation, handler)
 }
 

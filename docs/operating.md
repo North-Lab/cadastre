@@ -128,9 +128,9 @@ People log in with an identity provider that speaks OpenID Connect and offers th
 
 **The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address with the resolver of the machine that it runs on.
 
-**Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, but a change of someone's groups at the provider applies only at their next login.
+**Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, and a session whose groups have no role left can only log out. A change of someone's groups at the provider applies only at their next login.
 
-**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions. To end everyone's, delete the identity provider and create it again. Another `issuer` or `client_id` ends them too.
+**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions, but Cadastre keeps only the 10 newest of each person. To end everyone's, delete the identity provider and create it again. Another `issuer` or `client_id` ends them too.
 
 **Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it.
 
@@ -140,7 +140,7 @@ People log in with an identity provider that speaks OpenID Connect and offers th
 
 The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens and logins with the identity provider are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens and logins with the identity provider are not affected. Logins whose ID token has a forged signature are counted by themselves, and wait in the same way.
 
 Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
 

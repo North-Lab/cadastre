@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/problem"
 )
+
+// sessionsPerPerson limits what one person can add to the replicated state.
+const sessionsPerPerson = 10
 
 type Operation string
 
@@ -188,6 +192,7 @@ func (s *Store) createSession(wanted Session, at time.Time) error {
 	}
 	wanted.Groups = slices.Clone(wanted.Groups)
 	maps.DeleteFunc(s.sessions, func(_ string, old Session) bool { return !at.Before(old.ExpiresAt) })
+	s.dropOldest(wanted)
 	s.sessions[wanted.Hash] = wanted
 	return nil
 }
@@ -198,4 +203,21 @@ func (s *Store) deleteSession(hash string) error {
 	}
 	delete(s.sessions, hash)
 	return nil
+}
+
+// dropOldest makes room for one more session of the same person.
+func (s *Store) dropOldest(wanted Session) {
+	var theirs []Session
+	for _, session := range s.sessions {
+		if session.Subject == wanted.Subject {
+			theirs = append(theirs, session)
+		}
+	}
+	slices.SortFunc(theirs, func(a, b Session) int {
+		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), cmp.Compare(a.ID, b.ID))
+	})
+	for len(theirs) >= sessionsPerPerson {
+		delete(s.sessions, theirs[0].Hash)
+		theirs = theirs[1:]
+	}
 }

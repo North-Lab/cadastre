@@ -95,8 +95,8 @@ func errNoProvider() error {
 	return problem.New(problem.NotFound, "", "no identity provider is set")
 }
 
-// Authenticate finds the session with this value, unless it has expired or the
-// person's groups no longer have a role.
+// Authenticate finds the session with this value, unless it has expired. The role
+// is empty if the person's groups no longer have one.
 func (s *Store) Authenticate(value string, now time.Time) (Session, tokens.Role, bool) {
 	hash := tokens.Hash(value)
 	s.mu.RLock()
@@ -105,8 +105,8 @@ func (s *Store) Authenticate(value string, now time.Time) (Session, tokens.Role,
 	if !ok || !now.Before(found.ExpiresAt) {
 		return Session{}, "", false
 	}
-	role, ok := s.provider.RoleOf(found.Groups)
-	return found, role, ok
+	role, _ := s.provider.RoleOf(found.Groups)
+	return found, role, true
 }
 
 type Snapshot struct {

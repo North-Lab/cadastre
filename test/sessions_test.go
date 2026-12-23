@@ -231,8 +231,15 @@ func TestChangingTheIdentityProviderChangesItsSessionsAtOnce(t *testing.T) {
 	}
 	settings.ReadOnlyGroups = &[]string{}
 	replaceIdentityProvider(t, node, settings)
-	if code := statusCodeWith(t, node, session); code != http.StatusUnauthorized {
+	if code := statusCodeWith(t, node, session); code != http.StatusForbidden {
 		t.Errorf("after the group lost its role the session gets %d", code)
+	}
+	if response, err := node.Client(harness.WithToken(session)).DeleteSessionWithResponse(t.Context()); err != nil || response.StatusCode() != http.StatusNoContent {
+		t.Errorf("without a role, logging out answered %v, %v", response, err)
+	}
+	replaceIdentityProvider(t, node, mapping(provider))
+	if code := statusCodeWith(t, node, session); code != http.StatusUnauthorized {
+		t.Errorf("after the logout and with a role again the session gets %d", code)
 	}
 
 	replaceIdentityProvider(t, node, mapping(provider))
@@ -381,4 +388,54 @@ func TestIdentityProviderInTroubleStopsOnlyNewLogins(t *testing.T) {
 	requireTheRestWorks("without the identity provider")
 	node.Restart()
 	requireTheRestWorks("after a restart without the identity provider")
+}
+
+func TestForgedIDTokensAreDelayedAndNothingElseIs(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	token := createToken(t, node, "tool", "admin", inAnHour())
+	for range 10 {
+		if response := startSession(t, node, "x"); response.StatusCode() != http.StatusUnauthorized {
+			t.Fatalf("something that is no token answered %s: %s", response.Status(), response.Body)
+		}
+	}
+	forged := provider.ForgedToken(claims{"groups": []string{"dns_admins"}})
+	for try := 1; ; try++ {
+		response := startSession(t, node, forged)
+		if response.ApplicationproblemJSON429 != nil && response.HTTPResponse.Header.Get("Retry-After") != "" {
+			break
+		}
+		if response.StatusCode() != http.StatusUnauthorized || try > 5 {
+			t.Fatalf("forged token %d answered %s: %s", try, response.Status(), response.Body)
+		}
+	}
+	if admin, err := node.AdminClient().GetStatusWithResponse(t.Context()); err != nil || admin.StatusCode() != http.StatusOK {
+		t.Errorf("during the delay the emergency admin gets %v, %v", admin, err)
+	}
+	if code := statusCodeWith(t, node, token.Value); code != http.StatusOK {
+		t.Errorf("during the delay a token gets %d", code)
+	}
+}
+
+func TestSomeoneKeepsOnlyTheirNewestSessions(t *testing.T) {
+	t.Parallel()
+	node, provider := startWithIdentityProvider(t)
+	other := mustStartSession(t, node, provider.Token(claims{"sub": "other", "groups": []string{"family"}}))
+	idToken := provider.Token(claims{"groups": []string{"family"}})
+	var values []string
+	for range 11 {
+		values = append(values, mustStartSession(t, node, idToken).Value)
+	}
+	working := 0
+	for _, value := range values {
+		if statusCodeWith(t, node, value) == http.StatusOK {
+			working++
+		}
+	}
+	if working != 10 || statusCodeWith(t, node, values[10]) != http.StatusOK {
+		t.Errorf("%d of 11 sessions work", working)
+	}
+	if code := statusCodeWith(t, node, other.Value); code != http.StatusOK {
+		t.Errorf("someone else's session gets %d", code)
+	}
 }

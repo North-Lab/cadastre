@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -107,10 +108,10 @@ func registerIdentity(api huma.API, access *exceptions, node *cluster.Node, log 
 			return &body[Login]{Login{provider.Issuer, provider.ClientID}}, nil
 		})
 
-	logins := &logins{node: node, log: log, turn: make(chan struct{}, 1)}
+	logins := &logins{node: node, log: log, turn: make(chan struct{}, 1), forgeries: throttle{}}
 	login := operation("create-session", http.MethodPost, sessionURL, "Log in",
 		"Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.",
-		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
+		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable)
 	login.DefaultStatus = http.StatusCreated
 	registerPublic(api, access, login, logins.create)
 
@@ -185,23 +186,30 @@ type logins struct {
 	node *cluster.Node
 	log  *slog.Logger
 	// turn lets one login at a time ask the identity provider, so that
-	// strangers cannot use the node to flood it. The emergency admin has a turn
-	// of its own, and does not wait behind these.
-	turn chan struct{}
+	// strangers cannot use the node to flood it. It also guards forgeries. The
+	// emergency admin has a turn and a throttle of its own.
+	turn      chan struct{}
+	forgeries throttle
 }
 
-func (l *logins) create(ctx context.Context, in *body[NewSession]) (*body[CreatedSession], error) {
+type loginRequest struct {
+	Body NewSession
+	from netip.Addr
+}
+
+func (r *loginRequest) Resolve(ctx huma.Context) []error {
+	r.from = clientOf(ctx.RemoteAddr())
+	return nil
+}
+
+func (l *logins) create(ctx context.Context, in *loginRequest) (*body[CreatedSession], error) {
 	provider, err := loginProvider(l.node)
 	if err != nil {
 		return nil, err
 	}
-	person, err := l.verify(ctx, provider, in.Body.IDToken)
-	if errors.Is(err, oidc.ErrUnavailable) {
-		l.log.Warn("a login could not be checked", "issuer", provider.Issuer, "error", err)
-		return nil, huma.Error503ServiceUnavailable("the node cannot check logins with the identity provider now; its log says why")
-	}
+	person, err := l.verify(ctx, provider, in)
 	if err != nil {
-		return nil, huma.Error401Unauthorized("the ID token is not valid: " + err.Error())
+		return nil, err
 	}
 	role, ok := provider.RoleOf(person.Groups)
 	if !ok {
@@ -222,16 +230,36 @@ func (l *logins) create(ctx context.Context, in *body[NewSession]) (*body[Create
 	return &body[CreatedSession]{CreatedSession{fromSession(session, role), value}}, nil
 }
 
-func (l *logins) verify(ctx context.Context, provider identity.Provider, idToken string) (oidc.Person, error) {
-	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
-	defer cancel()
+// verify refuses what is plainly wrong before it waits for a turn.
+func (l *logins) verify(ctx context.Context, provider identity.Provider, in *loginRequest) (oidc.Person, error) {
+	invalid := func(err error) error { return huma.Error401Unauthorized("the ID token is not valid: " + err.Error()) }
+	if err := oidc.CheckClaims(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken); err != nil {
+		return oidc.Person{}, invalid(err)
+	}
 	select {
 	case l.turn <- struct{}{}:
 		defer func() { <-l.turn }()
 	case <-ctx.Done():
-		return oidc.Person{}, fmt.Errorf("%w: other logins are still waiting for it", oidc.ErrUnavailable)
+		return oidc.Person{}, ctx.Err()
 	}
-	return oidc.Verify(ctx, provider.Issuer, provider.ClientID, idToken)
+	if wait := l.forgeries.wait(in.from); wait > 0 {
+		return oidc.Person{}, huma.ErrorWithHeaders(
+			huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"),
+			http.Header{"Retry-After": {retryAfter(wait)}})
+	}
+	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	defer cancel()
+	person, err := oidc.Verify(ctx, provider.Issuer, provider.ClientID, in.Body.IDToken)
+	if errors.Is(err, oidc.ErrUnavailable) {
+		l.log.Warn("a login could not be checked", "issuer", provider.Issuer, "error", err)
+		return oidc.Person{}, huma.Error503ServiceUnavailable("the node cannot check logins with the identity provider now; its log says why")
+	}
+	if err != nil {
+		l.forgeries.failed(in.from)
+		return oidc.Person{}, invalid(err)
+	}
+	l.forgeries.succeeded(in.from)
+	return person, nil
 }
 
 func noRole(groups []string) string {

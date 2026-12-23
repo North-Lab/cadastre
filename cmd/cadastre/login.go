@@ -70,7 +70,7 @@ func login(ctx context.Context, address, certificateFile string, stdout io.Write
 	}
 	if created.JSON201 == nil {
 		return refusal(created.HTTPResponse, created.ApplicationproblemJSON401, created.ApplicationproblemJSON403,
-			created.ApplicationproblemJSON404, created.ApplicationproblemJSON409, created.ApplicationproblemJSON503)
+			created.ApplicationproblemJSON404, created.ApplicationproblemJSON409, created.ApplicationproblemJSON429, created.ApplicationproblemJSON503)
 	}
 	saved.Value = created.JSON201.Value
 	if err := saved.save(); err != nil {
@@ -123,7 +123,7 @@ func status(ctx context.Context, stdout io.Writer) error {
 		return errors.New("your session has ended; run cadastre login")
 	}
 	if session.JSON200 == nil {
-		return refusal(session.HTTPResponse, session.ApplicationproblemJSON503)
+		return refusal(session.HTTPResponse, session.ApplicationproblemJSON403, session.ApplicationproblemJSON503)
 	}
 	node, err := api.GetStatusWithResponse(ctx)
 	if err != nil {
@@ -164,7 +164,7 @@ func (s savedSession) end(ctx context.Context) error {
 
 func (s savedSession) connect() (*client.ClientWithResponses, error) {
 	if err := client.CheckAddress(s.URL); err != nil {
-		return nil, fmt.Errorf("the address %q cannot be used: %w", s.URL, err)
+		return nil, fmt.Errorf("the address of the node cannot be used: %w", err)
 	}
 	roots, err := client.TrustedRoots(s.CACertificateFile)
 	if err != nil {

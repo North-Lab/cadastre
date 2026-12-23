@@ -3,9 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,8 +82,8 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 			return
 		}
 		caller, refusal := a.authenticate(r)
-		if refusal == nil && caller.role != tokens.Admin && !changesNothing(r.Method) && !a.access.everyRole.include(r) {
-			refusal = huma.Error403Forbidden("a read-only " + caller.credential + " cannot change anything")
+		if refusal == nil && !a.access.everyRole.include(r) {
+			refusal = caller.checkRole(r.Method)
 		}
 		if refusal != nil {
 			refuse(w, refusal)
@@ -97,7 +95,7 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 
 func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 	if delayed, ok := refusal.(tooManyFailures); ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(delayed.wait.Seconds()))))
+		w.Header().Set("Retry-After", retryAfter(delayed.wait))
 		refusal = delayed.StatusError
 	}
 	if refusal.GetStatus() == http.StatusUnauthorized {
@@ -111,11 +109,23 @@ func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 
 // caller is whoever sent a request.
 type caller struct {
+	// role is empty for a session whose groups no longer have one.
 	role tokens.Role
 	// credential is what they used, for a refusal to name.
 	credential string
 	// session is nil unless they used one.
 	session *identity.Session
+}
+
+func (c caller) checkRole(method string) huma.StatusError {
+	switch {
+	case c.role == "":
+		return huma.Error403Forbidden("none of your groups has a role in Cadastre any more")
+	case c.role != tokens.Admin && !changesNothing(method):
+		return huma.Error403Forbidden("a read-only " + c.credential + " cannot change anything")
+	default:
+		return nil
+	}
 }
 
 type callerKey struct{}
@@ -180,7 +190,7 @@ func (a *authenticator) checkEmergencyAdmin(r *http.Request) huma.StatusError {
 	case <-r.Context().Done():
 		return errUnauthorized
 	}
-	client := clientOf(r)
+	client := clientOf(r.RemoteAddr)
 	if wait := a.logins.wait(client); wait > 0 {
 		return tooManyFailures{huma.Error429TooManyRequests("too many failed logins from this address; Retry-After says how many seconds to wait"), wait}
 	}

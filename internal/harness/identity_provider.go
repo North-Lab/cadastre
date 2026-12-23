@@ -23,6 +23,8 @@ const ClientID = "cadastre-cli"
 // IdentityProvider is a fake OpenID Connect provider with the device-code flow.
 type IdentityProvider struct {
 	URL string
+	// VerificationURI is the address that a login shows, if a test sets it.
+	VerificationURI string
 
 	t       testing.TB
 	server  *httptest.Server
@@ -32,6 +34,7 @@ type IdentityProvider struct {
 
 	mu       sync.Mutex
 	stalled  chan struct{}
+	stumbles int
 	pending  map[string]string // from user code to device code
 	outcomes map[string]map[string]string
 }
@@ -99,17 +102,31 @@ func (p *IdentityProvider) startDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceCode, userCode := rand.Text(), rand.Text()[:8]
+	shown := p.URL + "/activate"
+	if p.VerificationURI != "" {
+		shown = p.VerificationURI
+	}
 	p.mu.Lock()
 	p.pending[userCode] = deviceCode
 	p.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{
-		"device_code": deviceCode, "user_code": userCode, "verification_uri": p.URL + "/activate",
-		"verification_uri_complete": p.URL + "/activate?code=" + userCode, "expires_in": 60, "interval": 1,
+		"device_code": deviceCode, "user_code": userCode, "verification_uri": shown,
+		"expires_in": 60, "interval": 1,
 	})
 }
 
 func (p *IdentityProvider) pollDevice(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
+	if p.stumbles > 0 {
+		p.stumbles--
+		stumble := p.stumbles
+		p.mu.Unlock()
+		if stumble%2 == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
 	outcome := p.outcomes[r.FormValue("device_code")]
 	p.mu.Unlock()
 	switch {
@@ -142,6 +159,14 @@ func (p *IdentityProvider) finish(userCode string, outcome map[string]string) {
 		p.t.Fatalf("no login shows the code %q", userCode)
 	}
 	p.outcomes[deviceCode] = outcome
+}
+
+// Stumble makes the next two polls of a login fail: one with an error of a
+// proxy, and one with a lost connection.
+func (p *IdentityProvider) Stumble() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stumbles = 2
 }
 
 // Token is a signed ID token. The given claims replace the usual ones, and a

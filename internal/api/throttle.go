@@ -1,8 +1,9 @@
 package api
 
 import (
-	"net/http"
+	"math"
 	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -52,7 +53,9 @@ func (t throttle) succeeded(client netip.Addr) { delete(t, client) }
 // its /64. A whole network is often one /64, and counting it as one client
 // would let any device in it keep the emergency admin out. Checking one
 // password at a time still limits a device that changes its address.
-func clientOf(r *http.Request) netip.Addr {
-	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+func clientOf(remoteAddress string) netip.Addr {
+	from, _ := netip.ParseAddrPort(remoteAddress)
 	return from.Addr().Unmap()
 }
+
+func retryAfter(wait time.Duration) string { return strconv.Itoa(int(math.Ceil(wait.Seconds()))) }
