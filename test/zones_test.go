@@ -168,15 +168,15 @@ func TestRepeatingAWriteChangesNothing(t *testing.T) {
 	api := node.AdminClient()
 	settings := client.ZoneSettings{Name: "home.example"}
 	zone := createZone(t, node, settings)
-	if again := createZone(t, node, settings); !reflect.DeepEqual(again, zone) {
-		t.Errorf("creating the zone again gave %+v, want %+v", again, zone)
+	if again, err := api.CreateZoneWithResponse(t.Context(), settings); err != nil || again.JSON200 == nil || !reflect.DeepEqual(*again.JSON200, zone) {
+		t.Errorf("creating the zone again: %v, %s: %s, want 200 and %+v", err, again.Status(), again.Body, zone)
 	}
 	www := recordSet("www.home.example", "A", 60, "192.0.2.1")
 	set := createRecordSet(t, node, zone.Id, www)
 	before := serial(t, node, zone.Id)
 
-	if again := createRecordSet(t, node, zone.Id, www); !reflect.DeepEqual(again, set) {
-		t.Errorf("creating the record set again gave %+v, want %+v", again, set)
+	if again, err := api.CreateRecordSetWithResponse(t.Context(), zone.Id, www); err != nil || again.JSON200 == nil || !reflect.DeepEqual(*again.JSON200, set) {
+		t.Errorf("creating the record set again: %v, %s: %s, want 200 and %+v", err, again.Status(), again.Body, set)
 	}
 	if replaced, err := api.ReplaceRecordSetWithResponse(t.Context(), zone.Id, set.Id, www); err != nil || !reflect.DeepEqual(*replaced.JSON200, set) {
 		t.Errorf("replacing it with itself: %v, %s", err, replaced.Body)
@@ -294,7 +294,7 @@ func TestNullSOASettingMeansTheDefault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response.JSON201 == nil || !reflect.DeepEqual(*response.JSON201, want) {
+		if response.JSON200 == nil || !reflect.DeepEqual(*response.JSON200, want) {
 			t.Errorf("soa %s answered %s: %s", soa, response.Status(), response.Body)
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -73,7 +75,7 @@ func registerZones(api huma.API, node *cluster.Node) {
 		zoneURL       = zonesURL + "/{zone_id}"
 		recordSetsURL = zoneURL + "/record-sets"
 		recordSetURL  = recordSetsURL + "/{record_set_id}"
-		repeatable    = "Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict."
+		repeatable    = "Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict."
 	)
 	operation := func(id, method, path, summary string, statuses ...int) huma.Operation {
 		return huma.Operation{
@@ -81,9 +83,13 @@ func registerZones(api huma.API, node *cluster.Node) {
 			Errors: append(statuses, http.StatusServiceUnavailable),
 		}
 	}
-	creation := func(o huma.Operation) huma.Operation {
+	creation := func(o huma.Operation, object reflect.Type) huma.Operation {
 		o.DefaultStatus = http.StatusCreated
 		o.Description = repeatable
+		o.Responses = map[string]*huma.Response{strconv.Itoa(http.StatusOK): {
+			Description: "The same object already existed",
+			Content:     map[string]*huma.MediaType{"application/json": {Schema: api.OpenAPI().Components.Schemas.Schema(object, true, "")}},
+		}}
 		return o
 	}
 
@@ -100,9 +106,14 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[ZoneList]{list}, nil
 		})
 
-	registerProtected(api, creation(operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict)),
-		func(_ context.Context, in *body[ZoneSettings]) (*body[Zone], error) {
-			return changeZone(node, zones.CreateZone, newID(), in.Body)
+	registerProtected(api, creation(operation("create-zone", http.MethodPost, zonesURL, "Create a zone", http.StatusConflict), reflect.TypeFor[Zone]()),
+		func(_ context.Context, in *body[ZoneSettings]) (*created[Zone], error) {
+			id := newID()
+			zone, err := changeZone(node, zones.CreateZone, id, in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return &created[Zone]{creationStatus(id, zone.Body.ID), zone.Body}, nil
 		})
 
 	registerProtected(api, operation("get-zone", http.MethodGet, zoneURL, "One zone", http.StatusNotFound),
@@ -149,12 +160,17 @@ func registerZones(api huma.API, node *cluster.Node) {
 			return &body[RecordSetList]{list}, nil
 		})
 
-	registerProtected(api, creation(operation("create-record-set", http.MethodPost, recordSetsURL, "Create a record set", http.StatusNotFound, http.StatusConflict)),
+	registerProtected(api, creation(operation("create-record-set", http.MethodPost, recordSetsURL, "Create a record set", http.StatusNotFound, http.StatusConflict), reflect.TypeFor[RecordSet]()),
 		func(_ context.Context, in *struct {
 			ZonePath
 			Body RecordSetSettings
-		}) (*body[RecordSet], error) {
-			return changeRecordSet(node, zones.CreateRecordSet, in.ZoneID, newID(), in.Body)
+		}) (*created[RecordSet], error) {
+			id := newID()
+			set, err := changeRecordSet(node, zones.CreateRecordSet, in.ZoneID, id, in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return &created[RecordSet]{creationStatus(id, set.Body.ID), set.Body}, nil
 		})
 
 	registerProtected(api, operation("get-record-set", http.MethodGet, recordSetURL, "One record set", http.StatusNotFound),
@@ -183,6 +199,20 @@ func registerZones(api huma.API, node *cluster.Node) {
 			_, err := node.ChangeZones(zones.Change{Operation: zones.DeleteRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
 			return nil, toHTTP(err)
 		})
+}
+
+type created[T any] struct {
+	Status int
+	Body   T
+}
+
+// creationStatus tells a new object, which has the ID chosen for it, from one
+// that already existed.
+func creationStatus(chosenID, id string) int {
+	if id == chosenID {
+		return http.StatusCreated
+	}
+	return http.StatusOK
 }
 
 func changeZone(node *cluster.Node, operation zones.Operation, id string, settings ZoneSettings) (*body[Zone], error) {

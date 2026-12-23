@@ -110,7 +110,12 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
 	api, err := client.NewClient(address,
-		client.WithHTTPClient(&http.Client{Transport: transport, Timeout: requestTimeout}),
+		client.WithHTTPClient(&http.Client{
+			Transport: transport,
+			Timeout:   requestTimeout,
+			// Go would send the password along, even to http on the same host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}),
 		client.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
 			r.SetBasicAuth(emergencyAdminUser, password)
 			return nil

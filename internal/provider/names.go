@@ -20,16 +20,10 @@ func sameName(a, b string) bool {
 }
 
 // replaceIfOtherName replaces an object whose name changes, but not when only
-// the spelling does. An invalid name is left for the API to refuse, because a
-// replacement would delete the object first.
+// the spelling does.
 func replaceIfOtherName() planmodifier.String {
 	const description = "Another name replaces the object. Another spelling of the same name does not."
 	return stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-		if !req.PlanValue.IsUnknown() {
-			if _, err := wire.ParseName(req.PlanValue.ValueString()); err != nil {
-				return
-			}
-		}
 		resp.RequiresReplace = req.PlanValue.IsUnknown() || !sameName(req.StateValue.ValueString(), req.PlanValue.ValueString())
 	}, description, description)
 }

@@ -83,7 +83,7 @@ curl --user admin --json '{"name": "www.home.example", "type": "A", "ttl": 300, 
 dig @192.0.2.1 www.home.example
 ```
 
-A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
+A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
 
 **Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not.
 
@@ -168,6 +168,8 @@ dig @192.0.2.1 www.home.example
 
 Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
+Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
+
 **Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`.
 
 **Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
@@ -179,7 +181,7 @@ tofu import cadastre_record_set.www 'home.example www.home.example A'
 
 An ID works in place of the zone's name, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
 
-An existing object with the same settings needs no import: creating it adopts it. One with other settings is refused, and the error names its ID.
+The provider never adopts an object that exists: creating it again is refused until you import it. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 

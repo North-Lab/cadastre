@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 type zoneResource struct{ configured }
@@ -97,6 +98,33 @@ func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 
 func (r *zoneResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.use(req.ProviderData, &resp.Diagnostics)
+}
+
+// ValidateConfig finds mistakes before a replacement deletes the old zone.
+func (r *zoneResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	if !req.Config.Raw.IsFullyKnown() {
+		return
+	}
+	var config zoneModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	var soa soaModel
+	if !config.SOA.IsNull() {
+		resp.Diagnostics.Append(config.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	soa = soa.withDefaults(config.Name)
+	wanted := zones.Zone{Name: config.Name.ValueString(), SOA: zones.SOA{
+		PrimaryServer: soa.PrimaryServer.ValueString(),
+		Mailbox:       soa.Mailbox.ValueString(),
+		Refresh:       checkSeconds(&resp.Diagnostics, "soa.refresh", soa.Refresh),
+		Retry:         checkSeconds(&resp.Diagnostics, "soa.retry", soa.Retry),
+		Expire:        checkSeconds(&resp.Diagnostics, "soa.expire", soa.Expire),
+		NegativeTTL:   checkSeconds(&resp.Diagnostics, "soa.negative_ttl", soa.NegativeTTL),
+		TTL:           checkSeconds(&resp.Diagnostics, "soa.ttl", soa.TTL),
+	}}
+	check(&resp.Diagnostics, zones.Change{Operation: zones.CreateZone, Zone: &wanted})
 }
 
 // ModifyPlan plans the default of each SOA setting that is left out. Without

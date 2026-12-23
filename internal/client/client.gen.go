@@ -385,7 +385,7 @@ type ClientInterface interface {
 
 	// CreateZoneWithBody Create a zone
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -394,7 +394,7 @@ type ClientInterface interface {
 
 	// CreateZone Create a zone
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -432,7 +432,7 @@ type ClientInterface interface {
 
 	// CreateRecordSetWithBody Create a record set
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -441,7 +441,7 @@ type ClientInterface interface {
 
 	// CreateRecordSet Create a record set
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -537,7 +537,7 @@ func (c *Client) ListZones(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // CreateZoneWithBody Create a zone
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -556,7 +556,7 @@ func (c *Client) CreateZoneWithBody(ctx context.Context, contentType string, bod
 
 // CreateZone Create a zone
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -654,7 +654,7 @@ func (c *Client) ListRecordSets(ctx context.Context, zoneId string, reqEditors .
 
 // CreateRecordSetWithBody Create a record set
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -673,7 +673,7 @@ func (c *Client) CreateRecordSetWithBody(ctx context.Context, zoneId string, con
 
 // CreateRecordSet Create a record set
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1310,7 +1310,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateZoneWithBodyWithResponse Create a zone
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1319,7 +1319,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateZoneWithResponse Create a zone
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1363,7 +1363,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRecordSetWithBodyWithResponse Create a record set
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1372,7 +1372,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRecordSetWithResponse Create a record set
 	//
-	// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1624,6 +1624,8 @@ func (r ListZonesResponse) ContentType() string {
 type CreateZoneResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Zone
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *Zone
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -1636,6 +1638,11 @@ type CreateZoneResponse struct {
 	ApplicationproblemJSON500 *ErrorModel
 	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
 	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateZoneResponse) GetJSON200() *Zone {
+	return r.JSON200
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
@@ -1997,6 +2004,8 @@ func (r ListRecordSetsResponse) ContentType() string {
 type CreateRecordSetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RecordSet
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *RecordSet
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -2011,6 +2020,11 @@ type CreateRecordSetResponse struct {
 	ApplicationproblemJSON500 *ErrorModel
 	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
 	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateRecordSetResponse) GetJSON200() *RecordSet {
+	return r.JSON200
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
@@ -2354,7 +2368,7 @@ func (c *ClientWithResponses) ListZonesWithResponse(ctx context.Context, reqEdit
 
 // CreateZoneWithBodyWithResponse Create a zone
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -2369,7 +2383,7 @@ func (c *ClientWithResponses) CreateZoneWithBodyWithResponse(ctx context.Context
 
 // CreateZoneWithResponse Create a zone
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -2449,7 +2463,7 @@ func (c *ClientWithResponses) ListRecordSetsWithResponse(ctx context.Context, zo
 
 // CreateRecordSetWithBodyWithResponse Create a record set
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -2464,7 +2478,7 @@ func (c *ClientWithResponses) CreateRecordSetWithBodyWithResponse(ctx context.Co
 
 // CreateRecordSetWithResponse Create a record set
 //
-// Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -2696,6 +2710,13 @@ func ParseCreateZoneResponse(rsp *http.Response) (*CreateZoneResponse, error) {
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Zone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
 		var dest Zone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -2997,6 +3018,13 @@ func ParseCreateRecordSetResponse(rsp *http.Response) (*CreateRecordSetResponse,
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RecordSet
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
 		var dest RecordSet
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {

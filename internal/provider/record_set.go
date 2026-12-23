@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 type recordSetResource struct{ configured }
@@ -61,6 +62,28 @@ func (r *recordSetResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 
 func (r *recordSetResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.use(req.ProviderData, &resp.Diagnostics)
+}
+
+// ValidateConfig finds mistakes before a replacement deletes the old record
+// set. The zone is often not known yet, and these checks do not need it.
+func (r *recordSetResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config recordSetModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	values, err := config.Values.ToTerraformValue(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError(invalidConfiguration, err.Error())
+	}
+	if resp.Diagnostics.HasError() || config.Name.IsUnknown() || config.Type.IsUnknown() || config.TTL.IsUnknown() || !values.IsFullyKnown() {
+		return
+	}
+	settings := config.settings(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	check(&resp.Diagnostics, zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
+		Name: settings.Name, Type: string(settings.Type), Values: settings.Values,
+		TTL: checkSeconds(&resp.Diagnostics, "ttl", config.TTL),
+	}})
 }
 
 func (r *recordSetResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
