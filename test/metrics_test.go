@@ -143,6 +143,60 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 	}
 }
 
+// gauge returns the value of a series that has to be there.
+func gauge(t *testing.T, scraped, series string) float64 {
+	t.Helper()
+	value, found := metric(t, scraped, series)
+	if !found {
+		t.Fatalf("%s is missing in\n%s", series, scraped)
+	}
+	return value
+}
+
+func TestMetricsShowTheVersionTheCacheAndHowFarRaftIs(t *testing.T) {
+	t.Parallel()
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(addressRecord(q.Name(), 60, 1))
+	})
+	version, err := node.Client().GetVersionWithResponse(t.Context())
+	if err != nil || version.JSON200 == nil {
+		t.Fatalf("reading the version: %v, %s", err, version.Body)
+	}
+	askNode(t, node, clientQuery{name: "one.example."})
+	requireMetrics(t, node, map[string]float64{
+		`cadastre_build_info{version="` + version.JSON200.Version + `"}`: 1,
+		"cadastre_cache_entries": 1,
+	})
+	const term, commit, applied = "cadastre_raft_term", "cadastre_raft_commit_index", "cadastre_raft_applied_index"
+	const size, limit = "cadastre_cache_bytes", "cadastre_cache_limit_bytes"
+	before := scrape(t, node)
+	for _, series := range []string{term, commit, applied, size} {
+		if gauge(t, before, series) <= 0 {
+			t.Errorf("%s is not above zero in\n%s", series, before)
+		}
+	}
+	if gauge(t, before, limit) <= gauge(t, before, size) {
+		t.Errorf("one answer fills the cache:\n%s", before)
+	}
+
+	askNode(t, node, clientQuery{name: "two.example."})
+	createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	waitForMetrics(t, node, func(scraped string) (missing string) {
+		for _, series := range []string{commit, applied, size} {
+			if gauge(t, scraped, series) <= gauge(t, before, series) {
+				missing += "\n" + series + " has not risen"
+			}
+		}
+		return missing
+	})
+	after := scrape(t, node)
+	for _, series := range []string{term, limit} {
+		if gauge(t, after, series) != gauge(t, before, series) {
+			t.Errorf("%s changed from\n%s\nto\n%s", series, before, after)
+		}
+	}
+}
+
 func changes(object, route, result string) string {
 	return `cadastre_changes_total{object="` + object + `",result="` + result + `",route="` + route + `"}`
 }
@@ -190,6 +244,7 @@ func TestEachNodeOfAClusterCountsAReplicatedChangeOnce(t *testing.T) {
 func TestMetricsShowBlocklistVersionsAndUpstreamsOutOfUse(t *testing.T) {
 	t.Parallel()
 	const file = "ads.example\ntracker.example\n"
+	start := time.Now().Unix()
 	host := startListHost(t, map[string]string{"/ads": file})
 	node, _ := startForwarding(t, answerForLists)
 	list := createBlocklist(t, node, "ads", host.url("/ads"))
@@ -211,6 +266,19 @@ func TestMetricsShowBlocklistVersionsAndUpstreamsOutOfUse(t *testing.T) {
 		`cadastre_upstream_in_use{upstream="silent"}`:                       0,
 		queries("SERVFAIL", "upstreams-failed"):                             1,
 	})
+	scraped, end := scrape(t, node), time.Now().Unix()
+	for _, series := range []string{
+		`cadastre_blocklist_downloaded_timestamp_seconds{blocklist="ads"}`,
+		`cadastre_blocklist_checked_timestamp_seconds{blocklist="ads"}`,
+		`cadastre_blocklist_checked_timestamp_seconds{blocklist="broken"}`,
+	} {
+		if at := gauge(t, scraped, series); at < float64(start) || at > float64(end) {
+			t.Errorf("%s is %v, want a time from %d to %d", series, at, start, end)
+		}
+	}
+	if at, found := metric(t, scraped, `cadastre_blocklist_downloaded_timestamp_seconds{blocklist="broken"}`); found {
+		t.Errorf("a blocklist that was never downloaded has the time %v", at)
+	}
 
 	requireStatus(t, "deleting a blocklist", http.StatusNoContent, "")(node.AdminClient().DeleteBlocklistWithResponse(t.Context(), list.Id))
 	if scraped := scrape(t, node); strings.Contains(scraped, `blocklist="ads"`) {
