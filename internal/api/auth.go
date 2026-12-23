@@ -6,12 +6,14 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
@@ -64,13 +66,15 @@ type authenticator struct {
 	exempt             *exceptions
 	// logins also keeps strangers' guesses from taking every CPU away from DNS,
 	// because checking a password is slow on purpose.
-	logins *loginGuard
+	logins   *loginGuard
+	recorder *loginRecorder
 }
 
 func newAuthenticator(options Options, exempt *exceptions) *authenticator {
 	return &authenticator{
 		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, exempt: exempt,
-		logins: newLoginGuard(),
+		logins:   newLoginGuard(),
+		recorder: newLoginRecorder(options.Node.RecordLogin, options.Log),
 	}
 }
 
@@ -90,6 +94,7 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 			refuse(w, refusal)
 			return
 		}
+		caller.client = clientOf(r.RemoteAddr)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	})
 }
@@ -119,6 +124,7 @@ type caller struct {
 	credential string
 	// writer owns what they create.
 	writer owners.Owner
+	client netip.Addr
 	// session is nil unless they used one.
 	session *identity.Session
 }
@@ -136,11 +142,15 @@ func (c caller) checkRole(method string) huma.StatusError {
 
 type callerKey struct{}
 
-// writerOf returns who sent the request that a handler of a protected operation
-// is answering.
-func writerOf(ctx context.Context) owners.Owner {
+// originOf returns where the request comes from that a handler of a protected
+// operation is answering.
+func originOf(ctx context.Context) audit.Origin {
 	from, _ := ctx.Value(callerKey{}).(caller)
-	return from.writer
+	return newOrigin(from.writer, from.client)
+}
+
+func newOrigin(writer owners.Owner, client netip.Addr) audit.Origin {
+	return audit.Origin{Writer: writer, Route: audit.API, Client: client.String()}
 }
 
 func (a *authenticator) authenticate(r *http.Request) (caller, error) {
@@ -148,7 +158,12 @@ func (a *authenticator) authenticate(r *http.Request) (caller, error) {
 	switch {
 	case !ok:
 		admin := owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}
-		return caller{role: access.Admin, credential: "password", writer: admin}, a.checkEmergencyAdmin(r)
+		if err := a.checkEmergencyAdmin(r); err != nil {
+			return caller{}, err
+		}
+		client := clientOf(r.RemoteAddr)
+		a.recorder.loggedIn(client, newOrigin(admin, client))
+		return caller{role: access.Admin, credential: "password", writer: admin}, nil
 	case identity.IsValue(value):
 		return a.checkSession(value)
 	default:

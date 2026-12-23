@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 
-	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/audit"
 )
 
 // readFrom opens one part of the replicated state and reads it.
@@ -20,16 +20,16 @@ func readFrom[S, T any](open func() (S, error), read func(S) (T, error)) (*body[
 }
 
 // changeWith makes a change to one part of the replicated state.
-func changeWith[C, T any](ctx context.Context, apply func(owners.Owner, C) (C, error), change C, result func(C) T) (*body[T], error) {
-	applied, err := apply(writerOf(ctx), change)
+func changeWith[C, T any](ctx context.Context, apply func(audit.Origin, C) (C, error), change C, result func(C) T) (*body[T], error) {
+	applied, err := apply(originOf(ctx), change)
 	if err != nil {
 		return nil, toHTTP(err)
 	}
 	return &body[T]{result(applied)}, nil
 }
 
-func deleteWith[C any](ctx context.Context, apply func(owners.Owner, C) (C, error), change C) (*struct{}, error) {
-	_, err := apply(writerOf(ctx), change)
+func deleteWith[C any](ctx context.Context, apply func(audit.Origin, C) (C, error), change C) (*struct{}, error) {
+	_, err := apply(originOf(ctx), change)
 	return nil, toHTTP(err)
 }
 

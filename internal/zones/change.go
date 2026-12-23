@@ -1,6 +1,7 @@
 package zones
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -245,21 +246,26 @@ func (s *Store) deleteZone(writer owners.Owner, id string, force bool) error {
 }
 
 func (z *zone) checkHoldsNoOthers() error {
-	var names []string
+	var others []owners.Owner
 	for _, set := range z.sets {
 		if set.Owner != z.Owner {
-			names = append(names, set.Owner.String())
+			others = append(others, set.Owner)
 		}
 	}
-	if len(names) == 0 {
+	if len(others) == 0 {
 		return nil
 	}
-	others := len(names)
-	slices.Sort(names)
-	return &problem.Problem{
-		Kind: problem.Conflict, Type: problem.ZoneHoldsOthers,
-		Reason: fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", others, strings.Join(slices.Compact(names), ", ")),
+	sets := len(others)
+	slices.SortFunc(others, func(a, b owners.Owner) int {
+		return cmp.Or(strings.Compare(string(a.Kind), string(b.Kind)), strings.Compare(a.Name, b.Name))
+	})
+	others = slices.Compact(others)
+	names := make([]string, len(others))
+	for i, owner := range others {
+		names[i] = owner.String()
 	}
+	return owners.Refuse(owners.Refusal{Type: problem.ZoneHoldsOthers, Owners: others},
+		fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", sets, strings.Join(names, ", ")))
 }
 
 func (s *Store) createRecordSet(wanted RecordSet) (*recordSet, error) {
@@ -386,6 +392,22 @@ func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (*reco
 	}
 	set.Owner = writer
 	return set, nil
+}
+
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) (zones []Zone, sets []RecordSet) {
+	for _, zone := range s.Zones() {
+		if zone.Owner == owner {
+			zones = append(zones, zone)
+		}
+		held, _ := s.RecordSets(zone.ID)
+		for _, set := range held {
+			if set.Owner == owner {
+				sets = append(sets, set.RecordSet)
+			}
+		}
+	}
+	return zones, sets
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

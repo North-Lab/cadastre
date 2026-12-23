@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -194,6 +195,11 @@ func (s *Store) takeOver(writer owners.Owner, id string) (Token, error) {
 	}
 	existing.Owner = writer
 	return existing.Token, nil
+}
+
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) []Token {
+	return slices.DeleteFunc(s.Tokens(), func(t Token) bool { return t.Owner != owner })
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/North-Lab/cadastre/internal/api"
+	"github.com/North-Lab/cadastre/internal/cluster"
 )
 
 const attacker = "192.0.2.66:1234"
@@ -26,7 +28,7 @@ func newLogin(t *testing.T) logIn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(api.Options{EmergencyAdminHash: string(hash)})
+	handler := api.New(api.Options{Node: &cluster.Node{}, EmergencyAdminHash: string(hash), Log: slog.New(slog.DiscardHandler)})
 	return func(from, password string) (int, time.Duration) {
 		request := httptest.NewRequest(http.MethodGet, "/v1/unknown", nil)
 		request.RemoteAddr = from

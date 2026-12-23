@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/networks"
@@ -20,6 +22,8 @@ import (
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
+
+var errUnknownChange = errors.New("unknown kind of change")
 
 // replicatedState stops at the first committed change that it cannot read, such
 // as one from a newer version. Going on without it would give this node other
@@ -31,6 +35,7 @@ type replicatedState struct {
 	filtering *filtering.Store
 	tokens    *tokens.Store
 	identity  *identity.Store
+	audit     *audit.Store
 	log       *slog.Logger
 	fault     atomic.Pointer[error]
 }
@@ -39,7 +44,7 @@ func newReplicatedState(log *slog.Logger) *replicatedState {
 	groups := networks.NewStore()
 	return &replicatedState{
 		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
-		tokens: tokens.NewStore(), identity: identity.NewStore(), log: log,
+		tokens: tokens.NewStore(), identity: identity.NewStore(), audit: audit.NewStore(), log: log,
 	}
 }
 
@@ -52,16 +57,21 @@ func (s *replicatedState) unreadable() error {
 }
 
 // logEntry is one change to the replicated state, and who makes it. Exactly one
-// of the other fields is set. An entry from before there were owners has no
-// writer, and so changes only objects without an owner.
+// of the last seven fields is set. An entry from before there were owners has no
+// writer, and so changes only objects without an owner. One from before there
+// was an audit history has no time.
 type logEntry struct {
-	Writer    owners.Owner      `json:"writer,omitzero"`
+	audit.Origin
+	// Time is from the clock of the node that wrote the entry, because every node
+	// must give the audit entry the same one.
+	Time      time.Time         `json:"time,omitzero"`
 	Zones     *zones.Change     `json:"zones,omitempty"`
 	Settings  *settings.Change  `json:"settings,omitempty"`
 	Networks  *networks.Change  `json:"networks,omitempty"`
 	Filtering *filtering.Change `json:"filtering,omitempty"`
 	Tokens    *tokens.Change    `json:"api_tokens,omitempty"`
 	Identity  *identity.Change  `json:"identity,omitempty"`
+	Login     *login            `json:"login,omitempty"`
 }
 
 // result holds what the store of a change returned, whose type depends on its kind.
@@ -77,6 +87,7 @@ type snapshot struct {
 	Filtering filtering.Snapshot `json:"filtering,omitzero"`
 	Tokens    tokens.Snapshot    `json:"api_tokens"`
 	Identity  identity.Snapshot  `json:"identity,omitzero"`
+	Audit     audit.Snapshot     `json:"audit_history,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -115,6 +126,10 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	if err := decode(bytes.NewReader(data), &entry); err != nil {
 		return nil, err
 	}
+	return s.applyAndRecord(entry)
+}
+
+func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 	switch {
 	case entry.Zones != nil:
 		return s.zones.Apply(entry.Writer, *entry.Zones)
@@ -128,8 +143,10 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
 	case entry.Identity != nil:
 		return s.identity.Apply(entry.Writer, *entry.Identity)
+	case entry.Login != nil:
+		return nil, nil
 	default:
-		return nil, errors.New("unknown kind of change")
+		return nil, errUnknownChange
 	}
 }
 
@@ -162,7 +179,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot()}, nil
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(), s.tokens.Snapshot(), s.identity.Snapshot(), s.audit.Snapshot()}, nil
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -188,6 +205,7 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceFiltering()
 	replaceTokens()
 	replaceIdentity()
+	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
 	return nil
 }

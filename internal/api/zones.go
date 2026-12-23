@@ -137,13 +137,13 @@ func registerZones(api huma.API, node *cluster.Node) {
 			ZonePath
 			Force bool `query:"force" doc:"Also delete the record sets that belong to others. Without it, a zone that has any is not deleted."`
 		}) (*struct{}, error) {
-			_, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: in.ZoneID}, Force: in.Force})
+			_, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: in.ZoneID}, Force: in.Force})
 			return nil, toHTTP(err)
 		})
 
 	registerProtected(api, described(operation("take-over-zone", http.MethodPost, zoneTakeoverURL, "Become a zone's owner", http.StatusNotFound), takeoverText+" The record sets in the zone keep their owners."),
 		func(ctx context.Context, in *ZonePath) (*body[Zone], error) {
-			applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: in.ZoneID}})
+			applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: in.ZoneID}})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -203,13 +203,13 @@ func registerZones(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, operation("delete-record-set", http.MethodDelete, recordSetURL, "Delete a record set", http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, in *RecordSetPath) (*struct{}, error) {
-			_, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.DeleteRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
+			_, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: zones.DeleteRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
 			return nil, toHTTP(err)
 		})
 
 	registerProtected(api, described(operation("take-over-record-set", http.MethodPost, recordSetTakeoverURL, "Become a record set's owner", http.StatusNotFound, http.StatusConflict), takeoverText),
 		func(ctx context.Context, in *RecordSetPath) (*body[RecordSet], error) {
-			applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: zones.TakeOverRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
+			applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: zones.TakeOverRecordSet, RecordSet: &zones.RecordSet{ID: in.RecordSetID, ZoneID: in.ZoneID}})
 			if err != nil {
 				return nil, toHTTP(err)
 			}
@@ -235,7 +235,7 @@ func changeZone(ctx context.Context, node *cluster.Node, operation zones.Operati
 	if settings.SOA.PrimaryServer == "" {
 		settings.SOA.PrimaryServer = settings.Name
 	}
-	applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: operation, Zone: &zones.Zone{
+	applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: operation, Zone: &zones.Zone{
 		ID: id, Name: settings.Name, Overlay: settings.Overlay, SOA: settings.SOA.toZones(),
 	}})
 	if err != nil {
@@ -245,7 +245,7 @@ func changeZone(ctx context.Context, node *cluster.Node, operation zones.Operati
 }
 
 func changeRecordSet(ctx context.Context, node *cluster.Node, operation zones.Operation, zoneID, id string, settings RecordSetSettings) (*body[RecordSet], error) {
-	applied, err := node.ChangeZones(writerOf(ctx), zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
+	applied, err := node.ChangeZones(originOf(ctx), zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
 		ID: id, ZoneID: zoneID, Name: settings.Name, Type: settings.Type, TTL: settings.TTL, Values: settings.Values, ReverseRecords: settings.ReverseRecords,
 	}})
 	if err != nil {

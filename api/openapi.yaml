@@ -67,6 +67,161 @@ components:
         - role
         - expires_at
       type: object
+    AuditEntry:
+      additionalProperties: false
+      properties:
+        action:
+          description: "What the request asked for. The entry's object can be another one than the request named: delete-zone also has an entry for each record set in the zone, and replace-token one for each object whose owner got another name. A login of the emergency admin is log-in, and one of a person is create-session."
+          examples:
+            - replace-record-set
+          type: string
+        after:
+          additionalProperties: {}
+          description: The object after the change, in the same form. Absent for a deleted object.
+          type: object
+        before:
+          additionalProperties: {}
+          description: The object before the change, with the fields that the API gives it except secrets and a zone's serial. A session is without its role, which follows from the identity provider's settings. Absent for a new object.
+          type: object
+        client:
+          description: The address that sent the request.
+          examples:
+            - 192.0.2.10
+          type: string
+        id:
+          description: Higher than the ID of every earlier entry.
+          format: int64
+          minimum: 0
+          type: integer
+        object:
+          $ref: "#/components/schemas/AuditObject"
+          description: What the entry is about.
+        omitted:
+          description: Whether before, after or both are absent because they are larger than 384 KiB.
+          type: boolean
+        refused:
+          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
+          type: string
+        route:
+          description: "The way the request came in: api. Later versions have more routes."
+          examples:
+            - api
+          type: string
+        secret_changed:
+          description: Whether the object got a new secret, which no entry shows.
+          type: boolean
+        time:
+          description: When the node that took the request passed it on, by that node's clock.
+          format: date-time
+          type: string
+        writer:
+          $ref: "#/components/schemas/Owner"
+          description: Who sent the request.
+      required:
+        - id
+        - time
+        - writer
+        - route
+        - action
+        - object
+      type: object
+    AuditHistory:
+      additionalProperties: false
+      properties:
+        entries:
+          description: The latest first.
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+          type: array
+        next:
+          description: Send it as before to get the entries that follow. Absent when there are none.
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+        - entries
+      type: object
+    AuditObject:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          description: zone, record-set, upstream, client-access, audit-retention, network, client-group, filtering-policy, default-filtering-policy, api-token, identity-provider, session or, for a login, emergency-admin. Later versions have more kinds.
+          examples:
+            - record-set
+          type: string
+        name:
+          description: The name that the object had after the change, or before its deletion.
+          examples:
+            - www.home.example.
+          type: string
+        type:
+          description: The type of a record set.
+          examples:
+            - A
+          type: string
+        zone_id:
+          description: The zone of a record set.
+          type: string
+      required:
+        - kind
+      type: object
+    AuditRetention:
+      additionalProperties: false
+      properties:
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - audit-retention
+          type: string
+        max_age_days:
+          description: Days after which an entry is removed.
+          examples:
+            - 90
+          format: int32
+          maximum: 3650
+          minimum: 1
+          type: integer
+        max_size_mib:
+          description: The most space that all entries together take, in MiB. The oldest are removed to make room. Every node holds them in memory.
+          examples:
+            - 32
+          format: int32
+          maximum: 256
+          minimum: 1
+          type: integer
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who set the limits or took them over. Nobody else can change or reset them. The defaults have no owner, and anyone can replace them.
+      required:
+        - id
+        - max_age_days
+        - max_size_mib
+      type: object
+    AuditRetentionSettings:
+      additionalProperties: false
+      properties:
+        max_age_days:
+          description: Days after which an entry is removed.
+          examples:
+            - 90
+          format: int32
+          maximum: 3650
+          minimum: 1
+          type: integer
+        max_size_mib:
+          description: The most space that all entries together take, in MiB. The oldest are removed to make room. Every node holds them in memory.
+          examples:
+            - 32
+          format: int32
+          maximum: 256
+          minimum: 1
+          type: integer
+      required:
+        - max_age_days
+        - max_size_mib
+      type: object
     ClientAccess:
       additionalProperties: false
       properties:
@@ -1378,6 +1533,404 @@ paths:
       summary: Become an API token's owner
       tags:
         - API tokens
+  /v1/audit-history:
+    get:
+      description: One entry for each object that a request changed, for each login of the emergency admin, and for each request that was refused because the object, or a record set in the zone, has another owner. An entry matches when it passes every filter.
+      operationId: list-audit-history
+      parameters:
+        - description: Only entries about the object with this ID or name. A DNS name can have any spelling, and finds the record sets of every type.
+          explode: false
+          in: query
+          name: object
+          schema:
+            description: Only entries about the object with this ID or name. A DNS name can have any spelling, and finds the record sets of every type.
+            examples:
+              - www.home.example
+            type: string
+        - description: Only entries of the writer with this name.
+          explode: false
+          in: query
+          name: writer
+          schema:
+            description: Only entries of the writer with this name.
+            examples:
+              - opentofu
+            type: string
+        - description: Only entries of this kind of writer.
+          explode: false
+          in: query
+          name: writer_kind
+          schema:
+            description: Only entries of this kind of writer.
+            examples:
+              - api-token
+            type: string
+        - description: Only entries from this time on.
+          explode: false
+          in: query
+          name: since
+          schema:
+            description: Only entries from this time on.
+            format: date-time
+            type: string
+        - description: Only entries from before this time.
+          explode: false
+          in: query
+          name: until
+          schema:
+            description: Only entries from before this time.
+            format: date-time
+            type: string
+        - description: Only entries with a lower ID. Send the next of the previous answer to get the next page.
+          explode: false
+          in: query
+          name: before
+          schema:
+            description: Only entries with a lower ID. Send the next of the previous answer to get the next page.
+            format: int64
+            minimum: 1
+            type: integer
+        - description: The most entries to return.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: The most entries to return.
+            format: int64
+            maximum: 1000
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditHistory"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Who changed what
+      tags:
+        - Audit history
+  /v1/audit-retention:
+    delete:
+      description: By default, entries are kept for 90 days and take at most 32 MiB.
+      operationId: reset-audit-retention
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Keep the default amount of audit history again
+      tags:
+        - Audit history
+    get:
+      operationId: get-audit-retention
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: How much audit history is kept
+      tags:
+        - Audit history
+    post:
+      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+      operationId: create-audit-retention
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditRetentionSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set how much audit history is kept, unless it is already set
+      tags:
+        - Audit history
+    put:
+      description: A lower limit removes entries at once.
+      operationId: replace-audit-retention
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditRetentionSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace how much audit history is kept
+      tags:
+        - Audit history
+  /v1/audit-retention/takeover:
+    post:
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      operationId: take-over-audit-retention
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditRetention"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Become the owner of audit retention
+      tags:
+        - Audit history
   /v1/client-access:
     delete:
       description: By default, private, loopback, link-local and Tailscale (100.64.0.0/10) addresses may ask.
