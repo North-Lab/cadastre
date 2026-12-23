@@ -247,13 +247,17 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 	defer cancel()
 	start := time.Now()
 	response, err := u.client.Exchange(attempt, q)
-	if err != nil && attempt.Err() != nil {
-		err = attempt.Err()
-	}
-	if a.ctx.Err() == nil {
-		a.events.Publish(Asked{Server: u.server, Outcome: outcomeOf(response, err), Took: time.Since(start)})
+	took := time.Since(start)
+	publish := func(err error) {
+		if a.ctx.Err() == nil {
+			a.events.Publish(Asked{Server: u.server, Outcome: outcomeOf(response, err), Took: took})
+		}
 	}
 	if err != nil {
+		if attempt.Err() != nil {
+			err = attempt.Err()
+		}
+		publish(err)
 		if !errors.Is(err, wire.ErrUnusable) {
 			a.upstreams.failed(u)
 		}
@@ -262,9 +266,12 @@ func (a *Answerer) exchange(ctx context.Context, timeout time.Duration, u *upstr
 	u.ignored.Store(0)
 	u.failing.Store(false)
 	if isErrorCode(response.Code) {
+		publish(nil)
 		return wire.Response{}, 0, fmt.Errorf("it answered %s", response.Code)
 	}
-	return relevant(q, response)
+	answer, seconds, err := relevant(q, response)
+	publish(err)
+	return answer, seconds, err
 }
 
 // warn logs a problem unless its throttle says that it was logged lately.

@@ -33,7 +33,7 @@ func outcomeOf(response wire.Response, err error) Outcome {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return TimedOut
-	case errors.Is(err, wire.ErrUnusable):
+	case errors.Is(err, wire.ErrUnusable), errors.Is(err, errReferral):
 		return GotUnusable
 	case err != nil:
 		return Failed

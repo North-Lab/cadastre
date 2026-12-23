@@ -19,7 +19,9 @@ type answerer struct{ enabled bool }
 
 func (a answerer) Enabled() bool { return a.enabled }
 
-func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: fromUpstream} }
+func (a answerer) Answer(wire.Query) wire.Response {
+	return wire.Response{Code: fromUpstream, Reason: wire.FromUpstream}
+}
 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()
@@ -62,10 +64,21 @@ func TestStepsOfAQuery(t *testing.T) {
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {
 		for enabled, want := range map[bool]wire.Code{false: test.alone, true: test.forwarding} {
+			reason := wire.FromLocalZone
+			switch {
+			case test.client == outside:
+				reason = wire.ClientRefused
+			case !test.recordType.IsForOneAnswer():
+				reason = wire.Unsupported
+			case test.forwarding == fromUpstream && enabled:
+				reason = wire.FromUpstream
+			case test.forwarding == fromUpstream:
+				reason = wire.NoUpstream
+			}
 			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})
-			if got.Code != want || got.RecursionAvailable != (enabled && test.client == inside) {
-				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s", test.client, test.name, test.recordType, enabled, got, want)
+			if got.Code != want || got.Reason != reason || got.RecursionAvailable != (enabled && test.client == inside) {
+				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s and reason %s", test.client, test.name, test.recordType, enabled, got, want, reason)
 			}
 		}
 	}

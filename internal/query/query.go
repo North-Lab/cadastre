@@ -85,6 +85,7 @@ func resolve(q wire.Query, local zones.Reader, filters func(q wire.Query, ask wi
 		return response
 	case response.Code == wire.Refused:
 		// The CNAMEs alone are a correct answer, which the client can follow.
+		found.Reason = response.Reason
 		return found
 	}
 	// The local CNAMEs are not signed, so the AD flag cannot hold (RFC 4035, section 3.2.3).
