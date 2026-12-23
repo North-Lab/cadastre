@@ -51,6 +51,11 @@ var transferKey = Key{Algorithm: HMACSHA512, Secret: []byte("secret")}
 // serveZone answers every ordinary query with REFUSED.
 func serveZone(t *testing.T, records []Record, log *slog.Logger) (address string, stop func() error) {
 	t.Helper()
+	return serveZoneAndQueries(t, records, log, func(Query) Response { return Response{Code: Refused} })
+}
+
+func serveZoneAndQueries(t *testing.T, records []Record, log *slog.Logger, query func(Query) Response) (address string, stop func() error) {
+	t.Helper()
 	listener, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"))
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +63,7 @@ func serveZone(t *testing.T, records []Record, log *slog.Logger) (address string
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
 	handlers := Handlers{
-		Query:     func(Query) Response { return Response{Code: Refused} },
+		Query:     query,
 		Transfers: oneZone{transferKey, records},
 	}
 	go func() { served <- listener.Serve(ctx, handlers, log) }()
@@ -185,8 +190,10 @@ func TestClientsThatStopReadingGiveTheirPlacesBack(t *testing.T) {
 
 func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 	t.Parallel()
-	const count, queryID = manyRecords / 4, 3
-	address, stop := serveZone(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler))
+	const count, queryID = manyRecords, 3
+	queried := make(chan struct{})
+	address, stop := serveZoneAndQueries(t, zoneOf(t, count, `"`+strings.Repeat("x", 250)+`"`), slog.New(slog.DiscardHandler),
+		func(Query) Response { close(queried); return Response{Code: Refused} })
 	connection := connect(t, address)
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
 	requests := map[uint16][]byte{1: transferRequest(1, "k."), 2: transferRequest(2, "k.")}
@@ -204,6 +211,12 @@ func TestTransfersOnOneConnectionTakeTurnsAndLetAQueryThrough(t *testing.T) {
 			query := message(1, 0, raw("home", "example"), []byte{0, 1, 0, 1})
 			binary.BigEndian.PutUint16(query, queryID)
 			send(t, connection, query)
+			// Until the test reads on, the transfer cannot end before the server has the query.
+			select {
+			case <-queried:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the query waits for a transfer")
+			}
 		}
 		if len(replies[m.ID]) == 0 {
 			order = append(order, m.ID)
