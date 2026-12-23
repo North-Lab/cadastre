@@ -1,0 +1,108 @@
+package provider
+
+import (
+	"context"
+	"errors"
+
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+type zoneData struct{ configured }
+
+func (d *zoneData) Metadata(_ context.Context, _ datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = "cadastre_zone"
+}
+
+func (d *zoneData) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	setting := func(description string) schema.Int32Attribute {
+		return schema.Int32Attribute{Computed: true, Description: description}
+	}
+	resp.Schema = schema.Schema{
+		Description: "Finds a zone by its name.",
+		Attributes: map[string]schema.Attribute{
+			"id":   schema.StringAttribute{Computed: true, Description: zoneIDText},
+			"name": schema.StringAttribute{Required: true, Description: "The full name of the zone, in any spelling."},
+			"soa": schema.SingleNestedAttribute{
+				Computed:    true,
+				Description: soaText,
+				Attributes: map[string]schema.Attribute{
+					"primary_server": schema.StringAttribute{Computed: true, Description: primaryServerText},
+					"mailbox":        schema.StringAttribute{Computed: true, Description: mailboxText},
+					"refresh":        setting(refreshText),
+					"retry":          setting(retryText),
+					"expire":         setting(expireText),
+					"negative_ttl":   setting(negativeTTLText),
+					"ttl":            setting(soaTTLText),
+				},
+			},
+		},
+	}
+}
+
+func (d *zoneData) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+	d.use(req.ProviderData, &resp.Diagnostics)
+}
+
+func (d *zoneData) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var name types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("name"), &name)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	zone, err := findZone(ctx, d.api, name.ValueString())
+	const summary = "The zone was not read"
+	if errors.Is(err, errNoZone) {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), summary, err.Error())
+		return
+	}
+	if err != nil {
+		report(&resp.Diagnostics, summary, err)
+		return
+	}
+	found := newZoneModel(ctx, zone, &resp.Diagnostics)
+	found.Name = name
+	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
+}
+
+type recordSetData struct{ configured }
+
+func (d *recordSetData) Metadata(_ context.Context, _ datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = "cadastre_record_set"
+}
+
+func (d *recordSetData) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Finds a record set by its zone, name and type.",
+		Attributes: map[string]schema.Attribute{
+			"id":      schema.StringAttribute{Computed: true, Description: recordSetIDText},
+			"zone_id": schema.StringAttribute{Required: true, Description: recordZoneText},
+			"name":    schema.StringAttribute{Required: true, Description: "The full name, in any spelling."},
+			"type":    schema.StringAttribute{Required: true, Description: recordTypeText},
+			"ttl":     schema.Int32Attribute{Computed: true, Description: recordTTLText},
+			"values":  schema.SetAttribute{Computed: true, ElementType: types.StringType, Description: "Each value in zone-file syntax, as it was written."},
+		},
+	}
+}
+
+func (d *recordSetData) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+	d.use(req.ProviderData, &resp.Diagnostics)
+}
+
+func (d *recordSetData) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var wanted recordSetModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &wanted)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	set, err := findRecordSet(ctx, d.api, wanted.ZoneID.ValueString(), wanted.Name.ValueString(), wanted.Type.ValueString())
+	if err != nil {
+		report(&resp.Diagnostics, "The record set was not read", err)
+		return
+	}
+	found := newRecordSetModel(ctx, set, &resp.Diagnostics)
+	found.Name = wanted.Name
+	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
+}

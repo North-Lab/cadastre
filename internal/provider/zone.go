@@ -1,0 +1,241 @@
+package provider
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+
+	"github.com/North-Lab/cadastre/internal/client"
+)
+
+type zoneResource struct{ configured }
+
+type zoneModel struct {
+	ID   types.String `tfsdk:"id"`
+	Name types.String `tfsdk:"name"`
+	SOA  types.Object `tfsdk:"soa"`
+}
+
+type soaModel struct {
+	PrimaryServer types.String `tfsdk:"primary_server"`
+	Mailbox       types.String `tfsdk:"mailbox"`
+	Refresh       types.Int32  `tfsdk:"refresh"`
+	Retry         types.Int32  `tfsdk:"retry"`
+	Expire        types.Int32  `tfsdk:"expire"`
+	NegativeTTL   types.Int32  `tfsdk:"negative_ttl"`
+	TTL           types.Int32  `tfsdk:"ttl"`
+}
+
+var soaTypes = map[string]attr.Type{
+	"primary_server": types.StringType,
+	"mailbox":        types.StringType,
+	"refresh":        types.Int32Type,
+	"retry":          types.Int32Type,
+	"expire":         types.Int32Type,
+	"negative_ttl":   types.Int32Type,
+	"ttl":            types.Int32Type,
+}
+
+const (
+	zoneIDText        = "The zone's ID in Cadastre, which never changes."
+	soaText           = "The settings of the zone's SOA record."
+	primaryServerText = "The full name of the zone's primary server."
+	mailboxText       = "The address of the person in charge, written as a name: the first dot stands for the @, and a dot before it is written \\."
+	refreshText       = "Seconds between checks by a secondary server."
+	retryText         = "Seconds before a secondary server repeats a failed check."
+	expireText        = "Seconds after which a secondary server that gets no answer stops serving the zone."
+	negativeTTLText   = "Seconds for which clients may remember that a name or type does not exist, unless ttl is shorter."
+	soaTTLText        = "Seconds for which clients may remember the SOA record."
+)
+
+func (r *zoneResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = "cadastre_zone"
+}
+
+func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	setting := func(description string) schema.Int32Attribute {
+		return schema.Int32Attribute{Optional: true, Computed: true, Description: description}
+	}
+	resp.Schema = schema.Schema{
+		Description: "A domain whose records Cadastre holds itself. Deleting it also deletes every record set in it.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Computed:      true,
+				Description:   zoneIDText,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"name": schema.StringAttribute{
+				Required:      true,
+				Description:   "The full name of the zone. The trailing dot is optional.",
+				PlanModifiers: []planmodifier.String{replaceIfOtherName()},
+			},
+			"soa": schema.SingleNestedAttribute{
+				Optional:    true,
+				Computed:    true,
+				Description: soaText + " A setting that is left out has its default.",
+				Attributes: map[string]schema.Attribute{
+					"primary_server": schema.StringAttribute{Optional: true, Computed: true, Description: primaryServerText + " The default is the name of the zone."},
+					"mailbox":        schema.StringAttribute{Optional: true, Computed: true, Description: mailboxText + " The default is nobody.invalid."},
+					"refresh":        setting(refreshText + " The default is 3600."),
+					"retry":          setting(retryText + " The default is 1200."),
+					"expire":         setting(expireText + " The default is 604800."),
+					"negative_ttl":   setting(negativeTTLText + " The default is 300."),
+					"ttl":            setting(soaTTLText + " The default is 3600."),
+				},
+			},
+		},
+	}
+}
+
+func (r *zoneResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.use(req.ProviderData, &resp.Diagnostics)
+}
+
+// ModifyPlan plans the default of each SOA setting that is left out. Without
+// it, OpenTofu would keep the old value of a setting that is removed.
+func (r *zoneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var config zoneModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.SOA.IsUnknown() {
+		return
+	}
+	var soa soaModel
+	if !config.SOA.IsNull() {
+		resp.Diagnostics.Append(config.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("soa"), soa.withDefaults(config.Name))...)
+}
+
+// withDefaults has the defaults of the API, which a test compares.
+func (s soaModel) withDefaults(zone types.String) soaModel {
+	text := func(value *types.String, otherwise types.String) {
+		if value.IsNull() {
+			*value = otherwise
+		}
+	}
+	number := func(value *types.Int32, otherwise int32) {
+		if value.IsNull() {
+			*value = types.Int32Value(otherwise)
+		}
+	}
+	text(&s.PrimaryServer, zone)
+	text(&s.Mailbox, types.StringValue("nobody.invalid."))
+	number(&s.Refresh, 3600)
+	number(&s.Retry, 1200)
+	number(&s.Expire, 604800)
+	number(&s.NegativeTTL, 300)
+	number(&s.TTL, 3600)
+	return s
+}
+
+func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan zoneModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	settings := plan.settings(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	zone, err := call[client.Zone](r.api.CreateZone(ctx, settings))
+	if err != nil {
+		report(&resp.Diagnostics, "The zone was not created", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+}
+
+func (r *zoneResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state zoneModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	zone, err := call[client.Zone](r.api.GetZone(ctx, state.ID.ValueString()))
+	if isMissing(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		report(&resp.Diagnostics, "The zone was not read", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+}
+
+func (r *zoneResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan zoneModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	settings := plan.settings(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	zone, err := call[client.Zone](r.api.ReplaceZone(ctx, plan.ID.ValueString(), settings))
+	if err != nil {
+		report(&resp.Diagnostics, "The zone was not changed", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+}
+
+func (r *zoneResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state zoneModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if _, err := read(r.api.DeleteZone(ctx, state.ID.ValueString())); err != nil && !isMissing(err) {
+		report(&resp.Diagnostics, "The zone was not deleted", err)
+	}
+}
+
+func (m zoneModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ZoneSettings {
+	var soa soaModel
+	diags.Append(m.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
+	return client.ZoneSettings{Name: m.Name.ValueString(), Soa: &client.SOA{
+		PrimaryServer: soa.PrimaryServer.ValueStringPointer(),
+		Mailbox:       soa.Mailbox.ValueStringPointer(),
+		Refresh:       soa.Refresh.ValueInt32Pointer(),
+		Retry:         soa.Retry.ValueInt32Pointer(),
+		Expire:        soa.Expire.ValueInt32Pointer(),
+		NegativeTtl:   soa.NegativeTTL.ValueInt32Pointer(),
+		Ttl:           soa.TTL.ValueInt32Pointer(),
+	}}
+}
+
+func newZoneModel(ctx context.Context, zone client.Zone, diags *diag.Diagnostics) zoneModel {
+	model := zoneModel{ID: types.StringValue(zone.Id), Name: types.StringValue(zone.Name), SOA: types.ObjectNull(soaTypes)}
+	if zone.Soa == nil {
+		return model
+	}
+	soa, problems := types.ObjectValueFrom(ctx, soaTypes, soaModel{
+		PrimaryServer: types.StringPointerValue(zone.Soa.PrimaryServer),
+		Mailbox:       types.StringPointerValue(zone.Soa.Mailbox),
+		Refresh:       types.Int32PointerValue(zone.Soa.Refresh),
+		Retry:         types.Int32PointerValue(zone.Soa.Retry),
+		Expire:        types.Int32PointerValue(zone.Soa.Expire),
+		NegativeTTL:   types.Int32PointerValue(zone.Soa.NegativeTtl),
+		TTL:           types.Int32PointerValue(zone.Soa.Ttl),
+	})
+	diags.Append(problems...)
+	model.SOA = soa
+	return model
+}
+
+func (r *zoneResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	zone, err := findZoneByIDOrName(ctx, r.api, req.ID)
+	if err != nil {
+		report(&resp.Diagnostics, "The zone was not imported", err)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+}

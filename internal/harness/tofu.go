@@ -1,0 +1,196 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	tofuDeadline    = 2 * time.Minute
+	providerPackage = "github.com/North-Lab/cadastre/cmd/terraform-provider-cadastre"
+)
+
+// pluginDir is where docs/operating.md tells people to install the provider,
+// relative to their home directory.
+var pluginDir = filepath.Join(".terraform.d", "plugins", "registry.opentofu.org", "north-lab", "cadastre", "0.1.0", runtime.GOOS+"_"+runtime.GOARCH)
+
+// providerHome is a home directory with only the provider installed in it.
+var providerHome = sync.OnceValues(func() (string, error) {
+	home := filepath.Join(filepath.Dir(binary), "home")
+	target := filepath.Join(home, pluginDir, "terraform-provider-cadastre")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", target, providerPackage).CombinedOutput(); err != nil {
+		return "", errors.New("building the provider: " + err.Error() + "\n" + string(out))
+	}
+	return home, nil
+})
+
+// Tofu is a directory with an OpenTofu configuration for one node.
+type Tofu struct {
+	Dir string
+
+	t   testing.TB
+	env []string
+}
+
+const requiredProviders = `terraform {
+  required_providers {
+    cadastre = {
+      source = "north-lab/cadastre"
+    }
+  }
+}
+`
+
+// NewTofu prepares a directory whose configuration reaches the node as the
+// emergency admin. Any request to a provider registry fails.
+func NewTofu(t testing.TB, node *Node) *Tofu {
+	t.Helper()
+	home, err := providerHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nothingListens = "http://127.0.0.1:1"
+	w := &Tofu{Dir: t.TempDir(), t: t, env: []string{
+		"HOME=" + home,
+		"PATH=" + os.Getenv("PATH"),
+		"TMPDIR=" + os.TempDir(),
+		"HTTPS_PROXY=" + nothingListens,
+		"HTTP_PROXY=" + nothingListens,
+		"TF_IN_AUTOMATION=1",
+		"CADASTRE_URL=" + node.URL(),
+		"CADASTRE_PASSWORD=" + AdminPassword,
+		"CADASTRE_CA_CERTIFICATE_FILE=" + node.Config.Path("tls.crt"),
+	}}
+	w.WriteFile("versions.tf", requiredProviders)
+	w.MustRun("init")
+	return w
+}
+
+// Setenv replaces a variable of the commands that follow. An empty value unsets it.
+func (w *Tofu) Setenv(name, value string) {
+	w.env = slices.DeleteFunc(w.env, func(v string) bool { return strings.HasPrefix(v, name+"=") })
+	if value != "" {
+		w.env = append(w.env, name+"="+value)
+	}
+}
+
+func (w *Tofu) WriteFile(name, content string) {
+	w.t.Helper()
+	if err := os.WriteFile(filepath.Join(w.Dir, name), []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// Write replaces main.tf.
+func (w *Tofu) Write(config string) {
+	w.t.Helper()
+	w.WriteFile("main.tf", config)
+}
+
+func (w *Tofu) Run(args ...string) Result {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), tofuDeadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "tofu", args...)
+	cmd.Dir, cmd.Env = w.Dir, w.env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		w.t.Fatalf("tofu %s was still running after %s\n%s%s", strings.Join(args, " "), tofuDeadline, stdout.String(), stderr.String())
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		w.t.Fatalf("these tests need OpenTofu's tofu command: %v", err)
+	}
+	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+}
+
+func (w *Tofu) MustRun(args ...string) string {
+	w.t.Helper()
+	result := w.Run(args...)
+	if result.Code != 0 {
+		w.t.Fatalf("tofu %s exited with %d\n%s%s", strings.Join(args, " "), result.Code, result.Stdout, result.Stderr)
+	}
+	return result.Stdout
+}
+
+// Apply applies main.tf and fails the test unless a second plan is empty.
+func (w *Tofu) Apply(args ...string) {
+	w.t.Helper()
+	w.MustRun(append([]string{"apply", "-auto-approve", "-input=false", "-no-color"}, args...)...)
+	w.RequireEmptyPlan()
+}
+
+func (w *Tofu) RequireEmptyPlan() {
+	w.t.Helper()
+	result := w.Run("plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if result.Code != 0 {
+		w.t.Fatalf("the plan is not empty (exit code %d)\n%s%s", result.Code, result.Stdout, result.Stderr)
+	}
+}
+
+// Plan returns what a plan would do to each resource that it changes, such as
+// "create", "update" or "delete create".
+func (w *Tofu) Plan() map[string]string {
+	w.t.Helper()
+	w.MustRun("plan", "-input=false", "-no-color", "-out=saved.plan")
+	var plan struct {
+		ResourceChanges []struct {
+			Address string
+			Change  struct{ Actions []string }
+		} `json:"resource_changes"`
+	}
+	if err := json.Unmarshal([]byte(w.MustRun("show", "-json", "saved.plan")), &plan); err != nil {
+		w.t.Fatal(err)
+	}
+	changes := map[string]string{}
+	for _, c := range plan.ResourceChanges {
+		if actions := strings.Join(c.Change.Actions, " "); actions != "no-op" && actions != "read" {
+			changes[c.Address] = actions
+		}
+	}
+	return changes
+}
+
+// Diagnostic is an error as OpenTofu shows it.
+type Diagnostic struct {
+	Severity string
+	Summary  string
+	Detail   string
+	// Address is the resource at fault.
+	Address string
+	// Snippet is the configuration that the error points at.
+	Snippet struct{ Code string }
+}
+
+// Refused runs a command that must fail, and returns its errors.
+func (w *Tofu) Refused(args ...string) []Diagnostic {
+	w.t.Helper()
+	result := w.Run(append(args, "-json")...)
+	if result.Code == 0 {
+		w.t.Fatalf("tofu %s succeeded\n%s", strings.Join(args, " "), result.Stdout)
+	}
+	var errs []Diagnostic
+	for line := range strings.Lines(result.Stdout) {
+		var event struct{ Diagnostic Diagnostic }
+		if json.Unmarshal([]byte(line), &event) == nil && event.Diagnostic.Severity == "error" {
+			errs = append(errs, event.Diagnostic)
+		}
+	}
+	if len(errs) == 0 {
+		w.t.Fatalf("tofu %s failed without an error to read\n%s%s", strings.Join(args, " "), result.Stdout, result.Stderr)
+	}
+	return errs
+}
