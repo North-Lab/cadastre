@@ -42,11 +42,16 @@ type Answerer struct {
 	waiting        chan struct{}
 	tooManyWaiting throttle
 	noneAnswered   throttle
+	answerTimeout  time.Duration
+	attemptTimeout time.Duration
 }
 
 // New returns an Answerer that asks the servers in their order until ctx ends.
 func New(ctx context.Context, servers func() []netip.AddrPort, log *slog.Logger) *Answerer {
-	return &Answerer{ctx: ctx, servers: servers, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting)}
+	return &Answerer{
+		ctx: ctx, servers: servers, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting),
+		answerTimeout: answerTimeout, attemptTimeout: attemptTimeout,
+	}
 }
 
 // Enabled reports whether there is an upstream to ask.
@@ -106,14 +111,14 @@ func (a *Answerer) keep(q wire.Query, response wire.Response, seconds uint32) {
 
 // ask tries each upstream in turn, and then again those that were silent.
 func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
-	ctx, cancel := context.WithTimeout(a.ctx, answerTimeout)
+	ctx, cancel := context.WithTimeout(a.ctx, a.answerTimeout)
 	defer cancel()
 	failures := errors.New("asking every upstream failed")
 	servers := a.servers()
 	for range rounds {
 		var silent []netip.AddrPort
 		for i, server := range servers {
-			response, seconds, err := exchange(ctx, share(ctx, len(servers)-i), server, q)
+			response, seconds, err := exchange(ctx, a.share(ctx, len(servers)-i), server, q)
 			if err == nil {
 				a.keep(q, response, seconds)
 				return response, nil
@@ -132,9 +137,9 @@ func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
 }
 
 // share gives each of the upstreams still to ask the same part of the time left.
-func share(ctx context.Context, upstreams int) time.Duration {
+func (a *Answerer) share(ctx context.Context, upstreams int) time.Duration {
 	deadline, _ := ctx.Deadline()
-	return min(attemptTimeout, time.Until(deadline)/time.Duration(upstreams))
+	return min(a.attemptTimeout, time.Until(deadline)/time.Duration(upstreams))
 }
 
 func exchange(ctx context.Context, timeout time.Duration, server netip.AddrPort, q wire.Query) (wire.Response, uint32, error) {

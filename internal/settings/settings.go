@@ -1,6 +1,7 @@
-// Package settings holds how a cluster answers names that it does not hold:
-// whom it asks, and who may ask it. It is part of the replicated state, so the
-// same changes in the same order give the same settings on every node.
+// Package settings holds which upstreams a cluster asks for names it does not
+// hold, and which clients may ask it anything. It is part of the replicated
+// state, so the same changes in the same order give the same settings on every
+// node.
 package settings
 
 import (

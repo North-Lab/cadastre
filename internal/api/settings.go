@@ -105,10 +105,10 @@ func registerSettings(api huma.API, node *cluster.Node) {
 			return &body[ClientAccess]{fromClientAccess(store.ClientAccess())}, nil
 		})
 
-	creation := newOperation("create-client-access", http.MethodPost, clientAccessURL, "Set which clients may ask, unless it is already set", "Client access", http.StatusConflict)
-	creation.DefaultStatus = http.StatusCreated
-	creation.Description = "Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges."
-	registerProtected(api, creation,
+	create := newOperation("create-client-access", http.MethodPost, clientAccessURL, "Set which clients may ask, unless it is already set", "Client access", http.StatusConflict)
+	create.DefaultStatus = http.StatusCreated
+	create.Description = "Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges."
+	registerProtected(api, create,
 		func(_ context.Context, in *body[ClientAccessSettings]) (*body[ClientAccess], error) {
 			return changeClientAccess(node, settings.CreateClientAccess, in.Body)
 		})

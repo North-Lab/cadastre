@@ -205,14 +205,34 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 }
 
-// A snapshot from before there were tokens has none.
-func TestSnapshotWithoutTokensLoads(t *testing.T) {
+// Nodes wrote these before there were settings, and one before there were tokens.
+func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 	t.Parallel()
-	state := newState()
-	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[]}`))); err != nil {
-		t.Fatal(err)
-	}
-	if got := state.tokens.Tokens(); len(got) != 0 {
-		t.Errorf("there are tokens: %+v", got)
+	for file, wantTokens := range map[string]int{"snapshot-zones.json": 0, "snapshot-zones-tokens.json": 1} {
+		stored, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want snapshot
+		if err := json.Unmarshal(stored, &want); err != nil {
+			t.Fatal(err)
+		}
+		state := newState()
+		if err := state.Restore(io.NopCloser(bytes.NewReader(stored))); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if got := state.zones.Snapshot(); len(got) == 0 || !reflect.DeepEqual(got, want.Zones) {
+			t.Errorf("%s: %+v, want %+v", file, got, want.Zones)
+		}
+		checkStoredAnswers(t, file, state.zones)
+		if got := state.settings.Upstreams(); len(got) != 0 {
+			t.Errorf("%s: there are upstreams: %+v", file, got)
+		}
+		if got, defaults := state.settings.ClientAccess(), settings.NewStore().ClientAccess(); !reflect.DeepEqual(got, defaults) {
+			t.Errorf("%s: client access is %+v, want the defaults", file, got)
+		}
+		if got := state.tokens.Tokens(); len(got) != wantTokens {
+			t.Errorf("%s: %d tokens, want %d: %+v", file, len(got), wantTokens, got)
+		}
 	}
 }

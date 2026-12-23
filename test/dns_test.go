@@ -71,12 +71,6 @@ func ask(t *testing.T, node *harness.Node, network string, q question) dnsmessag
 
 func exchange(t *testing.T, network, address string, packet []byte) []byte {
 	t.Helper()
-	return exchangeAfter(t, network, address, packet, func() {})
-}
-
-// exchangeAfter calls sent once the packet is written.
-func exchangeAfter(t *testing.T, network, address string, packet []byte, sent func()) []byte {
-	t.Helper()
 	connection, err := net.Dial(network, address)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +83,6 @@ func exchangeAfter(t *testing.T, network, address string, packet []byte, sent fu
 	if _, err := connection.Write(packet); err != nil {
 		t.Fatal(err)
 	}
-	sent()
 	response := make([]byte, 65535)
 	size := len(response)
 	if network == "tcp" {

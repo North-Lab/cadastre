@@ -2,54 +2,26 @@ package forward
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/netip"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/North-Lab/cadastre/internal/harness"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// serveUDP answers each query with the packet that respond gives.
-func serveUDP(t *testing.T, respond func(query dnsmessage.Message) dnsmessage.Message) netip.AddrPort {
+func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) netip.AddrPort {
 	t.Helper()
-	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { socket.Close() })
-	go func() {
-		buffer := make([]byte, 4096)
-		for {
-			n, from, err := socket.ReadFrom(buffer)
-			if err != nil {
-				return
-			}
-			var query dnsmessage.Message
-			if err := query.Unpack(buffer[:n]); err != nil {
-				t.Error(err)
-				continue
-			}
-			go func() {
-				response := respond(query)
-				response.ID, response.Response, response.Questions = query.ID, true, query.Questions
-				packet, err := response.Pack()
-				if err != nil {
-					t.Error(err)
-				}
-				socket.WriteTo(packet, from)
-			}()
-		}
-	}()
-	return netip.MustParseAddrPort(socket.LocalAddr().String())
+	return netip.MustParseAddrPort(harness.StartUpstream(t, answer))
 }
 
 func answererOf(t *testing.T, log io.Writer, server netip.AddrPort) *Answerer {
@@ -72,12 +44,12 @@ func TestQuestionsBeyondTheLimitFailAtOnce(t *testing.T) {
 	t.Parallel()
 	const limit = 2
 	arrived, release := make(chan struct{}, limit), make(chan struct{})
-	server := serveUDP(t, func(query dnsmessage.Message) dnsmessage.Message {
-		if strings.HasPrefix(query.Questions[0].Name.String(), "slow") {
+	server := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if strings.HasPrefix(q.Name(), "slow") {
 			arrived <- struct{}{}
 			<-release
 		}
-		return dnsmessage.Message{Answers: []dnsmessage.Resource{addressOf(query.Questions[0].Name)}}
+		return q.Reply(addressOf(q.Questions[0].Name))
 	})
 	a := answererOf(t, io.Discard, server)
 	a.waiting = make(chan struct{}, limit)
@@ -115,10 +87,44 @@ func TestQuestionsBeyondTheLimitFailAtOnce(t *testing.T) {
 	}
 }
 
+func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
+	t.Parallel()
+	const clients = 50
+	release := make(chan struct{})
+	var queries atomic.Int32
+	a := answererOf(t, io.Discard, startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		queries.Add(1)
+		<-release
+		return q.Reply(addressOf(q.Questions[0].Name))
+	}))
+	// Asking a silent upstream again would look like a question that was not shared.
+	a.answerTimeout, a.attemptTimeout = time.Hour, time.Hour
+
+	var asking sync.WaitGroup
+	for range clients {
+		asking.Go(func() {
+			if got := a.Answer(question("slow.example.")); len(got.Answer) != 1 {
+				t.Errorf("answered %+v", got)
+			}
+		})
+	}
+	for start := time.Now(); len(a.waiting) < clients; time.Sleep(time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
+			t.Errorf("only %d of %d questions are waiting", len(a.waiting), clients)
+			break
+		}
+	}
+	close(release)
+	asking.Wait()
+	if got := queries.Load(); got != 1 {
+		t.Errorf("%d clients caused %d queries", clients, got)
+	}
+}
+
 func TestOneProblemDoesNotHideAnotherInTheLog(t *testing.T) {
 	t.Parallel()
-	server := serveUDP(t, func(dnsmessage.Message) dnsmessage.Message {
-		return dnsmessage.Message{Header: dnsmessage.Header{RCode: dnsmessage.RCodeServerFailure}}
+	server := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Negative(dnsmessage.RCodeServerFailure)
 	})
 	var log bytes.Buffer
 	a := answererOf(t, &log, server)
@@ -139,18 +145,30 @@ func TestOneProblemDoesNotHideAnotherInTheLog(t *testing.T) {
 	}
 }
 
+func TestProblemIsLoggedAgainAfterAWhile(t *testing.T) {
+	t.Parallel()
+	var problem throttle
+	start := time.Now()
+	for _, test := range []struct {
+		after time.Duration
+		want  bool
+	}{
+		{0, true},
+		{logEvery - time.Nanosecond, false},
+		{logEvery, true},
+		{2*logEvery - time.Nanosecond, false},
+		{2 * logEvery, true},
+	} {
+		if got := problem.allows(start.Add(test.after)); got != test.want {
+			t.Errorf("after %s it is logged: %v, want %v", test.after, got, test.want)
+		}
+	}
+}
+
 // paddedUpstream sends as many unrelated records as fit with each answer: with
 // an address for names that start with a, and with an SOA for all others.
 func paddedUpstream(t *testing.T) netip.AddrPort {
 	t.Helper()
-	server := serveUDP(t, func(dnsmessage.Message) dnsmessage.Message {
-		return dnsmessage.Message{Header: dnsmessage.Header{Truncated: true}}
-	})
-	listener, err := net.Listen("tcp", server.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
 	padding := make([]dnsmessage.Resource, 4000)
 	for i := range padding {
 		padding[i] = addressOf(dnsmessage.MustNewName("unrelated.example."))
@@ -159,45 +177,17 @@ func paddedUpstream(t *testing.T) netip.AddrPort {
 		Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("example."), Class: dnsmessage.ClassINET, TTL: 3600},
 		Body:   &dnsmessage.SOAResource{NS: dnsmessage.MustNewName("ns.example."), MBox: dnsmessage.MustNewName("joe.example."), MinTTL: 3600},
 	}
-	respond := func(connection net.Conn) error {
-		defer connection.Close()
-		var length [2]byte
-		if _, err := io.ReadFull(connection, length[:]); err != nil {
-			return err
+	return startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.Network == "udp" {
+			m := q.Reply()
+			m.Truncated = true
+			return m
 		}
-		packet := make([]byte, binary.BigEndian.Uint16(length[:]))
-		if _, err := io.ReadFull(connection, packet); err != nil {
-			return err
+		if q.Name()[0] == 'a' {
+			return q.Reply(append([]dnsmessage.Resource{addressOf(q.Questions[0].Name)}, padding...)...)
 		}
-		var m dnsmessage.Message
-		if err := m.Unpack(packet); err != nil {
-			return err
-		}
-		m.Response, m.Additionals = true, nil
-		if name := m.Questions[0].Name; name.Data[0] == 'a' {
-			m.Answers = append([]dnsmessage.Resource{addressOf(name)}, padding...)
-		} else {
-			m.RCode, m.Authorities = dnsmessage.RCodeNameError, append([]dnsmessage.Resource{soa}, padding...)
-		}
-		packet, err := m.Pack()
-		if err != nil {
-			return err
-		}
-		_, err = connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...))
-		return err
-	}
-	go func() {
-		for {
-			connection, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			if err := respond(connection); err != nil {
-				t.Error(err)
-			}
-		}
-	}()
-	return server
+		return q.Negative(dnsmessage.RCodeNameError, append([]dnsmessage.Resource{soa}, padding...)...)
+	})
 }
 
 // It is not parallel, because it measures the memory of the whole process.

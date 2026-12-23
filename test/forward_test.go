@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -78,8 +77,8 @@ func requireAnswer(t *testing.T, got dnsmessage.Message, want ...string) {
 
 func TestOtherNamesAreAskedUpstreamOnceAndLocalZonesNever(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		return q.reply(addressRecord(q.name(), 3600, 1))
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(addressRecord(q.Name(), 3600, 1))
 	})
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
 	createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.9"))
@@ -106,8 +105,8 @@ func TestOtherNamesAreAskedUpstreamOnceAndLocalZonesNever(t *testing.T) {
 func TestCachedAnswerCountsDownAndIsThenAskedAgain(t *testing.T) {
 	t.Parallel()
 	const ttl = 2
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		return q.reply(cname("www.example.", 300, "real.example."), addressRecord("real.example.", ttl, 1))
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(cname("www.example.", 300, "real.example."), addressRecord("real.example.", ttl, 1))
 	})
 	start := time.Now()
 	seen := map[uint32]bool{}
@@ -135,22 +134,22 @@ func TestCachedAnswerCountsDownAndIsThenAskedAgain(t *testing.T) {
 
 func TestNegativeAnswersAreCachedForTheTimeTheirSOASays(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		switch q.name() {
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		switch q.Name() {
 		case "gone.example.":
-			return q.negative(dnsmessage.RCodeNameError, soaRecord("example.", 3600, 60))
+			return q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 3600, 60))
 		case "empty.example.":
-			return q.negative(dnsmessage.RCodeSuccess, soaRecord("example.", 50, 600))
+			return q.Negative(dnsmessage.RCodeSuccess, soaRecord("example.", 50, 600))
 		case "long.example.":
-			return q.negative(dnsmessage.RCodeNameError, soaRecord("example.", 1e6, 1e6))
+			return q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 1e6, 1e6))
 		case "alias.example.":
-			m := q.negative(dnsmessage.RCodeNameError, soaRecord("example.", 3600, 60))
+			m := q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 3600, 60))
 			m.Answers = []dnsmessage.Resource{cname("alias.example.", 30, "gone.example.")}
 			return m
 		case "elsewhere.example.":
-			return q.negative(dnsmessage.RCodeNameError, soaRecord("other.", 3600, 60))
+			return q.Negative(dnsmessage.RCodeNameError, soaRecord("other.", 3600, 60))
 		default:
-			return q.negative(dnsmessage.RCodeNameError)
+			return q.Negative(dnsmessage.RCodeNameError)
 		}
 	})
 	for _, test := range []struct {
@@ -184,64 +183,23 @@ func TestNegativeAnswersAreCachedForTheTimeTheirSOASays(t *testing.T) {
 	}
 }
 
-func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
-	t.Parallel()
-	const clients = 50
-	release := make(chan struct{})
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		if q.name() == "slow.example." {
-			<-release
-		}
-		// A TTL of 0 rules out that the cache answered.
-		return q.reply(addressRecord(q.name(), 0, 1))
-	})
-	var asking, sending sync.WaitGroup
-	sending.Add(clients)
-	for range clients {
-		asking.Go(func() {
-			packet := clientQuery{name: "slow.example."}.pack(t)
-			var got dnsmessage.Message
-			if err := got.Unpack(exchangeAfter(t, "udp", node.DNSAddresses[0], packet, sending.Done)); err != nil || len(got.Answers) != 1 {
-				t.Errorf("answered %+v, %v", got, err)
-			}
-		})
-	}
-	sending.Wait()
-	// The node reads its packets in order, so once it has answered these the
-	// questions before them are being handled.
-	for i := range 50 {
-		clientQuery{name: fmt.Sprintf("after%d.example.", i)}.ask(t, node)
-	}
-	close(release)
-	asking.Wait()
-	slow := 0
-	for _, q := range upstream.queries() {
-		if q.name() == "slow.example." {
-			slow++
-		}
-	}
-	if slow != 1 {
-		t.Errorf("%d clients caused %d queries", clients, slow)
-	}
-}
-
 func TestUnrelatedRecordsAreLeftOutAndNeverCached(t *testing.T) {
 	t.Parallel()
 	planted := addressRecord("bank.example.", 3600, 66)
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		switch q.name() {
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		switch q.Name() {
 		case "www.example.":
-			m := q.reply(planted, cname("www.example.", 60, "real.example."), addressRecord("real.example.", 60, 1),
+			m := q.Reply(planted, cname("www.example.", 60, "real.example."), addressRecord("real.example.", 60, 1),
 				resource("real.example.", 60, &dnsmessage.TXTResource{TXT: []string{"x"}}))
 			m.Authorities = []dnsmessage.Resource{resource("example.", 60, &dnsmessage.NSResource{NS: dnsmessage.MustNewName("bank.example.")}), soaRecord("example.", 60, 60)}
 			m.Additionals = []dnsmessage.Resource{planted}
 			return m
 		case "gone.example.":
-			m := q.negative(dnsmessage.RCodeNameError, soaRecord("bank.example.", 60, 60), soaRecord("example.", 60, 60), planted)
+			m := q.Negative(dnsmessage.RCodeNameError, soaRecord("bank.example.", 60, 60), soaRecord("example.", 60, 60), planted)
 			m.Answers = []dnsmessage.Resource{planted}
 			return m
 		default:
-			return q.reply(addressRecord(q.name(), 60, 2))
+			return q.Reply(addressRecord(q.Name(), 60, 2))
 		}
 	})
 	first := clientQuery{name: "www.example."}.ask(t, node)
@@ -258,20 +216,37 @@ func TestUnrelatedRecordsAreLeftOutAndNeverCached(t *testing.T) {
 	upstream.requireQueries(t, "four names", 4)
 }
 
+func TestCNAMELoopFromAnUpstreamIsAnsweredPromptly(t *testing.T) {
+	t.Parallel()
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.Name() == "self.example." {
+			return q.Reply(cname("self.example.", 60, "self.example."))
+		}
+		return q.Reply(cname("www.example.", 60, "a.example."), cname("a.example.", 60, "www.example."))
+	})
+	start := time.Now()
+	requireAnswer(t, clientQuery{name: "www.example."}.ask(t, node), "www.example. 60 CNAME a.example.")
+	requireAnswer(t, clientQuery{name: "self.example."}.ask(t, node))
+	if passed := time.Since(start); passed > 5*time.Second {
+		t.Errorf("the answers took %s", passed)
+	}
+	upstream.requireQueries(t, "two loops", 2)
+}
+
 func TestTruncatedUpstreamAnswerIsAskedAgainOverTCP(t *testing.T) {
 	t.Parallel()
 	const records = 200
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		if q.network == "udp" {
-			m := q.reply(addressRecord(q.name(), 60, 0))
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.Network == "udp" {
+			m := q.Reply(addressRecord(q.Name(), 60, 0))
 			m.Truncated = true
 			return m
 		}
 		var all []dnsmessage.Resource
 		for i := range records {
-			all = append(all, addressRecord(q.name(), 60, byte(i)))
+			all = append(all, addressRecord(q.Name(), 60, byte(i)))
 		}
-		return q.reply(all...)
+		return q.Reply(all...)
 	})
 	var got dnsmessage.Message
 	if err := got.Unpack(exchange(t, "tcp", node.DNSAddresses[0], clientQuery{name: "big.example."}.pack(t))); err != nil {
@@ -280,7 +255,7 @@ func TestTruncatedUpstreamAnswerIsAskedAgainOverTCP(t *testing.T) {
 	if got.RCode != dnsmessage.RCodeSuccess || got.Truncated || len(got.Answers) != records {
 		t.Errorf("answered %+v with %d records", got.Header, len(got.Answers))
 	}
-	if asked := upstream.queries(); len(asked) != 2 || asked[0].network != "udp" || asked[1].network != "tcp" {
+	if asked := upstream.queries(); len(asked) != 2 || asked[0].Network != "udp" || asked[1].Network != "tcp" {
 		t.Errorf("the upstream was asked %+v", asked)
 	}
 	if small := (clientQuery{name: "big.example."}).ask(t, node); !small.Truncated || len(small.Answers) != 0 {
@@ -296,11 +271,11 @@ func signature(covered dnsmessage.Type, signer string) string {
 func TestDNSSECPassesThroughToClientsThatAskForIt(t *testing.T) {
 	t.Parallel()
 	nsec := labels("z", "example") + "\x00\x01\x40"
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		var m *dnsmessage.Message
-		if q.name() == "gone.example." {
-			m = q.negative(dnsmessage.RCodeNameError, soaRecord("example.", 60, 60))
-			if q.wantsDNSSEC() {
+		if q.Name() == "gone.example." {
+			m = q.Negative(dnsmessage.RCodeNameError, soaRecord("example.", 60, 60))
+			if q.WantsDNSSEC() {
 				m.Authorities = append(m.Authorities,
 					rawRecord("example.", typeRRSIG, 60, signature(dnsmessage.TypeSOA, "example.")),
 					rawRecord("f.example.", typeNSEC, 60, nsec),
@@ -310,7 +285,7 @@ func TestDNSSECPassesThroughToClientsThatAskForIt(t *testing.T) {
 			}
 		} else {
 			// Some servers send signatures to everyone.
-			m = q.reply(addressRecord(q.name(), 60, 1), rawRecord(q.name(), typeRRSIG, 60, signature(dnsmessage.TypeA, "example.")))
+			m = q.Reply(addressRecord(q.Name(), 60, 1), rawRecord(q.Name(), typeRRSIG, 60, signature(dnsmessage.TypeA, "example.")))
 		}
 		m.AuthenticData = !q.CheckingDisabled
 		return m
@@ -352,7 +327,7 @@ func TestDNSSECPassesThroughToClientsThatAskForIt(t *testing.T) {
 			t.Errorf("%+v: the upstream was asked %d times, want %d", test.q, len(asked), test.queries)
 		}
 		if len(asked) > before {
-			if q := asked[len(asked)-1]; q.wantsDNSSEC() != test.q.do || q.CheckingDisabled != test.q.cd || !q.RecursionDesired {
+			if q := asked[len(asked)-1]; q.WantsDNSSEC() != test.q.do || q.CheckingDisabled != test.q.cd || !q.RecursionDesired {
 				t.Errorf("%+v: the upstream was asked %+v", test.q, q)
 			}
 		}
@@ -375,18 +350,18 @@ func TestSignedProofsAndChainsPassThrough(t *testing.T) {
 	nsec3 := rawRecord(hash, typeNSEC3, 60, "\x01\x00\x00\x00\x00\x14"+strings.Repeat("h", 20)+"\x00\x01\x40")
 	nsec := rawRecord("f.example.", typeNSEC, 60, labels("z", "example")+"\x00\x01\x40")
 	soa := soaRecord("example.", 60, 60)
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		var m *dnsmessage.Message
-		switch q.name() {
+		switch q.Name() {
 		case "gone.example.":
-			m = q.negative(dnsmessage.RCodeNameError, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
+			m = q.Negative(dnsmessage.RCodeNameError, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
 		case "empty.example.":
-			m = q.negative(dnsmessage.RCodeSuccess, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
+			m = q.Negative(dnsmessage.RCodeSuccess, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
 		case "wild.example.":
-			m = q.reply(addressRecord("wild.example.", 60, 1), signed("wild.example.", dnsmessage.TypeA))
+			m = q.Reply(addressRecord("wild.example.", 60, 1), signed("wild.example.", dnsmessage.TypeA))
 			m.Authorities = []dnsmessage.Resource{nsec, signed("f.example.", typeNSEC)}
 		default:
-			m = q.reply(cname("alias.example.", 60, "real.example."), signed("alias.example.", dnsmessage.TypeCNAME),
+			m = q.Reply(cname("alias.example.", 60, "real.example."), signed("alias.example.", dnsmessage.TypeCNAME),
 				addressRecord("real.example.", 60, 1), signed("real.example.", dnsmessage.TypeA))
 		}
 		m.AuthenticData = true
@@ -422,8 +397,8 @@ func TestSignedProofsAndChainsPassThrough(t *testing.T) {
 
 func TestDNAMEIsPassedOnWithTheCNAMEItMakes(t *testing.T) {
 	t.Parallel()
-	node, _ := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		return q.reply(rawRecord("old.example.", typeDNAME, 60, labels("new", "example")), rawRecord("bank.example.", typeDNAME, 60, labels("new", "example")),
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(rawRecord("old.example.", typeDNAME, 60, labels("new", "example")), rawRecord("bank.example.", typeDNAME, 60, labels("new", "example")),
 			cname("www.old.example.", 60, "www.new.example."), addressRecord("www.new.example.", 60, 1))
 	})
 	got := clientQuery{name: "www.old.example."}.ask(t, node)
@@ -434,17 +409,17 @@ func TestDNAMEIsPassedOnWithTheCNAMEItMakes(t *testing.T) {
 
 func TestNextUpstreamIsAskedWhenOneDoesNotAnswerTheQuestion(t *testing.T) {
 	t.Parallel()
-	bad := startUpstream(t, func(q upstreamQuery) *dnsmessage.Message {
-		switch q.name() {
+	bad := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		switch q.Name() {
 		case "silent.example.":
 			return nil
 		case "referral.example.":
-			return q.negative(dnsmessage.RCodeSuccess, resource("example.", 60, &dnsmessage.NSResource{NS: dnsmessage.MustNewName("ns.example.")}))
+			return q.Negative(dnsmessage.RCodeSuccess, resource("example.", 60, &dnsmessage.NSResource{NS: dnsmessage.MustNewName("ns.example.")}))
 		default:
-			return q.negative(dnsmessage.RCodeServerFailure)
+			return q.Negative(dnsmessage.RCodeServerFailure)
 		}
 	})
-	good := startUpstream(t, func(q upstreamQuery) *dnsmessage.Message { return q.reply(addressRecord(q.name(), 60, 1)) })
+	good := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Reply(addressRecord(q.Name(), 60, 1)) })
 	node := harness.Start(t, harness.NewConfig(t))
 	createUpstream(t, node, "2-good", good.address)
 	first := createUpstream(t, node, "1-bad", bad.address)
@@ -462,7 +437,7 @@ func TestNextUpstreamIsAskedWhenOneDoesNotAnswerTheQuestion(t *testing.T) {
 
 func TestClientIsToldInTimeWhenNoUpstreamAnswers(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(upstreamQuery) *dnsmessage.Message { return nil })
+	node, upstream := startForwarding(t, func(harness.UpstreamQuery) *dnsmessage.Message { return nil })
 	start := time.Now()
 	if got := (clientQuery{name: "www.example."}).ask(t, node); got.RCode != dnsmessage.RCodeServerFailure || !got.RecursionAvailable {
 		t.Errorf("answered %+v", got)
@@ -476,7 +451,7 @@ func TestClientIsToldInTimeWhenNoUpstreamAnswers(t *testing.T) {
 
 func TestQuestionWithoutRecursionIsAnsweredOnlyFromTheCache(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message { return q.reply(addressRecord(q.name(), 3600, 1)) })
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Reply(addressRecord(q.Name(), 3600, 1)) })
 	if got := (clientQuery{name: "www.example.", noRD: true}).ask(t, node); got.RCode != dnsmessage.RCodeRefused {
 		t.Errorf("a name that is not cached answers %+v", got)
 	}
@@ -489,7 +464,7 @@ func TestQuestionWithoutRecursionIsAnsweredOnlyFromTheCache(t *testing.T) {
 
 func TestClientsOutsideTheAllowedRangesAreRefused(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message { return q.reply(addressRecord(q.name(), 3600, 1)) })
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Reply(addressRecord(q.Name(), 3600, 1)) })
 	api := node.AdminClient()
 	createZone(t, node, client.ZoneSettings{Name: "home.example"})
 	codes := func() []dnsmessage.RCode {
@@ -542,10 +517,10 @@ func TestWorkingUpstreamIsReachedPastSeveralSilentOnes(t *testing.T) {
 	t.Parallel()
 	node := harness.Start(t, harness.NewConfig(t))
 	for i := range 4 {
-		silent := startUpstream(t, func(upstreamQuery) *dnsmessage.Message { return nil })
+		silent := startUpstream(t, func(harness.UpstreamQuery) *dnsmessage.Message { return nil })
 		createUpstream(t, node, fmt.Sprintf("%d-silent", i), silent.address)
 	}
-	good := startUpstream(t, func(q upstreamQuery) *dnsmessage.Message { return q.reply(addressRecord(q.name(), 60, 1)) })
+	good := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Reply(addressRecord(q.Name(), 60, 1)) })
 	createUpstream(t, node, "good", good.address)
 	start := time.Now()
 	requireAnswer(t, clientQuery{name: "www.example."}.ask(t, node), "www.example. 60 A 192.0.2.1")
@@ -556,7 +531,7 @@ func TestWorkingUpstreamIsReachedPastSeveralSilentOnes(t *testing.T) {
 
 func TestFailureIsNotAskedAgainAtOnce(t *testing.T) {
 	t.Parallel()
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message { return q.negative(dnsmessage.RCodeServerFailure) })
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message { return q.Negative(dnsmessage.RCodeServerFailure) })
 	start := time.Now()
 	for range 5 {
 		if got := (clientQuery{name: "www.example."}).ask(t, node); got.RCode != dnsmessage.RCodeServerFailure {
@@ -577,8 +552,8 @@ func TestFailureIsNotAskedAgainAtOnce(t *testing.T) {
 
 func TestDNAMEOfTheNameItselfAnswersANY(t *testing.T) {
 	t.Parallel()
-	node, _ := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
-		return q.reply(rawRecord("old.example.", typeDNAME, 60, labels("new", "example")))
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(rawRecord("old.example.", typeDNAME, 60, labels("new", "example")))
 	})
 	for range 2 {
 		if got := (clientQuery{name: "old.example.", recordType: dnsmessage.TypeALL}).ask(t, node); len(got.Answers) != 1 {
@@ -590,12 +565,12 @@ func TestDNAMEOfTheNameItselfAnswersANY(t *testing.T) {
 func TestUpstreamAnswerLargerThanItMayBeIsAskedAgainOverTCP(t *testing.T) {
 	t.Parallel()
 	const records = 400
-	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+	node, upstream := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		var all []dnsmessage.Resource
 		for i := range records {
-			all = append(all, addressRecord(q.name(), 60, byte(i)))
+			all = append(all, addressRecord(q.Name(), 60, byte(i)))
 		}
-		return q.reply(all...)
+		return q.Reply(all...)
 	})
 	var got dnsmessage.Message
 	if err := got.Unpack(exchange(t, "tcp", node.DNSAddresses[0], clientQuery{name: "big.example."}.pack(t))); err != nil {
@@ -610,9 +585,9 @@ func TestUpstreamAnswerLargerThanItMayBeIsAskedAgainOverTCP(t *testing.T) {
 func TestClientThatStopsSendingOverTCPStillGetsItsAnswers(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	node, _ := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+	node, _ := startForwarding(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
 		<-release
-		return q.reply(addressRecord(q.name(), 60, 1))
+		return q.Reply(addressRecord(q.Name(), 60, 1))
 	})
 	connection, err := net.Dial("tcp", node.DNSAddresses[0])
 	if err != nil {
