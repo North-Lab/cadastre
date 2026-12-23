@@ -87,7 +87,7 @@ func TestTofuChangesObjectsInPlaceUnlessTheyBecomeOthers(t *testing.T) {
 		strings.NewReplacer("www.home.example", "WWW.home.example.", "300", "60", `, "192.0.2.11"`, "").Replace(www))
 	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "update", "cadastre_record_set.www": "update"})
 	tofu.Apply()
-	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}}
+	want := client.RecordSet{Id: set.Id, ZoneId: zone.Id, Name: "WWW.home.example.", Type: "A", Ttl: 60, Values: []string{"192.0.2.10"}, Owner: emergencyAdmin}
 	if got := listRecordSets(t, node, zone.Id); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the record set is %+v, want %+v", got, want)
 	}
@@ -172,13 +172,13 @@ func TestTofuPlansToRestoreWhatWasChangedOutsideIt(t *testing.T) {
 	requirePlan(t, tofu, map[string]string{"cadastre_record_set.www": "create"})
 	tofu.Apply()
 
-	if _, err := api.DeleteZoneWithResponse(t.Context(), zone.Id); err != nil {
+	if _, err := api.DeleteZoneWithResponse(t.Context(), zone.Id, nil); err != nil {
 		t.Fatal(err)
 	}
 	requirePlan(t, tofu, map[string]string{"cadastre_zone.home": "create", "cadastre_record_set.www": "create"})
 	tofu.Apply()
 
-	if _, err := api.DeleteZoneWithResponse(t.Context(), listZones(t, node)[0].Id); err != nil {
+	if _, err := api.DeleteZoneWithResponse(t.Context(), listZones(t, node)[0].Id, nil); err != nil {
 		t.Fatal(err)
 	}
 	tofu.MustRun("destroy", "-auto-approve", "-refresh=false")

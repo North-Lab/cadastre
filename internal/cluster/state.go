@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -33,8 +34,11 @@ func (s *replicatedState) unreadable() error {
 	return nil
 }
 
-// logEntry is one change to the replicated state. Exactly one field is set.
+// logEntry is one change to the replicated state, and who makes it. Exactly one
+// of the other fields is set. An entry from before there were owners has no
+// writer, and so changes only objects without an owner.
 type logEntry struct {
+	Writer owners.Owner   `json:"writer,omitzero"`
 	Zones  *zones.Change  `json:"zones,omitempty"`
 	Tokens *tokens.Change `json:"api_tokens,omitempty"`
 }
@@ -71,12 +75,25 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 	}
 	switch {
 	case entry.Zones != nil:
-		return s.zones.Apply(*entry.Zones)
+		return s.zones.Apply(entry.Writer, *entry.Zones)
 	case entry.Tokens != nil:
-		return s.tokens.Apply(*entry.Tokens)
+		return s.applyToTokens(entry.Writer, *entry.Tokens)
 	default:
 		return nil, errors.New("unknown kind of change")
 	}
+}
+
+// applyToTokens lets a token that gets another name keep what it owns.
+func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Change) (any, error) {
+	var before tokens.Token
+	if change.Token != nil {
+		before, _ = s.tokens.Token(change.Token.ID)
+	}
+	applied, err := s.tokens.Apply(writer, change)
+	if err == nil && change.Operation == tokens.ReplaceToken && applied.Token.Name != before.Name {
+		s.zones.RenameOwner(before.Identity(), applied.Token.Identity())
+	}
+	return applied, err
 }
 
 // Snapshot fails once the state has stopped, because Raft would then delete the

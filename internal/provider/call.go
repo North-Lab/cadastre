@@ -85,17 +85,25 @@ func read(response *http.Response, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	method := response.Request.Method
+	if method == http.MethodPost && response.StatusCode == http.StatusOK {
+		response.Body.Close()
+		return nil, errExists
+	}
+	return readWithStatus(successes[method], response, nil)
+}
+
+func readWithStatus(success int, response *http.Response, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, err
 	}
-	method := response.Request.Method
-	if response.StatusCode == successes[method] {
+	if response.StatusCode == success {
 		return body, nil
-	}
-	if method == http.MethodPost && response.StatusCode == http.StatusOK {
-		return nil, errExists
 	}
 	refused := &refusal{status: response.StatusCode}
 	// Something in front of the API, or a wrong address, can answer too. Its

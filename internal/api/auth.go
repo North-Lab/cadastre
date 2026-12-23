@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/password"
 	"github.com/North-Lab/cadastre/internal/tokens"
 )
@@ -45,6 +47,21 @@ func changesNothing(method string) bool {
 
 var errUnauthorized = huma.Error401Unauthorized("valid credentials are required")
 
+// principal is who sent a request.
+type principal struct {
+	role     tokens.Role
+	identity owners.Owner
+}
+
+type writerKey struct{}
+
+// writerOf returns who sent the request that a handler of a protected operation
+// is answering.
+func writerOf(ctx context.Context) owners.Owner {
+	writer, _ := ctx.Value(writerKey{}).(owners.Owner)
+	return writer
+}
+
 type authenticator struct {
 	node               *cluster.Node
 	emergencyAdminHash string
@@ -71,15 +88,15 @@ func (a *authenticator) require(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		role, refusal := a.authenticate(r)
-		if refusal == nil && role != tokens.Admin && !changesNothing(r.Method) {
+		sender, refusal := a.authenticate(r)
+		if refusal == nil && sender.role != tokens.Admin && !changesNothing(r.Method) {
 			refusal = huma.Error403Forbidden("a read-only token cannot change anything")
 		}
 		if refusal != nil {
 			refuse(w, refusal)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writerKey{}, sender.identity)))
 	})
 }
 
@@ -97,23 +114,23 @@ func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 	json.NewEncoder(w).Encode(refusal)
 }
 
-func (a *authenticator) authenticate(r *http.Request) (tokens.Role, huma.StatusError) {
+func (a *authenticator) authenticate(r *http.Request) (principal, huma.StatusError) {
 	if value, ok := bearerToken(r); ok {
 		store, err := a.node.Tokens()
 		if err != nil {
 			// Nobody is logged in yet, so the reason stays in the node's log.
-			return "", huma.Error503ServiceUnavailable("the node cannot check API tokens now")
+			return principal{}, huma.Error503ServiceUnavailable("the node cannot check API tokens now")
 		}
 		token, ok := store.Authenticate(value, time.Now())
 		if !ok {
-			return "", errUnauthorized
+			return principal{}, errUnauthorized
 		}
-		return token.Role, nil
+		return principal{token.Role, token.Identity()}, nil
 	}
 	if refusal := a.checkEmergencyAdmin(r); refusal != nil {
-		return "", refusal
+		return principal{}, refusal
 	}
-	return tokens.Admin, nil
+	return principal{tokens.Admin, owners.Owner{Kind: owners.EmergencyAdmin, Name: emergencyAdminUser}}, nil
 }
 
 func bearerToken(r *http.Request) (string, bool) {

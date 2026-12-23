@@ -13,10 +13,13 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
+
+var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
 	return &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
@@ -46,7 +49,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	node := openReady(t, dataDir)
 	change := func(c zones.Change) {
 		t.Helper()
-		if _, err := node.ChangeZones(c); err != nil {
+		if _, err := node.ChangeZones(writer, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -54,7 +57,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
-	if _, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
@@ -99,7 +102,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}
 }
 
-// The files in testdata are in the format of the first version. A node must always
+// The files in testdata start in the format of the first version, which had no owners. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.
 func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
@@ -148,6 +151,35 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 	if _, ok := store.Authenticate(value, expiry); ok {
 		t.Errorf("from the %s, the token works after its expiry", from)
+	}
+}
+
+func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	apply := func(c zones.Change, from owners.Owner) error {
+		t.Helper()
+		entry, err := json.Marshal(logEntry{Writer: from, Zones: &c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Apply(&raft.Log{Index: 1, Data: entry}).(result).err
+	}
+	old := owners.Owner{}
+	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}, old); err != nil {
+		t.Fatal(err)
+	}
+	deletion := zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z"}}
+	if err := apply(deletion, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+		t.Errorf("deleting it without a takeover gave %v", err)
+	}
+	if err := apply(zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: "z"}}, writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(deletion, writer); err != nil {
+		t.Errorf("after a takeover, deleting it gave %v", err)
 	}
 }
 

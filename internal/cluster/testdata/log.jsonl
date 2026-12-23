@@ -15,3 +15,14 @@
 {"api_tokens":{"operation":"create-token","token":{"id":"t2","name":"gone","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000002"}}}
 {"api_tokens":{"operation":"replace-token","token":{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00"}}}
 {"api_tokens":{"operation":"delete-token","token":{"id":"t2","name":"","role":"","expires_at":""}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"api_tokens":{"operation":"create-token","token":{"id":"t3","name":"opentofu","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000003"}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"create-zone","zone":{"id":"z3","name":"owned.example","soa":{"primary_server":"owned.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"later","zone_id":"z3","name":"later.owned.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"taken","zone_id":"z3","name":"taken.owned.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"take-over-record-set","record_set":{"id":"taken","zone_id":"z3","name":"","type":"","ttl":0,"values":null}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"api_tokens":{"operation":"take-over-token","token":{"id":"t3","name":"","role":"","expires_at":""}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"api_tokens":{"operation":"replace-token","token":{"id":"t3","name":"tofu","role":"admin","expires_at":"2027-01-31T00:00:00Z"}}}
+{"writer":{"kind":"api-token","name":"opentofu"},"zones":{"operation":"create-zone","zone":{"id":"z4","name":"forced.example","soa":{"primary_server":"forced.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"writer":{"kind":"a-later-kind","name":"lan"},"zones":{"operation":"create-record-set","record_set":{"id":"forced","zone_id":"z4","name":"a.forced.example","type":"A","ttl":60,"values":["192.0.2.1"]}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"take-over-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}
+{"writer":{"kind":"emergency-admin","name":"admin"},"zones":{"operation":"delete-zone","zone":{"id":"z4","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0},"force":true}}

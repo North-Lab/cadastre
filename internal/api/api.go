@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -102,6 +103,20 @@ type NodeStatus struct {
 	ID string `json:"id"`
 }
 
+// Owner is a pointer in the objects that have one, because those from before
+// Cadastre recorded owners have none.
+type Owner struct {
+	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin or api-token. Later versions have more kinds."`
+	Name string `json:"name" example:"opentofu" doc:"Which one of its kind, such as the name of the API token."`
+}
+
+func fromOwner(o owners.Owner) *Owner {
+	if o == (owners.Owner{}) {
+		return nil
+	}
+	return &Owner{string(o.Kind), o.Name}
+}
+
 func newStatus(s cluster.Status) Status {
 	status := Status{NodeID: s.NodeID, LeaderID: s.LeaderID, Nodes: []NodeStatus{}}
 	for _, id := range s.NodeIDs {
@@ -124,6 +139,8 @@ func registerProtected[I, O any](api huma.API, operation huma.Operation, handler
 	}
 	huma.Register(api, operation, handler)
 }
+
+const takeoverText = "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object. Repeating the request changes nothing."
 
 func newID() string { return strings.ToLower(rand.Text()) }
 

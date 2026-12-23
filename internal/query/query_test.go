@@ -3,6 +3,7 @@ package query_test
 import (
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -11,7 +12,7 @@ import (
 func TestOnlyLocalZonesAreAnswered(t *testing.T) {
 	t.Parallel()
 	store := zones.NewStore()
-	if _, err := store.Apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+	if _, err := store.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}}); err != nil {
 		t.Fatal(err)

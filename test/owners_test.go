@@ -1,0 +1,215 @@
+package test
+
+import (
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+var emergencyAdmin = &client.Owner{Kind: "emergency-admin", Name: harness.AdminUser}
+
+func tokenOwner(name string) *client.Owner { return &client.Owner{Kind: "api-token", Name: name} }
+
+func requireOwner(t *testing.T, what string, got, want *client.Owner) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the owner of %s is %s, want %s", what, describe(got), describe(want))
+	}
+}
+
+// writer creates an admin token and returns a client that uses it.
+func writer(t *testing.T, node *harness.Node, name string) *client.ClientWithResponses {
+	t.Helper()
+	return node.Client(harness.WithToken(createToken(t, node, name, "admin", inAnHour()).Value))
+}
+
+type answer interface {
+	StatusCode() int
+	GetBody() []byte
+}
+
+// requireAnswer takes a request's results, so that a request fits on one line.
+func requireAnswer(t *testing.T, what string, code int, reason string) func(answer, error) {
+	return func(got answer, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := string(got.GetBody()); got.StatusCode() != code || !strings.Contains(strings.ReplaceAll(body, `\"`, `"`), reason) {
+			t.Errorf("%s answered %d: %s, want %d and %q", what, got.StatusCode(), body, code, reason)
+		}
+	}
+}
+
+func TestCreatorOwnsWhatItCreatesAndEveryReadShowsIt(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	externalDNS := writer(t, node, "external-dns")
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	created, err := externalDNS.CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
+	if err != nil || created.JSON201 == nil {
+		t.Fatalf("another writer cannot add to the zone: %v, %s", err, created.Body)
+	}
+	set := *created.JSON201
+
+	check := func(when string) {
+		t.Helper()
+		api := node.AdminClient()
+		requireOwner(t, "the created zone "+when, zone.Owner, emergencyAdmin)
+		requireOwner(t, "the created record set "+when, set.Owner, tokenOwner("external-dns"))
+		if got, err := api.GetZoneWithResponse(t.Context(), zone.Id); err != nil || got.JSON200 == nil {
+			t.Errorf("reading the zone: %v", err)
+		} else {
+			requireOwner(t, "the zone "+when, got.JSON200.Owner, emergencyAdmin)
+		}
+		if got, err := api.GetRecordSetWithResponse(t.Context(), zone.Id, set.Id); err != nil || got.JSON200 == nil {
+			t.Errorf("reading the record set: %v", err)
+		} else {
+			requireOwner(t, "the record set "+when, got.JSON200.Owner, tokenOwner("external-dns"))
+		}
+		requireOwner(t, "the listed zone "+when, listZones(t, node)[0].Owner, emergencyAdmin)
+		requireOwner(t, "the listed record set "+when, listRecordSets(t, node, zone.Id)[0].Owner, tokenOwner("external-dns"))
+		tokens, _ := listTokens(t, node)
+		requireOwner(t, "the listed token "+when, tokens[0].Owner, emergencyAdmin)
+	}
+	check("at first")
+	node.Restart()
+	check("after a restart")
+}
+
+func TestOnlyTheOwnerChangesOrDeletesUntilATakeover(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	owner, other := writer(t, node, "opentofu"), writer(t, node, "external-dns")
+	ctx := t.Context()
+	settings, www := client.ZoneSettings{Name: "home.example"}, recordSet("www.home.example", "A", 60, "192.0.2.1")
+	token := client.APITokenSettings{Name: "dashboard", Role: "read-only", ExpiresAt: inAnHour()}
+
+	createdZone, err := owner.CreateZoneWithResponse(ctx, settings)
+	if err != nil || createdZone.JSON201 == nil {
+		t.Fatalf("creating the zone: %v", err)
+	}
+	zone := createdZone.JSON201.Id
+	createdSet, err := owner.CreateRecordSetWithResponse(ctx, zone, www)
+	if err != nil || createdSet.JSON201 == nil {
+		t.Fatalf("creating the record set: %v", err)
+	}
+	set := createdSet.JSON201.Id
+	createdToken, err := owner.CreateApiTokenWithResponse(ctx, token)
+	if err != nil || createdToken.JSON201 == nil {
+		t.Fatalf("creating the token: %v", err)
+	}
+	dashboard := createdToken.JSON201.Id
+	before := serial(t, node, zone)
+
+	changed := www
+	changed.Ttl = 90
+	refused := func(what, owner string) func(answer, error) {
+		return requireAnswer(t, what, http.StatusConflict, `the API token "`+owner+`"`)
+	}
+	refused("replacing the zone", "opentofu")(other.ReplaceZoneWithResponse(ctx, zone, settings))
+	refused("creating the zone again", "opentofu")(other.CreateZoneWithResponse(ctx, settings))
+	refused("deleting the zone", "opentofu")(other.DeleteZoneWithResponse(ctx, zone, nil))
+	force := true
+	refused("forcing the deletion of the zone", "opentofu")(other.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
+	refused("replacing the record set", "opentofu")(other.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
+	refused("creating the record set again", "opentofu")(other.CreateRecordSetWithResponse(ctx, zone, www))
+	refused("creating another record set of that name", "opentofu")(other.CreateRecordSetWithResponse(ctx, zone, changed))
+	refused("deleting the record set", "opentofu")(other.DeleteRecordSetWithResponse(ctx, zone, set))
+	refused("replacing the token", "opentofu")(other.ReplaceApiTokenWithResponse(ctx, dashboard, token))
+	refused("creating the token again", "opentofu")(other.CreateApiTokenWithResponse(ctx, token))
+	refused("revoking the token", "opentofu")(other.DeleteApiTokenWithResponse(ctx, dashboard))
+	if after := serial(t, node, zone); after != before {
+		t.Errorf("serial %d after refused changes, want still %d", after, before)
+	}
+
+	for range 2 {
+		taken, err := other.TakeOverRecordSetWithResponse(ctx, zone, set)
+		if err != nil || taken.JSON200 == nil {
+			t.Fatalf("taking the record set over: %v, %s", err, taken.Body)
+		}
+		requireOwner(t, "the record set after a takeover", taken.JSON200.Owner, tokenOwner("external-dns"))
+		if taken.JSON200.Id != set || taken.JSON200.Ttl != 60 {
+			t.Errorf("a takeover changed the record set: %s", taken.Body)
+		}
+	}
+	if after := serial(t, node, zone); after != before {
+		t.Errorf("serial %d after a takeover, want still %d", after, before)
+	}
+	refused("the former owner's change", "external-dns")(owner.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
+	requireAnswer(t, "the new owner's change", http.StatusOK, "")(other.ReplaceRecordSetWithResponse(ctx, zone, set, changed))
+	refused("changing the zone of a record set taken over", "opentofu")(other.ReplaceZoneWithResponse(ctx, zone, settings))
+
+	requireAnswer(t, "taking the token over", http.StatusOK, `"external-dns"`)(other.TakeOverApiTokenWithResponse(ctx, dashboard))
+	requireAnswer(t, "revoking the token after that", http.StatusNoContent, "")(other.DeleteApiTokenWithResponse(ctx, dashboard))
+	requireAnswer(t, "taking the zone over", http.StatusOK, `"external-dns"`)(other.TakeOverZoneWithResponse(ctx, zone))
+	requireAnswer(t, "changing the zone after that", http.StatusOK, "")(other.ReplaceZoneWithResponse(ctx, zone, settings))
+
+	requireAnswer(t, "taking no zone over", http.StatusNotFound, "")(other.TakeOverZoneWithResponse(ctx, "none"))
+	requireAnswer(t, "taking no record set over", http.StatusNotFound, "")(other.TakeOverRecordSetWithResponse(ctx, zone, "none"))
+	requireAnswer(t, "taking no token over", http.StatusNotFound, "")(other.TakeOverApiTokenWithResponse(ctx, "none"))
+}
+
+func TestNewTokenOfTheSameNameOwnsWhatTheOldOneMade(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, www := t.Context(), recordSet("www.home.example", "A", 60, "192.0.2.1")
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
+	old := createToken(t, node, "opentofu", "admin", inAnHour())
+	created, err := node.Client(harness.WithToken(old.Value)).CreateRecordSetWithResponse(ctx, zone, www)
+	if err != nil || created.JSON201 == nil {
+		t.Fatalf("creating the record set: %v", err)
+	}
+	set := created.JSON201.Id
+	requireAnswer(t, "revoking the old token", http.StatusNoContent, "")(node.AdminClient().DeleteApiTokenWithResponse(ctx, old.Id))
+
+	renewed := createToken(t, node, "opentofu", "admin", inAnHour())
+	api := node.Client(harness.WithToken(renewed.Value))
+	requireAnswer(t, "the new token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
+	own, err := api.CreateApiTokenWithResponse(ctx, client.APITokenSettings{Name: "child", Role: "admin", ExpiresAt: inAnHour()})
+	if err != nil || own.JSON201 == nil {
+		t.Fatalf("creating a token: %v", err)
+	}
+
+	renamed := client.APITokenSettings{Name: "tofu", Role: "admin", ExpiresAt: inAnHour()}
+	requireAnswer(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, renewed.Id, renamed))
+	check := func(when string) {
+		t.Helper()
+		requireOwner(t, "the record set "+when, listRecordSets(t, node, zone)[0].Owner, tokenOwner("tofu"))
+		tokens, _ := listTokens(t, node)
+		requireOwner(t, "the token's token "+when, tokens[0].Owner, tokenOwner("tofu"))
+		requireOwner(t, "the zone "+when, listZones(t, node)[0].Owner, emergencyAdmin)
+	}
+	check("after a rename")
+	requireAnswer(t, "the renamed token's change", http.StatusOK, "")(api.ReplaceRecordSetWithResponse(ctx, zone, set, www))
+	node.Restart()
+	check("after a rename and a restart")
+}
+
+func TestZoneWithRecordSetsOfOthersIsDeletedOnlyByForce(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	ctx, admin := t.Context(), node.AdminClient()
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"}).Id
+	createRecordSet(t, node, zone, recordSet("mine.home.example", "A", 60, "192.0.2.1"))
+	for name, host := range map[string]string{"external-dns": "a", "dhcp": "b"} {
+		requireAnswer(t, "creating a record set", http.StatusCreated, "")(
+			writer(t, node, name).CreateRecordSetWithResponse(ctx, zone, recordSet(host+".home.example", "A", 60, "192.0.2.1")))
+	}
+
+	requireAnswer(t, "deleting the zone", http.StatusConflict, `2 record sets of others: the API token "dhcp", the API token "external-dns"`)(admin.DeleteZoneWithResponse(ctx, zone, nil))
+	force := false
+	requireAnswer(t, "deleting the zone without force", http.StatusConflict, "force=true")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
+	if sets := listRecordSets(t, node, zone); len(sets) != 3 {
+		t.Errorf("after a refused deletion the record sets are %+v", sets)
+	}
+	force = true
+	requireAnswer(t, "forcing the deletion", http.StatusNoContent, "")(admin.DeleteZoneWithResponse(ctx, zone, &client.DeleteZoneParams{Force: &force}))
+	if zones := listZones(t, node); len(zones) != 0 {
+		t.Errorf("after forcing the deletion the zones are %+v", zones)
+	}
+}

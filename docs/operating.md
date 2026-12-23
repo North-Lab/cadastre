@@ -96,6 +96,8 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once.
 
+**Replace** a token by deleting it and creating one with the same name. The new one [owns](#owners) what the old one made. A token that you rename keeps what it owns.
+
 **Lost answers.** Creating a token with a name that exists is refused with 409, even with the same settings, because its value cannot be shown again. If you lost the value, delete the token and create it again.
 
 **Leaks.** Every token matches `cadastre_[A-Z2-7]{26}`, which you can give to a secret scanner.
@@ -123,7 +125,7 @@ curl --user admin --json '{"name": "www.home.example", "type": "A", "ttl": 300, 
 dig @192.0.2.1 www.home.example
 ```
 
-A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. A name or a type cannot be changed: delete the object and create another.
+A change is in that node's DNS as soon as the request returns. Repeating a request changes nothing, and creating the same object twice returns the first one, with status 200 instead of 201. `PUT` replaces an object, and `DELETE` on a zone also deletes its record sets. Only [the owner](#owners) of an object can do either. A name or a type cannot be changed: delete the object and create another.
 
 **Names.** `name`, `soa.primary_server` and `soa.mailbox` are always full names, with or without the trailing dot. Case never matters. A first label of `*` makes a wildcard, as RFC 4592 describes. Spaces work. A name with a dot inside a label, such as a printer called "HP 4.1", does not.
 
@@ -146,6 +148,27 @@ Names in values must end with a dot, so that a short name is refused instead of 
 **CNAME.** The node follows a CNAME through all its zones. When the target is in none of them, the answer ends with the CNAME.
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
+
+## Owners
+
+Whoever creates a zone, a record set or an API token owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+
+| `kind` | `name` | Who it is |
+|---|---|---|
+| `api-token` | The token's name | Whoever uses a token of that name, now or later |
+| `emergency-admin` | `admin` | The emergency admin |
+
+A change or deletion by anyone else is refused with 409, and the message names the owner. To go ahead, take the object over first. That is a separate request, which changes only the owner:
+
+```sh
+curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
+```
+
+`/v1/zones/ZONE_ID/takeover` and `/v1/api-tokens/TOKEN_ID/takeover` do the same for a zone and a token. Taking a zone over leaves the record sets in it to their owners.
+
+A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too.
+
+**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
 
 ## Use OpenTofu
 
@@ -223,7 +246,18 @@ resource "cadastre_api_token" "dashboard" {
 
 OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
 
-Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
+Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it that has the same owner, even those that OpenTofu does not manage. `prevent_destroy` protects a zone from that. While the zone holds record sets of [others](#owners), its deletion is refused. To delete those too, apply `force_destroy = true` on the zone first.
+
+**Take over** an object that has another [owner](#owners) with `takeover = true` on its resource. OpenTofu then takes it over before it changes or deletes it. Without it, such a change is refused:
+
+```hcl
+resource "cadastre_record_set" "www" {
+  takeover = true
+  # and the settings as before
+}
+```
+
+You need it once after importing what someone else made, after OpenTofu starts to log in with a token of another name or with a token in place of the password, and after an upgrade from a version without owners. Remove it once it is applied, or keep it to let OpenTofu win every time. For a deletion or a replacement, apply it first, because OpenTofu deletes with the settings it applied last. A plan does not show that someone took an object over if they changed nothing else.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 

@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -17,9 +18,10 @@ const maxNameLength = 100
 type Operation string
 
 const (
-	CreateToken  Operation = "create-token"
-	ReplaceToken Operation = "replace-token"
-	DeleteToken  Operation = "delete-token"
+	CreateToken   Operation = "create-token"
+	ReplaceToken  Operation = "replace-token"
+	DeleteToken   Operation = "delete-token"
+	TakeOverToken Operation = "take-over-token"
 )
 
 // Change is one change to the tokens. It is stored in the Raft log, so a node
@@ -32,7 +34,7 @@ type Change struct {
 
 // Check finds the mistakes that do not depend on what the store holds.
 func (c Change) Check() error {
-	if err := c.checkForm(); err != nil || c.Operation == DeleteToken {
+	if err := c.checkForm(); err != nil || c.Operation == DeleteToken || c.Operation == TakeOverToken {
 		return err
 	}
 	return c.Token.Check()
@@ -95,7 +97,7 @@ func parse(t Token) (*token, error) {
 
 func (c Change) checkForm() error {
 	switch c.Operation {
-	case CreateToken, ReplaceToken, DeleteToken:
+	case CreateToken, ReplaceToken, DeleteToken, TakeOverToken:
 	default:
 		return fmt.Errorf("unknown change %q", c.Operation)
 	}
@@ -108,24 +110,29 @@ func (c Change) checkForm() error {
 	return nil
 }
 
-// Apply makes a change, or refuses it and changes nothing. It returns the
+// Apply makes a writer's change, or refuses it and changes nothing. It returns the
 // change with the token as it is now stored, or no token after a deletion. A
 // refusal is a *problem.Problem, and any other error means that this version
 // cannot read the change.
-func (s *Store) Apply(c Change) (Change, error) {
+func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	if err := c.checkForm(); err != nil {
 		return Change{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.Operation == DeleteToken {
-		return Change{Operation: c.Operation}, s.delete(c.Token.ID)
+		return Change{Operation: c.Operation}, s.delete(writer, c.Token.ID)
 	}
 	change := s.create
-	if c.Operation == ReplaceToken {
+	switch c.Operation {
+	case ReplaceToken:
 		change = s.replace
+	case TakeOverToken:
+		change = s.takeOver
 	}
-	stored, err := change(*c.Token)
+	wanted := *c.Token
+	wanted.Owner = writer
+	stored, err := change(wanted)
 	return Change{Operation: c.Operation, Token: &stored}, err
 }
 
@@ -154,6 +161,9 @@ func (s *Store) replace(wanted Token) (Token, error) {
 	if err != nil {
 		return Token{}, err
 	}
+	if err := existing.checkWriter(wanted.Owner); err != nil {
+		return Token{}, err
+	}
 	wanted.Hash = existing.Hash
 	replaced, err := parse(wanted)
 	if err != nil {
@@ -162,20 +172,40 @@ func (s *Store) replace(wanted Token) (Token, error) {
 	if err := s.checkNameIsFree(replaced); err != nil {
 		return Token{}, err
 	}
+	before := existing.Identity()
 	*existing = *replaced
+	for _, t := range s.byID {
+		if t.Owner == before {
+			t.Owner = existing.Identity()
+		}
+	}
 	return existing.Token, nil
 }
 
+func (s *Store) takeOver(wanted Token) (Token, error) {
+	existing, err := s.token(wanted.ID)
+	if err != nil {
+		return Token{}, err
+	}
+	existing.Owner = wanted.Owner
+	return existing.Token, nil
+}
+
+func (t *token) checkWriter(writer owners.Owner) error { return t.Owner.Check("the token", writer) }
+
 func (s *Store) checkNameIsFree(wanted *token) error {
 	if existing := s.named(wanted.Name); existing != nil && existing.ID != wanted.ID {
-		return problem.New(problem.Conflict, "name", fmt.Sprintf("a token with the name %q already exists, with the ID %q", existing.Name, existing.ID))
+		return problem.New(problem.Conflict, "name", fmt.Sprintf("a token with the name %q already exists, with the ID %q, and belongs to %s", existing.Name, existing.ID, existing.Owner))
 	}
 	return nil
 }
 
-func (s *Store) delete(id string) error {
+func (s *Store) delete(writer owners.Owner, id string) error {
 	existing, err := s.token(id)
 	if err != nil {
+		return err
+	}
+	if err := existing.checkWriter(writer); err != nil {
 		return err
 	}
 	delete(s.byID, id)

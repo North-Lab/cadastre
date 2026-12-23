@@ -89,7 +89,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Errorf("reading the zones gave %v", err)
 	}
 	before := node.raft.LastIndex()
-	if _, err := node.ChangeZones(address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
+	if _, err := node.ChangeZones(writer, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("changing the zones gave %v", err)
 	}
 	if after := node.raft.LastIndex(); after != before {
