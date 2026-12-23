@@ -131,9 +131,7 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
 	s := &server{handlers.Query, handlers.Updates, log}
-	udp, tcp := s.newServer(), s.newServer()
-	udp.PacketConn = l.udp
-	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
+	udp, tcp := s.overUDP(l.udp), s.overTCP(l.tcp)
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {
@@ -170,6 +168,18 @@ type server struct {
 	handler Handler
 	updates Updater
 	log     *slog.Logger
+}
+
+func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
+	server := s.newServer()
+	server.PacketConn = connection
+	return server
+}
+
+func (s *server) overTCP(listener net.Listener) *dns.Server {
+	server := s.newServer()
+	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
+	return server
 }
 
 func (s *server) newServer() *dns.Server {
