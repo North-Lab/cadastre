@@ -5,4 +5,4 @@
 {"id":"ns","zone_id":"z1","name":"lab.home.example","type":"NS","ttl":60,"values":["ns.lab.home.example."]},
 {"id":"txt","zone_id":"z1","name":"text.home.example","type":"TXT","ttl":60,"values":["\"two words\" \"\\\"quoted\\\"; \\195\\169\"","\"\"","bare"]},
 {"id":"aaaa","zone_id":"z1","name":"www.home.example.","type":"AAAA","ttl":60,"values":["2001:DB8:0::1","::ffff:192.0.2.1"]}
-]}]}
+]}],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}

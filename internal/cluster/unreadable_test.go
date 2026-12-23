@@ -19,6 +19,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown kind":      `{"leases":{}}`,
 		"unknown operation": `{"zones":{"operation":"rename-zone","zone":{"id":"z"}}}`,
 		"missing object":    `{"zones":{"operation":"create-zone"}}`,
+		"unknown setting":   `{"settings":{"operation":"set-colour"}}`,
+		"missing upstream":  `{"settings":{"operation":"create-upstream"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

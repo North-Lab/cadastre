@@ -11,12 +11,13 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), log: slog.New(slog.DiscardHandler)}
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -88,7 +89,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}
 }
 
-// The files in testdata are in the format of the first version. A node must always
+// The files in testdata are in the formats that nodes have written. A node must always
 // be able to load what it accepted before, whatever an upgrade of the DNS
 // library changes, so add to them and never regenerate them.
 func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
@@ -119,6 +120,9 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 	for from, state := range map[string]*replicatedState{"log": replayed, "snapshot": restored} {
 		if got := state.zones.Snapshot(); !reflect.DeepEqual(got, want.Zones) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Zones)
+		}
+		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
 		}
 		checkStoredAnswers(t, from, state.zones)
 	}

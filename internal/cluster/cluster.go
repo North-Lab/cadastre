@@ -18,6 +18,7 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -67,7 +68,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore(), log: log}
+	state := &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -163,39 +164,55 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 }
 
 // Zones returns the zones as this node knows them.
-func (n *Node) Zones() (zones.Reader, error) {
+func (n *Node) Zones() (zones.Reader, error) { return n.state.zones, n.readable() }
+
+// Settings returns the settings as this node knows them.
+func (n *Node) Settings() (settings.Reader, error) { return n.state.settings, n.readable() }
+
+// readable returns why the node's state cannot be used yet, or no longer.
+func (n *Node) readable() error {
 	if err := n.state.unreadable(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if !n.ready.Load() {
-		return nil, fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
+		return fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
 	}
-	return n.state.zones, nil
+	return nil
 }
 
 // ChangeZones returns once the change is committed and this node has applied
-// it. A refusal is a *zones.Problem.
+// it. A refusal is a *problem.Problem.
 func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
-	if err := change.Check(); err != nil {
-		return zones.Change{}, err
-	}
-	if err := n.state.unreadable(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return n.apply(logEntry{Zones: &change})
+	return apply(n, change, logEntry{Zones: &change})
 }
 
-func (n *Node) apply(entry logEntry) (zones.Change, error) {
+// ChangeSettings returns once the change is committed and this node has
+// applied it. A refusal is a *problem.Problem.
+func (n *Node) ChangeSettings(change settings.Change) (settings.Change, error) {
+	return apply(n, change, logEntry{Settings: &change})
+}
+
+func apply[C interface{ Check() error }](n *Node, change C, entry logEntry) (C, error) {
+	var none C
+	if err := change.Check(); err != nil {
+		return none, err
+	}
+	if err := n.state.unreadable(); err != nil {
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		return zones.Change{}, err
+		return none, err
 	}
 	future := n.raft.Apply(encoded, applyTimeout)
 	if err := future.Error(); err != nil {
-		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	result := future.Response().(result)
-	return result.change, result.err
+	if result.err != nil {
+		return none, result.err
+	}
+	return result.change.(C), nil
 }
 
 func (n *Node) Status() Status {

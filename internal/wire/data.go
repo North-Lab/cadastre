@@ -22,6 +22,11 @@ const (
 	TypeTXT   = Type(dns.TypeTXT)
 	TypeAAAA  = Type(dns.TypeAAAA)
 	TypeDS    = Type(dns.TypeDS)
+	TypeRRSIG = Type(dns.TypeRRSIG)
+	TypeNSEC  = Type(dns.TypeNSEC)
+	TypeNSEC3 = Type(dns.TypeNSEC3)
+	TypeDNAME = Type(dns.TypeDNAME)
+	TypeOPT   = Type(dns.TypeOPT)
 	TypeIXFR  = Type(dns.TypeIXFR)
 	TypeAXFR  = Type(dns.TypeAXFR)
 	TypeANY   = Type(dns.TypeANY)
@@ -214,4 +219,12 @@ func FitInMessage(records []Record) bool {
 		size += r.Data.record(r.Name, r.TTL).Len()
 	}
 	return size <= dns.MaxMsgSize
+}
+
+// IsForOneAnswer reports whether a question of this type asks for records that
+// fit in one answer. The others are transfers and types that only have a
+// meaning between two servers (RFC 6895, section 3.1).
+func (t Type) IsForOneAnswer() bool {
+	const firstMeta, lastMeta = 128, 255
+	return t != 0 && t != TypeOPT && (t < firstMeta || t > lastMeta || t == TypeANY)
 }

@@ -11,3 +11,9 @@
 {"zones":{"operation":"replace-zone","zone":{"id":"z1","name":"home.example","soa":{"primary_server":"ns1.home.example","mailbox":"joe\\.north.home.example.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":0,"ttl":3600},"serial":0}}}
 {"zones":{"operation":"delete-record-set","record_set":{"id":"old","zone_id":"z1","name":"","type":"","ttl":0,"values":null}}}
 {"zones":{"operation":"delete-zone","zone":{"id":"z2","name":"","soa":{"primary_server":"","mailbox":"","refresh":0,"retry":0,"expire":0,"negative_ttl":0,"ttl":0},"serial":0}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u1","name":"quad9","address":"9.9.9.9"}}}
+{"settings":{"operation":"create-upstream","upstream":{"id":"u2","name":"old","address":"192.0.2.53"}}}
+{"settings":{"operation":"replace-upstream","upstream":{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}}}
+{"settings":{"operation":"delete-upstream","upstream":{"id":"u2","name":"","address":""}}}
+{"settings":{"operation":"reset-client-access"}}
+{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}
