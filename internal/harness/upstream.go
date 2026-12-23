@@ -9,13 +9,20 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// UpstreamQuery is what a fake upstream was asked, over udp or tcp.
+// UpstreamQuery is what a fake upstream was asked, over udp, tcp, dot or doh.
 type UpstreamQuery struct {
 	dnsmessage.Message
 	Network string
+	// Connection counts the connections of a SecureUpstream from 1.
+	Connection int
 }
 
 func (q UpstreamQuery) Name() string { return q.Questions[0].Name.String() }
+
+// IsCheck reports whether a node asks only to find out if the upstream works.
+func (q UpstreamQuery) IsCheck() bool {
+	return q.Name() == "." && q.Questions[0].Type == dnsmessage.TypeNS
+}
 
 func (q UpstreamQuery) WantsDNSSEC() bool {
 	return len(q.Additionals) == 1 && q.Additionals[0].Header.DNSSECAllowed()
@@ -42,8 +49,15 @@ func StartUpstream(t *testing.T, answer func(UpstreamQuery) *dnsmessage.Message)
 	t.Helper()
 	tcp, udp := listenOnOnePort(t)
 	t.Cleanup(func() { tcp.Close(); udp.Close() })
-	respond := func(network string, packet []byte) []byte {
-		q := UpstreamQuery{Network: network}
+	respond := responder(t, answer)
+	go serveUDP(udp, func(packet []byte) []byte { return respond("udp", 0, packet) })
+	go serveTCP(tcp, func(packet []byte) []byte { return respond("tcp", 0, packet) })
+	return tcp.Addr().String()
+}
+
+func responder(t *testing.T, answer func(UpstreamQuery) *dnsmessage.Message) func(network string, connection int, packet []byte) []byte {
+	return func(network string, connection int, packet []byte) []byte {
+		q := UpstreamQuery{Network: network, Connection: connection}
 		if err := q.Unpack(packet); err != nil || len(q.Questions) != 1 {
 			t.Errorf("the upstream was sent %x: %v", packet, err)
 			return nil
@@ -58,9 +72,6 @@ func StartUpstream(t *testing.T, answer func(UpstreamQuery) *dnsmessage.Message)
 		}
 		return response
 	}
-	go serveUDP(udp, respond)
-	go serveTCP(tcp, respond)
-	return tcp.Addr().String()
 }
 
 // listenOnOnePort tries again when something else has the UDP port of the same
@@ -84,7 +95,7 @@ func listenOnOnePort(t *testing.T) (net.Listener, net.PacketConn) {
 	return nil, nil
 }
 
-func serveUDP(socket net.PacketConn, respond func(network string, packet []byte) []byte) {
+func serveUDP(socket net.PacketConn, respond func(packet []byte) []byte) {
 	buffer := make([]byte, 4096)
 	for {
 		n, from, err := socket.ReadFrom(buffer)
@@ -93,14 +104,14 @@ func serveUDP(socket net.PacketConn, respond func(network string, packet []byte)
 		}
 		query := append([]byte{}, buffer[:n]...)
 		go func() {
-			if response := respond("udp", query); response != nil {
+			if response := respond(query); response != nil {
 				socket.WriteTo(response, from)
 			}
 		}()
 	}
 }
 
-func serveTCP(listener net.Listener, respond func(network string, packet []byte) []byte) {
+func serveTCP(listener net.Listener, respond func(packet []byte) []byte) {
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
@@ -116,7 +127,7 @@ func serveTCP(listener net.Listener, respond func(network string, packet []byte)
 			if _, err := io.ReadFull(connection, query); err != nil {
 				return
 			}
-			if response := respond("tcp", query); response != nil {
+			if response := respond(query); response != nil {
 				connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(response))), response...))
 			}
 		}()

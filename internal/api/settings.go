@@ -8,13 +8,18 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/cluster"
 	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/wire"
 )
 
 const clientAccessID = "client-access"
 
 type UpstreamSettings struct {
-	Name    string `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"quad9" doc:"What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names."`
-	Address string `json:"address" example:"9.9.9.9" doc:"The server's IP address, with a port if that is not 53, such as 192.0.2.53:5353 or [2001:db8::53]:5353."`
+	Name             string        `json:"name" minLength:"1" maxLength:"63" pattern:"^[A-Za-z0-9._-]+$" patternDescription:"letters, digits, dots, hyphens and underscores" example:"quad9" doc:"What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names."`
+	Address          string        `json:"address" example:"9.9.9.9" doc:"The server's IP address, with a port if that is not the usual one, such as 192.0.2.53:5353 or [2001:db8::53]:5353. The usual ports are 53 for plain, 853 for dot and 443 for doh."`
+	Protocol         wire.Protocol `json:"protocol" required:"false" enum:"plain,dot,doh" default:"plain" doc:"How to ask the server: plain DNS, DNS over TLS (dot), or DNS over HTTPS (doh). Cadastre never uses another one instead."`
+	TLSName          string        `json:"tls_name,omitempty" minLength:"1" maxLength:"253" example:"dns.quad9.net" doc:"The host name that the server's certificate must have. dot and doh need it, and plain does not take it."`
+	Path             string        `json:"path,omitempty" minLength:"1" maxLength:"2000" example:"/dns-query" doc:"The path of the server's URL, for doh only. Left out, it is /dns-query."`
+	MixWithEncrypted bool          `json:"mix_with_encrypted" required:"false" default:"false" doc:"Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it."`
 }
 
 type Upstream struct {
@@ -50,7 +55,7 @@ func registerSettings(api huma.API, node *cluster.Node) {
 		clientAccessTakeoverURL = clientAccessURL + "/takeover"
 	)
 
-	registerProtected(api, newOperation("list-upstreams", http.MethodGet, upstreamsURL, "Every upstream, in the order they are asked", "Upstreams"),
+	registerProtected(api, newOperation("list-upstreams", http.MethodGet, upstreamsURL, "Every upstream, in the order of their names", "Upstreams"),
 		func(context.Context, *struct{}) (*body[UpstreamList], error) {
 			store, err := node.Settings()
 			if err != nil {
@@ -152,6 +157,7 @@ func registerSettings(api huma.API, node *cluster.Node) {
 func changeUpstream(ctx context.Context, node *cluster.Node, operation settings.Operation, id string, wanted UpstreamSettings) (*body[Upstream], error) {
 	applied, err := node.ChangeSettings(writerOf(ctx), settings.Change{Operation: operation, Upstream: &settings.Upstream{
 		ID: id, Name: wanted.Name, Address: wanted.Address,
+		Protocol: wanted.Protocol, TLSName: wanted.TLSName, Path: wanted.Path, MixWithEncrypted: wanted.MixWithEncrypted,
 	}})
 	if err != nil {
 		return nil, toHTTP(err)
@@ -171,7 +177,10 @@ func changeClientAccess(ctx context.Context, node *cluster.Node, operation setti
 }
 
 func fromUpstream(u settings.Upstream) Upstream {
-	return Upstream{u.ID, UpstreamSettings{u.Name, u.Address}, fromOwner(u.Owner)}
+	return Upstream{u.ID, UpstreamSettings{
+		Name: u.Name, Address: u.Address,
+		Protocol: u.Protocol, TLSName: u.TLSName, Path: u.Path, MixWithEncrypted: u.MixWithEncrypted,
+	}, fromOwner(u.Owner)}
 }
 
 func fromClientAccess(a settings.ClientAccess) ClientAccess {

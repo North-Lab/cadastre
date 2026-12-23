@@ -66,7 +66,7 @@ func exchangeSoon(t *testing.T, server netip.AddrPort, q Query) (Response, error
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	return Exchange(ctx, server, q)
+	return plainClient{server}.Exchange(ctx, q)
 }
 
 func TestAnswersToOtherQuestionsAreIgnored(t *testing.T) {
@@ -127,7 +127,7 @@ func TestExchangeEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	server := serveRaw(t, func([]byte) [][]byte { cancel(); return nil })
-	if got, err := Exchange(ctx, server, Query{Name: "www.example.", Type: TypeA}); err == nil {
+	if got, err := (plainClient{server}).Exchange(ctx, Query{Name: "www.example.", Type: TypeA}); err == nil {
 		t.Errorf("got %+v", got)
 	}
 }

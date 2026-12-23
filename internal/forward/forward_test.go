@@ -19,14 +19,43 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) netip.AddrPort {
+func startUpstream(t *testing.T, answer func(harness.UpstreamQuery) *dnsmessage.Message) wire.Server {
 	t.Helper()
-	return netip.MustParseAddrPort(harness.StartUpstream(t, answer))
+	return wire.Server{Address: netip.MustParseAddrPort(harness.StartUpstream(t, answer)), Protocol: wire.Plain}
 }
 
-func answererOf(t *testing.T, log io.Writer, server netip.AddrPort) *Answerer {
+func answererOf(t *testing.T, log io.Writer, servers ...wire.Server) *Answerer {
 	t.Helper()
-	return New(t.Context(), func() []netip.AddrPort { return []netip.AddrPort{server} }, slog.New(slog.NewTextHandler(log, nil)))
+	return New(t.Context(), func() []wire.Server { return servers }, slog.New(slog.NewTextHandler(log, nil)))
+}
+
+// startFlaky starts an upstream that ignores checks and names that start with
+// "lost", and counts the other questions. Asking it for such a name takes it
+// out of use for the rest of the test.
+func startFlaky(t *testing.T) (wire.Server, *atomic.Int32) {
+	t.Helper()
+	var answered atomic.Int32
+	return startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() || strings.HasPrefix(q.Name(), "lost") {
+			return nil
+		}
+		answered.Add(1)
+		return q.Reply(addressOf(q.Questions[0].Name))
+	}), &answered
+}
+
+func startWorking(t *testing.T) wire.Server {
+	t.Helper()
+	return startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+}
+
+func requireAnswer(t *testing.T, a *Answerer, name string) {
+	t.Helper()
+	if got := a.Answer(question(name)); len(got.Answer) != 1 {
+		t.Fatalf("%s answered %+v", name, got)
+	}
 }
 
 func question(name string) wire.Query {
@@ -147,7 +176,7 @@ func TestOneProblemDoesNotHideAnotherInTheLog(t *testing.T) {
 
 // paddedUpstream sends as many unrelated records as fit with each answer: with
 // an address for names that start with a, and with an SOA for all others.
-func paddedUpstream(t *testing.T) netip.AddrPort {
+func paddedUpstream(t *testing.T) wire.Server {
 	t.Helper()
 	padding := make([]dnsmessage.Resource, 4000)
 	for i := range padding {
@@ -195,4 +224,196 @@ func TestFloodedCacheTakesNoMoreMemoryThanItsLimit(t *testing.T) {
 		t.Errorf("the full cache takes %d bytes, and its limit is %d", taken, limit)
 	}
 	runtime.KeepAlive(a)
+}
+
+func TestOnlyUpstreamIsStillAskedWhileItIsOutOfUse(t *testing.T) {
+	t.Parallel()
+	server, answered := startFlaky(t)
+	var log harness.LogBuffer
+	a := answererOf(t, &log, server)
+	a.attemptTimeout, a.upstreams.checkTimeout = 300*time.Millisecond, 300*time.Millisecond
+	if got := a.Answer(question("lost.example.")); got.Code != wire.ServerFailure {
+		t.Fatalf("answered %+v", got)
+	}
+	log.Require(t, "an upstream is out of use")
+	requireAnswer(t, a, "www.example.")
+	if got := answered.Load(); got != 1 {
+		t.Errorf("it answered %d questions, want 1", got)
+	}
+	if strings.Contains(log.String(), "in use again") {
+		t.Error("it was in use again")
+	}
+}
+
+func TestUpstreamOutOfUseIsAskedAfterTheOthers(t *testing.T) {
+	t.Parallel()
+	flaky, answered := startFlaky(t)
+	a := answererOf(t, io.Discard, flaky, startWorking(t))
+	a.attemptTimeout = 300 * time.Millisecond
+	requireAnswer(t, a, "before.example.")
+	if got := answered.Load(); got != 1 {
+		t.Fatalf("the first upstream answered %d questions, want 1", got)
+	}
+	requireAnswer(t, a, "lost.example.")
+	requireAnswer(t, a, "after.example.")
+	if got := answered.Load(); got != 1 {
+		t.Errorf("out of use, it answered %d more questions", got-1)
+	}
+}
+
+func TestUpstreamThatWasDeletedWhileOutOfUseStartsAfresh(t *testing.T) {
+	t.Parallel()
+	flaky, answered := startFlaky(t)
+	working := startWorking(t)
+	var deleted atomic.Bool
+	noticed := make(chan struct{}, 100)
+	a := New(t.Context(), func() []wire.Server {
+		if deleted.Load() {
+			noticed <- struct{}{}
+			return []wire.Server{working}
+		}
+		return []wire.Server{flaky, working}
+	}, slog.New(slog.DiscardHandler))
+	a.attemptTimeout, a.upstreams.checkTimeout = 300*time.Millisecond, 300*time.Millisecond
+	requireAnswer(t, a, "lost.example.")
+	// With no questions meanwhile, only the check can notice the deletion.
+	deleted.Store(true)
+	select {
+	case <-noticed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no check noticed that the upstream was deleted")
+	}
+	deleted.Store(false)
+	requireAnswer(t, a, "again.example.")
+	if got := answered.Load(); got != 1 {
+		t.Errorf("the upstream that is configured again answered %d questions, want 1", got)
+	}
+}
+
+func TestUpstreamThatPassesChecksButIgnoresQuestionsStaysOutOfUseForLonger(t *testing.T) {
+	t.Parallel()
+	var ignored atomic.Int32
+	deaf := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return q.Reply()
+		}
+		ignored.Add(1)
+		return nil
+	})
+	var log harness.LogBuffer
+	a := answererOf(t, &log, deaf, startWorking(t))
+	a.attemptTimeout = 300 * time.Millisecond
+	for i, start := 0, time.Now(); !strings.Contains(log.String(), "out of use"); i++ {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("the upstream never stays out of use")
+		}
+		requireAnswer(t, a, fmt.Sprintf("before%d.example.", i))
+		time.Sleep(time.Millisecond)
+	}
+	before := ignored.Load()
+	for i := range 20 {
+		requireAnswer(t, a, fmt.Sprintf("after%d.example.", i))
+	}
+	if got := ignored.Load(); got != before {
+		t.Errorf("it was asked %d more questions", got-before)
+	}
+}
+
+func TestUpstreamThatIgnoresAQuestionNowAndThenIsNotHeldOutOfUse(t *testing.T) {
+	t.Parallel()
+	var answered atomic.Int32
+	lossy := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if strings.HasPrefix(q.Name(), "lost") {
+			return nil
+		}
+		if !q.IsCheck() {
+			answered.Add(1)
+		}
+		return q.Reply(addressOf(q.Questions[0].Name))
+	})
+	var log harness.LogBuffer
+	a := answererOf(t, &log, lossy, startWorking(t))
+	a.attemptTimeout = 300 * time.Millisecond
+	for round := range maxIgnored + 1 {
+		requireAnswer(t, a, fmt.Sprintf("lost%d.example.", round))
+		before := answered.Load()
+		for i, start := 0, time.Now(); answered.Load() == before; i++ {
+			if time.Since(start) > 30*time.Second {
+				t.Fatalf("after %d ignored questions it is not asked again", round+1)
+			}
+			requireAnswer(t, a, fmt.Sprintf("www%d-%d.example.", round, i))
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if strings.Contains(log.String(), errIgnores.Error()) {
+		t.Errorf("it was held out of use: %s", log.String())
+	}
+}
+
+func TestUpstreamOutOfUseIsReachedWhenAllOthersAreSilent(t *testing.T) {
+	t.Parallel()
+	flaky, answered := startFlaky(t)
+	servers := []wire.Server{flaky}
+	for range 3 {
+		servers = append(servers, startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+			if !strings.HasPrefix(q.Name(), "lost") {
+				return nil
+			}
+			return q.Reply(addressOf(q.Questions[0].Name))
+		}))
+	}
+	a := answererOf(t, io.Discard, servers...)
+	a.answerTimeout, a.attemptTimeout = 1600*time.Millisecond, 600*time.Millisecond
+	requireAnswer(t, a, "lost.example.")
+	requireAnswer(t, a, "www.example.")
+	if got := answered.Load(); got != 1 {
+		t.Errorf("the upstream out of use answered %d questions, want 1", got)
+	}
+}
+
+func TestUnusableAnswerDoesNotTakeAnUpstreamOutOfUse(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	unusable := startUpstream(t, func(q harness.UpstreamQuery) *dnsmessage.Message {
+		if q.IsCheck() {
+			return nil
+		}
+		asked.Add(1)
+		return q.Reply(dnsmessage.Resource{
+			Header: dnsmessage.ResourceHeader{Name: q.Questions[0].Name, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.UnknownResource{Type: dnsmessage.TypeA, Data: []byte{1, 2, 3}},
+		})
+	})
+	a := answererOf(t, io.Discard, unusable, startWorking(t))
+	for i := range 3 {
+		requireAnswer(t, a, fmt.Sprintf("www%d.example.", i))
+	}
+	if got := asked.Load(); got != 3 {
+		t.Errorf("it was asked %d of 3 questions", got)
+	}
+}
+
+func TestLosingTheLastEncryptedUpstreamIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	const warning = "no encrypted upstream is left"
+	working := startWorking(t)
+	encrypted := working
+	encrypted.Protocol, encrypted.TLSName = wire.DoT, "dns.example"
+	var servers atomic.Pointer[[]wire.Server]
+	servers.Store(&[]wire.Server{working})
+	var log harness.LogBuffer
+	a := New(t.Context(), func() []wire.Server { return *servers.Load() }, slog.New(slog.NewTextHandler(&log, nil)))
+	requireAnswer(t, a, "plain.example.")
+	servers.Store(&[]wire.Server{encrypted, working})
+	requireAnswer(t, a, "mixed.example.")
+	if strings.Contains(log.String(), warning) {
+		t.Errorf("it was logged too early: %s", log.String())
+	}
+	servers.Store(&[]wire.Server{working})
+	for i := range 2 {
+		requireAnswer(t, a, fmt.Sprintf("after%d.example.", i))
+	}
+	if logged := strings.Count(log.String(), warning); logged != 1 {
+		t.Errorf("it was logged %d times, want once: %s", logged, log.String())
+	}
 }
