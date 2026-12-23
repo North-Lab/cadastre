@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -133,7 +134,7 @@ func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
 	}
 
 	var logged bytes.Buffer
-	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestSnapshotOfANewerVersionIsPassedOverForAnOlderOne(t *testing.T) {
 	}
 
 	var logged bytes.Buffer
-	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

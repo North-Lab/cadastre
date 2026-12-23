@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,13 @@ type upstream struct {
 	failing atomic.Bool
 }
 
+// choice is an upstream to ask, by the name that a route has it under. Upstreams
+// with the same server share its state.
+type choice struct {
+	name string
+	*upstream
+}
+
 // upstreams remembers the state of each server between questions.
 type upstreams struct {
 	// ctx ends when the node stops.
@@ -58,12 +66,13 @@ type upstreams struct {
 // rule that says so, which is empty for the default upstreams.
 type route struct {
 	domain  wire.Name
-	servers []wire.Server
+	servers []wire.NamedServer
 }
 
 // partition is the part of the cache for a route. A rule with other upstreams
 // gets another one, so that a new or corrected rule applies at once (ADR 0018).
-// The default upstreams always have the same one.
+// The default upstreams always have the same one. The names of upstreams do not
+// count, because another name changes no answer.
 func (r route) partition() string {
 	if r.domain == "" {
 		return ""
@@ -73,32 +82,31 @@ func (r route) partition() string {
 
 // current returns the upstreams of a route in their order, those in use apart
 // from those that are out of use.
-func (us *upstreams) current(r route) (inUse, out []*upstream) {
+func (us *upstreams) current(r route) (inUse, out []choice) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
 	if r.domain == "" {
 		us.warnIfNowPlain(r.servers)
 	}
 	for _, server := range r.servers {
-		u, ok := us.known[server]
+		u, ok := us.known[server.Server]
 		if !ok {
-			u = &upstream{server: server, client: wire.NewClient(server)}
-			us.known[server] = u
+			u = &upstream{server: server.Server, client: wire.NewClient(server.Server)}
+			us.known[server.Server] = u
 		}
-		if u.out.Load() {
-			out = append(out, u)
+		if c := (choice{server.Name, u}); u.out.Load() {
+			out = append(out, c)
 		} else {
-			inUse = append(inUse, u)
+			inUse = append(inUse, c)
 		}
 	}
-	if configured := us.settings.Servers(); len(us.known) > len(configured) {
-		for server := range us.known {
-			if !slices.Contains(configured, server) {
-				delete(us.known, server)
-			}
-		}
-	}
+	configured := us.settings.Servers()
+	maps.DeleteFunc(us.known, func(server wire.Server, _ *upstream) bool { return !has(configured, server) })
 	return inUse, out
+}
+
+func has(configured []wire.NamedServer, server wire.Server) bool {
+	return slices.ContainsFunc(configured, func(s wire.NamedServer) bool { return s.Server == server })
 }
 
 // allFailing reports whether every upstream of a route is out of use and failed
@@ -106,16 +114,16 @@ func (us *upstreams) current(r route) (inUse, out []*upstream) {
 func (us *upstreams) allFailing(r route) bool {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	return !slices.ContainsFunc(r.servers, func(server wire.Server) bool {
-		u, ok := us.known[server]
+	return !slices.ContainsFunc(r.servers, func(server wire.NamedServer) bool {
+		u, ok := us.known[server.Server]
 		return !ok || !u.out.Load() || !u.failing.Load()
 	})
 }
 
 // warnIfNowPlain says so when the last encrypted default upstream is gone, because
 // that lets the plain ones be asked that were left out before.
-func (us *upstreams) warnIfNowPlain(servers []wire.Server) {
-	encrypted := slices.ContainsFunc(servers, func(s wire.Server) bool { return s.Protocol != wire.Plain })
+func (us *upstreams) warnIfNowPlain(servers []wire.NamedServer) {
+	encrypted := slices.ContainsFunc(servers, func(s wire.NamedServer) bool { return s.Protocol != wire.Plain })
 	if us.encrypted && !encrypted && len(servers) > 0 {
 		us.log.Warn("no encrypted default upstream is left, so questions go over plain DNS")
 	}
@@ -131,7 +139,7 @@ func (us *upstreams) keeps(u *upstream) bool {
 	if us.known[u.server] != u {
 		return false
 	}
-	if !slices.Contains(servers, u.server) {
+	if !has(servers, u.server) {
 		delete(us.known, u.server)
 		return false
 	}

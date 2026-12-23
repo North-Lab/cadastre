@@ -74,7 +74,7 @@ func TestForwardingRulesSendDomainsToTheirUpstreams(t *testing.T) {
 			"lab.ts.net.":               "192.0.2.3",
 			"nas.lab.ts.net.":           "192.0.2.3",
 			"1.1.168.192.in-addr.arpa.": "192.0.2.3",
-			"1.1.10.in-addr.arpa.":      "192.0.2.1",
+			"1.1.11.in-addr.arpa.":      "192.0.2.1",
 		} {
 			requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A "+want)
 		}
@@ -217,6 +217,8 @@ func TestExpiredAnswerIsServedWhileEveryUpstreamIsDown(t *testing.T) {
 		}
 	}
 	requireAnswer(t, ask(), "www.example. 30 A 192.0.2.1")
+
+	requireCounted(t, node, queries("NOERROR", "stale"))
 
 	response, err := node.AdminClient().CreateStaleAnswersWithResponse(t.Context(), client.StaleAnswersSettings{MaxAge: 0})
 	requireStatus(t, "forbidding stale answers", http.StatusCreated, "stale-answers")(response, err)

@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -16,9 +15,17 @@ import (
 
 const auditRetentionID = string(client.AuditRetentionIdAuditRetention)
 
-// auditRetentionResource is the one setting for how much audit history is kept.
-// It always exists, like client access.
-type auditRetentionResource struct{ configured }
+type auditRetentionResource struct {
+	settingResource[auditRetentionModel, client.AuditRetentionSettings, client.AuditRetention]
+}
+
+func newAuditRetentionResource() resource.Resource {
+	return &auditRetentionResource{setting[auditRetentionModel](settingAPI[client.AuditRetentionSettings]{
+		id: auditRetentionID, subject: "Audit retention", defaults: "its defaults",
+		create: (*client.Client).CreateAuditRetention, replace: (*client.Client).ReplaceAuditRetention,
+		get: (*client.Client).GetAuditRetention, reset: (*client.Client).ResetAuditRetention, takeOver: (*client.Client).TakeOverAuditRetention,
+	})}
+}
 
 type auditRetentionModel struct {
 	ID         types.String `tfsdk:"id"`
@@ -53,10 +60,6 @@ func (r *auditRetentionResource) Schema(_ context.Context, _ resource.SchemaRequ
 	}
 }
 
-func (r *auditRetentionResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
-}
-
 func (r *auditRetentionResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	if !req.Config.Raw.IsFullyKnown() {
 		return
@@ -71,89 +74,14 @@ func (r *auditRetentionResource) ValidateConfig(ctx context.Context, req resourc
 	}.Check())
 }
 
-// Create leaves it to the node to refuse when something else has set the limits
-// (ADR 0006), because two creations at once could both find the defaults here.
-func (r *auditRetentionResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	const summary = "Audit retention was not created"
-	var plan auditRetentionModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	retention, err := call[client.AuditRetention](r.api.CreateAuditRetention(ctx, plan.settings()))
-	if err != nil {
-		report(&resp.Diagnostics, summary, hintedSingletonImport(err, auditRetentionID))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, plan.Takeover))...)
-}
-
-func (r *auditRetentionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan auditRetentionModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	retention, err := changeOwned[client.AuditRetention](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
-		return r.api.ReplaceAuditRetention(ctx, plan.settings())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "Audit retention was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, plan.Takeover))...)
-}
-
-func (r *auditRetentionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state auditRetentionModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	retention, err := call[client.AuditRetention](r.api.GetAuditRetention(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, "Audit retention was not read", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, state.Takeover))...)
-}
-
-func (r *auditRetentionResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state auditRetentionModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetAuditRetention(ctx) })
-	if err != nil {
-		report(&resp.Diagnostics, "Audit retention was not reset to its defaults", err)
-	}
-}
-
-func (r *auditRetentionResource) takeOver(ctx context.Context) request {
-	return func() (*http.Response, error) { return r.api.TakeOverAuditRetention(ctx) }
-}
-
-func (r *auditRetentionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	const summary = "Audit retention was not imported"
-	if err := checkSettingID(auditRetentionID, req.ID); err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	retention, err := call[client.AuditRetention](r.api.GetAuditRetention(ctx))
-	if err != nil {
-		report(&resp.Diagnostics, summary, err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newAuditRetentionModel(retention, types.BoolNull()))...)
-}
+func (m auditRetentionModel) wantsTakeover() types.Bool { return m.Takeover }
 
 func (m auditRetentionModel) settings() client.AuditRetentionSettings {
 	return client.AuditRetentionSettings{MaxAgeDays: m.MaxAgeDays.ValueInt32(), MaxSizeMib: m.MaxSizeMiB.ValueInt32()}
 }
 
-func newAuditRetentionModel(retention client.AuditRetention, takeover types.Bool) auditRetentionModel {
+func (m auditRetentionModel) showing(r client.AuditRetention) auditRetentionModel {
 	return auditRetentionModel{
-		types.StringValue(string(retention.Id)), types.Int32Value(retention.MaxAgeDays), types.Int32Value(retention.MaxSizeMib), takeover,
+		types.StringValue(string(r.Id)), types.Int32Value(r.MaxAgeDays), types.Int32Value(r.MaxSizeMib), m.Takeover,
 	}
 }

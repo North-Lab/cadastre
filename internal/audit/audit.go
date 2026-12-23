@@ -56,6 +56,7 @@ const (
 	DefaultFilteringPolicy Kind = "default-filtering-policy"
 	Blocklist              Kind = "blocklist"
 	AuditRetention         Kind = "audit-retention"
+	QueryLog               Kind = "query-log"
 	APIToken               Kind = "api-token"
 	UpdateKey              Kind = "update-key"
 	IdentityProvider       Kind = "identity-provider"
@@ -154,12 +155,13 @@ type sized struct {
 
 func NewStore() *Store { return &Store{} }
 
-// Record adds an entry and gives it its ID.
-func (s *Store) Record(e Entry) {
+// Record adds an entry and returns it with its ID. It adds none for a refusal
+// that the history has already.
+func (s *Store) Record(e Entry) (recorded Entry, added bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e.Refused != nil && s.hasRefused(e) {
-		return
+		return Entry{}, false
 	}
 	for _, value := range []*json.RawMessage{&e.Before, &e.After} {
 		if len(*value) > maxValueSize {
@@ -169,6 +171,7 @@ func (s *Store) Record(e Entry) {
 	s.lastID++
 	e.ID = s.lastID
 	s.add(e)
+	return e, true
 }
 
 // hasRefused reports whether the history has the same refusal from less than an

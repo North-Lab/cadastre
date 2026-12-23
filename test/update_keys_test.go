@@ -101,7 +101,7 @@ func TestNodeWithTheWrongEncryptionKeyDoesNotStart(t *testing.T) {
 	}
 	config.WriteFile(t, "encryption.key", testSecret(9)+"\n")
 	result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t))
-	if result.Code != 1 || !strings.Contains(result.Stderr, "cadastre: encryption_key_file: ") || !strings.Contains(result.Stderr, "external-dns") {
+	if result.Code != 1 || !strings.Contains(result.Stderr, `"error":"encryption_key_file: `) || !strings.Contains(result.Stderr, "external-dns") {
 		t.Errorf("exit code %d: %s", result.Code, result.Stderr)
 	}
 	if strings.Contains(result.Stderr, "node ready") || strings.Contains(result.Stderr, testSecret(9)) {

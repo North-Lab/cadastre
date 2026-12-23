@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -22,7 +23,7 @@ func openWithClock(t *testing.T, dataDir, id string, secrets *sealed.Box, now fu
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := Open(Options{DataDir: dataDir, ID: id, Secrets: secrets, Log: slog.New(slog.DiscardHandler), Listener: listener, Now: now})
+	node, err := Open(Options{DataDir: dataDir, ID: id, Secrets: secrets, Events: events.NewStream(), Log: slog.New(slog.DiscardHandler), Listener: listener, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

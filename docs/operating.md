@@ -36,6 +36,9 @@ You supply every secret that a node needs to start. Cadastre never generates or 
    [dns]
    listen = ["192.0.2.1:53"]
 
+   [metrics]
+   listen = ["192.0.2.1:9153"]
+
    [emergency_admin]
    password_hash_file = "/etc/cadastre/admin.hash"
    ```
@@ -48,7 +51,7 @@ Port 53 needs root or the capability `CAP_NET_BIND_SERVICE`. Only private addres
 
 ## The bootstrap file
 
-Every setting is required except `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
+Every setting is required except `metrics.listen` and `cluster.address`, and every path is absolute. An unknown or invalid setting stops the start with a message naming it. Changes need a restart.
 
 | Setting | Meaning |
 |---|---|
@@ -58,6 +61,7 @@ Every setting is required except `cluster.address`, and every path is absolute. 
 | `api.listen` | IP addresses and ports for the API, such as `192.0.2.1:8443` or `[::]:8443`. Names are not accepted, because a node must start without DNS. |
 | `api.certificate_file`, `api.private_key_file` | The API's TLS certificate chain and key, in PEM. |
 | `dns.listen` | IP addresses and ports for DNS, each over both UDP and TCP. |
+| `metrics.listen` | IP addresses and ports for the [metrics](#metrics), such as one on a monitoring network. Without the `[metrics]` table there are none. |
 | `cluster.address` | The IP address and port where the other nodes reach this one, such as `192.0.2.1:8444`. Only a cluster of one can do without. The node listens there too, so it cannot be `0.0.0.0`. |
 | `emergency_admin.password_hash_file` | A file with the output of `cadastre hash-password`. |
 
@@ -137,7 +141,7 @@ While a node is cut off, it does not hear what the others change. So it can give
 
 ## The encryption key
 
-A node that cannot decrypt the secrets in `data_dir` stops with a message that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
+A node that cannot decrypt the secrets in `data_dir` stops with an `error` that starts with `encryption_key_file`. Give it the key that it had before. If that is lost, so are the secrets, and there is no way to start with that `data_dir`.
 
 To change the key of a node that never made a join token, while you still have it, delete every update key, stop the node, replace the file, start the node, and create the update keys again with the same names. They then own what they owned before. A node without secrets to decrypt accepts any key.
 
@@ -501,7 +505,7 @@ The history starts with the version of Cadastre that brought it. Earlier changes
 
 ## Forward other names
 
-A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams).
+A name that is in none of the zones goes to an upstream. So does one that [an overlay zone](#override-part-of-a-public-domain) does not hold, and the target of a CNAME that leads out of your zones. Until you create an upstream, the node refuses such names. Some domains can go to [upstreams of their own](#send-a-domain-to-certain-upstreams), and the node answers [special names](#names-that-never-leave-the-network) itself.
 
 ```sh
 curl --user admin --json '{"name": "1-quad9", "address": "9.9.9.9", "protocol": "dot", "tls_name": "dns.quad9.net"}' $api/upstreams
@@ -541,13 +545,39 @@ curl --user admin --json '{"domain": "ts.net", "upstream_ids": ["UPSTREAM_ID"]}'
 
 - **The most specific rule wins.** With a second rule for `lab.ts.net`, the first one does not cover `nas.lab.ts.net`.
 - **No other upstream is ever asked** for these names, even when none of the rule's own answers. The client then gets [a stale answer](#answer-while-every-upstream-is-down) or SERVFAIL.
-- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers. Set it when you create a private resolver, or that is asked public names until you do.
+- **`only_for_rules`** keeps an upstream from being asked for any other name. Without it, the upstream is a default one too, which is asked for every name that no rule covers, except [special names](#names-that-never-leave-the-network). Set it when you create a private resolver, or that is asked public names until you do.
 - **A plain upstream** that a rule names is asked for the rule's domain even while there are encrypted upstreams. It does not need `mix_with_encrypted`.
 - **Several upstreams** in one rule are asked in the order of their names, with the same failover as the default ones.
-- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`.
+- **Reverse domains** work like any other. For the addresses `192.168.0.0/16`, the domain is `168.192.in-addr.arpa`. Private ones [need a rule](#names-that-never-leave-the-network) to reach a router.
 - **Local zones come first.** A rule has no effect on names that an authoritative zone covers. For an overlay zone, it applies to the names that the zone does not hold.
 
 A new rule, or one with other upstreams, applies at once, also to names that are in the cache. An upstream that a rule names cannot be deleted: delete the rule or give it other upstreams first. The refusal has the `type` `urn:cadastre:problem:upstream-in-rule`.
+
+## Names that never leave the network
+
+Some names mean nothing to a public resolver, and asking it would tell it about your internal addresses. The node answers these itself, and needs no upstream for them:
+
+| Name | Answer |
+|---|---|
+| Reverse names of private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fd00::/8`), of `100.64.0.0/10`, which Tailscale uses, and of loopback, link-local, documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `0.0.0.0/8`, `255.255.255.255` and `::` addresses | Does not exist |
+| `localhost` and names below it | `127.0.0.1` and `::1` |
+| `home.arpa`, `service.arpa`, `internal`, `test`, `invalid`, `local`, `onion`, `9.3.3.3.3.eth-addr.arpa`, and names below them | Does not exist |
+| `resolver.arpa` and names below it | No data |
+
+The own names of the reverse domains, `home.arpa` and `service.arpa` answer "no data". Only the DS records of `home.arpa` and `service.arpa` are asked upstream, which reveals nothing about your network.
+
+**Your zones and forwarding rules win.** Create a zone, such as `home.arpa` or `10.in-addr.arpa`, to hold such names yourself. [An overlay zone](#override-part-of-a-public-domain) does not send the special names that it lacks to the default upstreams: only a rule does that. To ask a router that knows the names of its DHCP clients, send it the reverse domain of your network with a forwarding rule:
+
+```sh
+curl --user admin --json '{"name": "router", "address": "192.168.1.1", "only_for_rules": true}' $api/upstreams
+curl --user admin --json '{"domain": "1.168.192.in-addr.arpa", "upstream_ids": ["UPSTREAM_ID"]}' $api/forwarding-rules
+```
+
+The rule is needed even if the router is already a default upstream. In that case, name that upstream in the rule. Each private range that you use needs its own rule, such as `d.f.ip6.arpa` for `fd00::/8`. A rule for a domain that the router serves, such as `internal`, works in the same way.
+
+**DNSSEC.** These answers are not signed. A client that validates DNSSEC itself can reject them, unless it leaves these domains out, as systemd-resolved does for most of them.
+
+A device can remember "does not exist" for up to 3 hours, so it may take that long to notice a new zone or rule. A [filtering policy](#filter-by-client-group) applies to special names too, so one that blocks every name (`.`) also blocks `localhost`.
 
 ## Answer while every upstream is down
 
@@ -637,9 +667,113 @@ curl --user admin $api/blocklist-status
 
 **Addresses.** The node finds the host of a list in its own zones or through its [upstreams](#forward-other-names), never with the resolver of its machine, so it needs an upstream for a public list. Filtering does not apply to that. An `https` list needs a certificate that the system trusts, and is never fetched from an `http` address that it redirects to. A `url` cannot have a user name or a password.
 
+## Compare with the DNS server you replace
+
+`cadastre replay` asks two DNS servers the same captured queries and reports the answers that differ in a way that matters. Use it before you move clients from Technitium to Cadastre:
+
+```sh
+cadastre replay -old 192.0.2.2 -new 192.0.2.1 -accept accepted.txt queries.csv
+```
+
+It needs no login, and runs on any computer that both servers answer. It sends only ordinary queries over UDP, or TCP for a long answer, so it changes no setting or record on either server. Both do put the answers in their caches, ask their upstreams, and log the queries if they log any.
+
+| Flag | Meaning |
+|---|---|
+| `-old`, `-new` | The two servers, each an IP address with an optional port. |
+| `-accept` | A file with [differences that you accept](#accept-differences). |
+| `-rate` | How many questions each server gets in a second at most, 8 by default. One with a long answer goes out twice, over UDP and then TCP. |
+| `-timeout` | How long to wait for an answer, `5s` by default. A server that does not answer is asked once more. |
+| `-show-expected` | List the expected differences too, instead of only counting them. |
+
+**Technitium limits its clients.** As shipped, it answers one IPv4 address at most 600 queries a minute, and drops the rest, which the report would show as `no-answer-from-old`. The default rate stays below that, so 10,000 questions take about 20 minutes. To go faster, add the computer's address to the list that bypasses the limit, in Technitium's settings, and raise `-rate`.
+
+It ends with exit code 0 if there are no differences left to look at, 3 if there are, 2 if it was called in a wrong way, and 1 if it failed for another reason.
+
+### Captured queries
+
+A file is CSV. Its first line names the columns, in any order:
+
+```csv
+Domain,Type
+www.example.com,A
+nas.int.example.com,AAAA
+```
+
+`Type` is a name or a number. If there is a column `Class`, only the class `IN` is asked. Other columns are ignored. Each question is asked once, however often it is in the files. Zone transfers, `ANY` and lines that cannot be used are skipped, and the report counts them and says where the first one is.
+
+**[Special names](#names-that-never-leave-the-network) are always asked too**: reverse names of private and other special addresses, `localhost`, `home.arpa`, and a name below each special domain, such as `internal` or `local`. Cadastre answers these itself. Servers often treat these differently, and captured queries can lack them. The report marks a difference in one with `not captured`, as no client is known to have asked for it. It still counts for the exit code, until you accept it.
+
+**From Technitium.** This is the format that Technitium 13.4 and later export, so use its file as it is:
+
+1. Install the DNS app *Query Logs (Sqlite)*, if you have not, and let it log for some days. As shipped, it keeps only the last 10,000 queries and 7 days: raise `maxLogRecords` in its config first.
+2. In the web console, open *Logs*, then *Query Logs*, choose the app and a period, and select *Export*. Or use its API, with a token that may view logs:
+
+   ```sh
+   curl --fail --get http://192.0.2.2:5380/api/logs/export \
+     --data-urlencode "token=$TECHNITIUM_TOKEN" \
+     --data-urlencode "name=Query Logs (Sqlite)" \
+     --data-urlencode "classPath=QueryLogsSqlite.App" \
+     --data-urlencode "start=2026-12-16T00:00:00Z" \
+     --data-urlencode "end=2026-12-23T00:00:00Z" \
+     --output queries.csv
+   ```
+
+3. Do this on every server that clients ask, and give `cadastre replay` all the files.
+
+The file shows which device asked for what, so do not share it. A later export also has the queries of the replay itself: choose an `end` before it.
+
+**Which client asks matters.** Every question comes from the computer that runs the command, so both servers answer as they would for that computer. If you have several [client groups](#filter-by-client-group), run it once from each, with the queries of that group: add `clientIpAddress` to the export for a single device.
+
+### Read the report
+
+Each difference is one line with its cause, name and type, and what both servers said. The lines are grouped by cause:
+
+| Cause | Meaning |
+|---|---|
+| `blocked-by-old`, `blocked-by-new` | Only that server blocks the name. |
+| `blocked-differently` | Both block it, with different answers, such as `0.0.0.0` and `NXDOMAIN`. |
+| `missing-name-on-old`, `missing-name-on-new` | Only that server says that the name does not exist. |
+| `missing-records-on-old`, `missing-records-on-new` | Only that server says that the name has no records of the type. |
+| `different-local-answer` | The values differ, and one of them is a private or Tailscale address or comes from a zone that the server holds. |
+| `different-answer` | Any other values that differ. |
+| `error-from-old`, `error-from-new`, `error-from-both` | A server answered an error, such as `SERVFAIL`. When both do, nothing was compared. If both say `REFUSED` to everything, they do not let this computer ask. |
+| `no-answer-from-old`, `no-answer-from-new`, `no-answer-from-both` | A server did not answer in time, or its answer could not be used. For a local CNAME, that can be about its target, which is asked for separately and then named in front. |
+
+A difference counts only if it is still there when both are asked again. These are expected, so they are only counted:
+
+- different public addresses for a name, as content networks give, also inside `HTTPS` and `SVCB` records, and behind a local CNAME;
+- the same records, reached through other CNAMEs;
+- a difference that was gone when asked again. If there are many, a server fails now and then: see which with `-show-expected`.
+
+TTLs, the order of records, upper and lower case in names, and the serial number of a zone are not compared. Neither are flags, such as the one for a validated answer, nor records outside the answer section.
+
+A name counts as blocked if the answer is `0.0.0.0` or `::`, or if the server says so. Technitium does while *Allow TXT Blocking Report* is on, which it is by default. Without it, a name that Technitium blocks with `NXDOMAIN` looks like a missing name, and one that it blocks with an address of your own can even count as a rotating public address, so leave it on for the replay.
+
+### Accept differences
+
+A report is also a file of accepted differences: add its lines to your file, and later runs show only new ones. Lines that start with `#` are comments, so you can say why:
+
+```text
+# The NAS gets a new address with the move.
+different-local-answer nas.int.example.com. A 192.168.1.5 => 192.168.1.6
+# Cadastre has a stricter list.
+blocked-by-new *.ads.example.com *
+missing-name-on-new old-printer.int.example.com. A
+```
+
+A line has a cause, a name and a type. `*.` in front of a name means every name below it, and `*` alone every name or type. A comment can follow after a space and a `#`. The values are only for `different-local-answer` and `different-answer`: with them, the line covers exactly these values, so another change is reported again. Without them, it covers any values.
+
+**Values that change by themselves** are not in the line, so that it still covers the difference tomorrow. `(public-address)` stands for one or more public addresses of any value, and an `HTTPS` or `SVCB` record is written without its public hints and `ech`. What the servers said comes after the `#`:
+
+```text
+different-local-answer www.example.com. A 192.168.1.5 => (public-address) # old: 192.168.1.5; new: 192.0.2.80
+```
+
+If a zone of the server has the name as a CNAME, `behind` and its target follow, with the next target too if that is a CNAME in such a zone, and so on. Values that come from a zone of the server itself are always written in full. Copy the values as the report writes them: a public address that you fill in yourself covers only one from such a zone.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, forwarding rules, stale answers, client access, audit retention, the query log, networks, client groups, filtering policies, blocklists, API tokens, update keys and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -781,6 +915,14 @@ resource "cadastre_audit_retention" "lab" {
 }
 ```
 
+**The [query log](#log-every-query)** takes `enabled`. There is only one of it too, and deleting its block turns it off:
+
+```hcl
+resource "cadastre_query_log" "lab" {
+  enabled = true
+}
+```
+
 **[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
 ```hcl
@@ -903,6 +1045,7 @@ tofu import cadastre_forwarding_rule.tailnet ts.net
 tofu import cadastre_stale_answers.lab stale-answers
 tofu import cadastre_client_access.lab client-access
 tofu import cadastre_audit_retention.lab audit-retention
+tofu import cadastre_query_log.lab query-log
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
@@ -917,6 +1060,89 @@ An ID works in place of the name of a zone, upstream, network, client group, fil
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
+## Metrics
+
+With `metrics.listen` in [the bootstrap file](#the-bootstrap-file), the node serves metrics for Prometheus or VictoriaMetrics at `/metrics`. They come over HTTP and without a login, so choose an address that only your monitoring can reach. Collect them from every node, because each counts for itself:
+
+```yaml
+scrape_configs:
+  - job_name: cadastre
+    static_configs:
+      - targets: ["192.0.2.1:9153"]
+```
+
+Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. No label has a client's address or a name that a client asked for. Upstreams and blocklists have the names that you gave them. Counters start at zero when the node does. Those of `cadastre_changes_total` on a node that has just joined can include older changes of the cluster, which are new to that node.
+
+Two upstreams can have the same server, under two names. A question then counts for the upstream that it was meant for: the default one, or the one that the forwarding rule names. Whether a server is in use concerns both, so `cadastre_upstream_in_use` is the same for them. An upstream with a new name starts new series. The log names the server of an upstream, not its name.
+
+| Metric | Meaning |
+|---|---|
+| `cadastre_queries_total{result,reason}` | Queries by the code of the answer, such as `NOERROR`, and [the reason](#reasons). |
+| `cadastre_query_duration_seconds{reason}` | A histogram of the time until the answer was ready. |
+| `cadastre_cache_entries`, `cadastre_cache_bytes`, `cadastre_cache_limit_bytes` | What is in the cache, and how much may be. |
+| `cadastre_upstream_in_use{upstream}` | 0 while an upstream is out of use. An upstream that is left out because of encrypted ones is not there. |
+| `cadastre_upstream_queries_total{upstream,outcome}` | Questions to each upstream: `answered`, `error-code`, `unusable`, `timeout` or `failed`. Checks do not count. |
+| `cadastre_upstream_query_duration_seconds{upstream}` | A histogram of how long those took. |
+| `cadastre_blocklist_info{blocklist,sha256}` | The version of the last good copy that the node has. Always 1. |
+| `cadastre_blocklist_domains{blocklist}` | How many domains it has, which is 0 until the first download. |
+| `cadastre_blocklist_downloaded_timestamp_seconds{blocklist}` | When it was downloaded. |
+| `cadastre_blocklist_checked_timestamp_seconds{blocklist}`, `cadastre_blocklist_check_failed{blocklist}` | When the list was last checked since the start, and 1 if that failed. |
+| `cadastre_changes_total{object,route,result}` | New entries of the [audit history](#see-who-changed-what), `applied` or `refused`, by the kind of object. Logins of the emergency admin are among them. |
+| `cadastre_node_ready` | 1 once the node has loaded its state. |
+| `cadastre_replicated_state_stopped` | 1 if the node met a change that it cannot read. |
+| `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
+| `cadastre_raft_has_leader`, `cadastre_cluster_nodes`, `cadastre_raft_term` | Whether the node knows a leader, how many nodes there are, and a number that rises with each election. |
+| `cadastre_raft_commit_index`, `cadastre_raft_applied_index` | The last change that the cluster committed and that the node applied. |
+| `cadastre_events_lost_total{consumer}` | Events that `metrics` or `query-log` was too slow for. While it rises for `metrics`, the counters are too low. |
+| `cadastre_log_lines_lost_total` | Lines missing in the log, because nothing read standard error fast enough. |
+| `cadastre_build_info{version}` | The version that the node runs. Always 1. |
+
+There are also the usual `go_` and `process_` metrics, such as `process_resident_memory_bytes`.
+
+The share of queries that were blocked, and that the cache answered:
+
+```promql
+sum(rate(cadastre_queries_total{reason="blocked"}[5m])) / sum(rate(cadastre_queries_total[5m]))
+sum(rate(cadastre_queries_total{reason="cache"}[5m])) / sum(rate(cadastre_queries_total{reason=~"cache|stale|upstream|upstreams-failed"}[5m]))
+```
+
+### Reasons
+
+| Reason | How the answer came about |
+|---|---|
+| `local` | Your own zones answered. |
+| `cache` | The cache had the answer. |
+| `upstream` | An upstream answered. |
+| `stale` | [A stale answer](#answer-while-every-upstream-is-down) was used. |
+| `blocked` | The client's filtering policy blocks the name, or one that its CNAMEs lead to. |
+| `special-name` | The node answered [a private or other special name](#names-that-never-leave-the-network) itself. |
+| `client-refused` | [Client access](#choose-who-may-ask) does not have the client. |
+| `no-upstream` | There is no upstream for the name. |
+| `upstreams-failed` | No upstream for the name gave an answer. |
+| `overloaded` | Too many questions were waiting for upstreams already. |
+| `recursion-not-requested` | The name was not in the cache, and the client did not want upstreams to be asked. |
+| `unsupported` | The query was of a kind that the node does not answer, such as one for `MAILB` records. |
+| `malformed` | The query could not be read. |
+| `unpackable` | The answer does not fit in a DNS message. |
+
+When a CNAME in your own zones leads elsewhere, the reason is that of the answer from there.
+
+## Log every query
+
+The query log is off at first, because it shows who looks at what. This turns it on for every node:
+
+```sh
+curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
+```
+
+`DELETE` on the same address turns it off again. Each node then writes a line to its log for each query that it answered, but not for DNS updates and zone transfers, and no node keeps them:
+
+```json
+{"time":"2027-01-01T12:00:00.123Z","level":"INFO","msg":"query","client":"192.168.1.20","name":"www.example.com.","type":"A","result":"NOERROR","reason":"cache","duration_ms":0.045}
+```
+
+`time` is when the query arrived, `result` is the code of the answer, and [the reason](#reasons) says how it came about. The name is spelled as the client sent it. A malformed query can be without `client`, `name` and `type`. If standard error is not read fast enough, lines are lost and no query waits. `cadastre_events_lost_total{consumer="query-log"}` counts them.
+
 ## Logs
 
-The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error, also for the error that stops it: `the node cannot run` has the reason in `error`. Only wrong command-line arguments and a crash of the program are plain text. If nothing reads the lines fast enough, some are lost and [counted](#metrics), because DNS must not wait for a log. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening`, `DNS listening` and `metrics listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

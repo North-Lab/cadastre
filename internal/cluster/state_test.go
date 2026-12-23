@@ -20,6 +20,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
@@ -36,7 +37,7 @@ var (
 )
 
 func newState() *replicatedState {
-	return newReplicatedState(slog.New(slog.DiscardHandler))
+	return newReplicatedState(events.NewStream(), slog.New(slog.DiscardHandler))
 }
 
 func newSecrets(t *testing.T, key byte) *sealed.Box {
@@ -50,7 +51,7 @@ func newSecrets(t *testing.T, key byte) *sealed.Box {
 
 func open(t *testing.T, dataDir string, encryptionKey byte) *Node {
 	t.Helper()
-	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, encryptionKey), Log: slog.New(slog.DiscardHandler)})
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, encryptionKey), Events: events.NewStream(), Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

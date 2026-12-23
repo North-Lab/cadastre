@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/netip"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +15,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/harness"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -33,17 +32,32 @@ type testSettings struct {
 	maxStale time.Duration
 }
 
-func (s testSettings) Route(name wire.Name) (wire.Name, []wire.Server) {
+func (s testSettings) Route(name wire.Name) (wire.Name, []wire.NamedServer) {
 	for domain, servers := range s.rules {
 		if _, ok := name.LabelsBelow(domain); ok {
-			return domain, servers
+			return domain, named("rule", servers)
 		}
 	}
-	return "", s.defaults()
+	return "", named("default", s.defaults())
 }
 
-func (s testSettings) Servers() []wire.Server {
-	return slices.Concat(append(slices.Collect(maps.Values(s.rules)), s.defaults())...)
+func (s testSettings) HasRuleIn(wire.Name) bool { return false }
+
+func (s testSettings) Servers() []wire.NamedServer {
+	all := named("default", s.defaults())
+	for _, servers := range s.rules {
+		all = append(all, named("rule", servers)...)
+	}
+	return all
+}
+
+// named calls the servers prefix-0, prefix-1 and so on.
+func named(prefix string, servers []wire.Server) []wire.NamedServer {
+	var all []wire.NamedServer
+	for i, server := range servers {
+		all = append(all, wire.NamedServer{Name: fmt.Sprintf("%s-%d", prefix, i), Server: server})
+	}
+	return all
 }
 
 func (s testSettings) MaxStaleAge() time.Duration { return s.maxStale }
@@ -55,7 +69,7 @@ func answererOf(t *testing.T, log io.Writer, servers ...wire.Server) *Answerer {
 
 func answererWith(t *testing.T, log io.Writer, settings testSettings) *Answerer {
 	t.Helper()
-	return New(t.Context(), settings, slog.New(slog.NewTextHandler(log, nil)))
+	return New(t.Context(), settings, events.NewStream(), slog.New(slog.NewTextHandler(log, nil)))
 }
 
 // startFlaky starts an upstream that ignores checks and names that start with
@@ -123,10 +137,10 @@ func TestQuestionsBeyondTheLimitFailAtOnce(t *testing.T) {
 		<-arrived
 	}
 	start := time.Now()
-	if got := a.Answer(question("more.example.")); got.Code != wire.ServerFailure {
+	if got := a.Answer(question("more.example.")); got.Code != wire.ServerFailure || got.Reason != Overloaded {
 		t.Errorf("a question beyond the limit answers %+v", got)
 	}
-	if got := a.Answer(question("cached.example.")); len(got.Answer) != 1 {
+	if got := a.Answer(question("cached.example.")); len(got.Answer) != 1 || got.Reason != FromCache {
 		t.Errorf("a cached name answers %+v", got)
 	}
 	if passed := time.Since(start); passed > attemptTimeout/2 {
@@ -181,13 +195,13 @@ func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
 
 type panicking struct{ testSettings }
 
-func (panicking) Servers() []wire.Server { panic("a bug") }
+func (panicking) Servers() []wire.NamedServer { panic("a bug") }
 
 func TestPanicWhileAskingTheUpstreamsFailsOnlyThatQuestion(t *testing.T) {
 	t.Parallel()
 	server := startWorking(t)
 	var log harness.LogBuffer
-	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, slog.New(slog.NewTextHandler(&log, nil)))
+	a := New(t.Context(), panicking{testSettings{defaults: func() []wire.Server { return []wire.Server{server} }}}, events.NewStream(), slog.New(slog.NewTextHandler(&log, nil)))
 	if got := a.Answer(question("www.example.")); got.Code != wire.ServerFailure {
 		t.Errorf("answered %+v", got)
 	}

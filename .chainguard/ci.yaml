@@ -43,3 +43,8 @@ checks:
         echo "$changes"
         exit 1
       fi
+  fuzz:
+    description: Every fuzzer for a short time. A new one is found by itself.
+    timeout: 20m
+    network: *goproxy
+    cmd: [go, run, ./internal/fuzz, -each, 30s]

@@ -66,14 +66,19 @@ type Query struct {
 }
 
 type Response struct {
-	Code               Code
+	Code Code
+	// Reason is not part of the message.
+	Reason             Reason
 	Authoritative      bool
 	RecursionAvailable bool
 	// AuthenticatedData is the AD flag. Only clients that know DNSSEC get it.
 	AuthenticatedData bool
-	Answer            []Record
-	Authority         []Record
-	Additional        []Record
+	// Blocked is whether an extended error says that the server withholds the answer
+	// (RFC 8914, sections 4.16 to 4.18). Only received responses have it.
+	Blocked    bool
+	Answer     []Record
+	Authority  []Record
+	Additional []Record
 }
 
 type Handler func(Query) Response
@@ -85,6 +90,10 @@ type Handlers struct {
 	Updates Updater
 	// Transfers is nil for a server that gives none.
 	Transfers Transferrer
+	// Answered is told about each query once its answer was sent or could not be
+	// made, but not about updates and zone transfers. It can be nil, and must not
+	// wait for anything.
+	Answered func(Answered)
 }
 
 // Listener holds one address for DNS over UDP and TCP.
@@ -135,9 +144,7 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
 	s := newServer(handlers, log)
-	udp, tcp := s.forLibrary(), s.forLibrary()
-	udp.PacketConn = l.udp
-	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
+	udp, tcp := s.overUDP(l.udp), s.overTCP(l.tcp)
 
 	stopped := make(chan error, 2)
 	for network, server := range map[string]*dns.Server{"UDP": udp, "TCP": tcp} {
@@ -174,6 +181,7 @@ type server struct {
 	handler   Handler
 	updates   Updater
 	transfers Transferrer
+	answered  func(Answered)
 	log       *slog.Logger
 	// sending has a place for each zone transfer that is under way.
 	sending chan struct{}
@@ -183,9 +191,21 @@ type server struct {
 
 func newServer(handlers Handlers, log *slog.Logger) *server {
 	return &server{
-		handler: handlers.Query, updates: handlers.Updates, transfers: handlers.Transfers, log: log,
+		handler: handlers.Query, updates: handlers.Updates, transfers: handlers.Transfers, answered: handlers.Answered, log: log,
 		sending: make(chan struct{}, maxTransfers),
 	}
+}
+
+func (s *server) overUDP(connection *net.UDPConn) *dns.Server {
+	server := s.forLibrary()
+	server.PacketConn = connection
+	return server
+}
+
+func (s *server) overTCP(listener net.Listener) *dns.Server {
+	server := s.forLibrary()
+	server.Listener = halfCloseListener{netutil.LimitListener(listener, maxTCPConnections)}
+	return server
 }
 
 func (s *server) forLibrary() *dns.Server {
@@ -205,17 +225,29 @@ func (s *server) accept(m *dns.Msg) dns.MsgAcceptAction {
 		return dns.MsgIgnore
 	}
 	if checkNames(m.Data[dns.MsgPrefixSize:]) != nil {
+		return s.reject(m)
+	}
+	// The library makes room for one question only, and sends nothing if there are more.
+	if len(m.Question) > 1 {
 		m.Question = nil
-		return dns.MsgReject
 	}
 	if m.Opcode != dns.OpcodeQuery && (m.Opcode != dns.OpcodeUpdate || s.updates == nil) {
 		return dns.MsgRejectNotImplemented
 	}
 	if len(m.Question) != 1 {
-		m.Question = nil
-		return dns.MsgReject
+		return s.reject(m)
 	}
 	return dns.MsgAccept
+}
+
+// reject makes the library answer FORMERR. The library does not say who asked,
+// and the question cannot be trusted.
+func (s *server) reject(m *dns.Msg) dns.MsgAcceptAction {
+	m.Question = nil
+	if s.answered != nil && m.Opcode == dns.OpcodeQuery {
+		s.answered(Answered{Code: FormatError, Reason: Malformed, Received: time.Now()})
+	}
+	return dns.MsgReject
 }
 
 func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg) {
@@ -224,10 +256,11 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
 		}
 	}()
+	received := time.Now()
 	if err := m.Unpack(); err != nil {
 		m.UDPSize = 0
 		m.Security = false
-		s.reply(w, m, Response{Code: FormatError}, dns.MinMsgSize)
+		s.reply(w, m, received, queryOf(w, m), Response{Code: FormatError, Reason: Malformed}, dns.MinMsgSize)
 		return
 	}
 	limit := dns.MaxMsgSize
@@ -245,25 +278,32 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 		s.serveTransfer(ctx, w, m, limit)
 		return
 	}
-	s.reply(w, m, s.answer(w, m), limit)
+	q := queryOf(w, m)
+	s.reply(w, m, received, q, s.answer(m, q), limit)
 }
 
-func (s *server) answer(w dns.ResponseWriter, m *dns.Msg) Response {
-	question := m.Question[0]
+func (s *server) answer(m *dns.Msg, q Query) Response {
 	switch {
 	case m.Version > 0:
-		return Response{Code: dns.RcodeBadVers}
-	case question.Header().Class != dns.ClassINET:
-		return Response{Code: Refused}
+		return Response{Code: dns.RcodeBadVers, Reason: Unsupported}
+	case m.Question[0].Header().Class != dns.ClassINET:
+		return Response{Code: Refused, Reason: Unsupported}
 	}
-	return s.handler(Query{
-		Name:             Name(question.Header().Name),
-		Type:             questionType(question),
+	return s.handler(q)
+}
+
+// queryOf also takes a message that could not be read behind its question.
+func queryOf(w dns.ResponseWriter, m *dns.Msg) Query {
+	q := Query{
 		Client:           clientAddress(w.RemoteAddr()),
 		RecursionDesired: m.RecursionDesired,
 		DNSSEC:           m.Security,
 		CheckingDisabled: m.CheckingDisabled,
-	})
+	}
+	if len(m.Question) > 0 {
+		q.Name, q.Type = Name(m.Question[0].Header().Name), questionType(m.Question[0])
+	}
+	return q
 }
 
 func questionType(question dns.RR) Type {
@@ -284,17 +324,29 @@ func becomeResponse(m *dns.Msg) {
 	m.Pseudo = nil
 }
 
-func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, received time.Time, q Query, response Response, limit int) {
+	isQuery := m.Opcode == dns.OpcodeQuery
+	response, err := s.pack(m, response, limit)
+	took := time.Since(received)
+	if err != nil {
+		s.logUnpackable(m, err)
+	} else {
+		m.WriteTo(w)
+	}
+	if s.answered != nil && isQuery {
+		s.answered(Answered{Query: q, Code: response.Code, Reason: response.Reason, Received: received, Took: took})
+	}
+}
+
+// pack makes the message that answers m. It returns the response that the
+// message has, which is a failure if the wanted one cannot be packed.
+func (s *server) pack(m *dns.Msg, response Response, limit int) (Response, error) {
 	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
 	becomeResponse(m)
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()
-	if err != nil {
-		s.logUnpackable(m, err)
-		fill(m, Response{Code: ServerFailure, RecursionAvailable: response.RecursionAvailable})
-		err = m.Pack()
-	} else if len(m.Data)-dns.MsgPrefixSize > limit {
+	if err == nil && len(m.Data)-dns.MsgPrefixSize > limit {
 		// Leaving out part of a record set would look like a complete answer.
 		fill(m, Response{Code: response.Code, Authoritative: response.Authoritative, RecursionAvailable: response.RecursionAvailable})
 		m.Truncated = true
@@ -302,9 +354,12 @@ func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limi
 	}
 	if err != nil {
 		s.logUnpackable(m, err)
-		return
+		response = Response{Code: ServerFailure, Reason: Unpackable, RecursionAvailable: response.RecursionAvailable}
+		fill(m, response)
+		m.Truncated = false
+		err = m.Pack()
 	}
-	m.WriteTo(w)
+	return response, err
 }
 
 func (s *server) logUnpackable(m *dns.Msg, err error) {

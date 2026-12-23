@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -125,6 +126,27 @@ func decodeAnswer(data []byte, query *dns.Msg) (*dns.Msg, error) {
 	return m, nil
 }
 
+// DecodeAnswerForTest reads a message as the answer to a question, as every Client
+// does with what its server sends, but takes any ID. That check is a defence against
+// forged answers, so only tests may use this.
+func DecodeAnswerForTest(q Query, message []byte) (Response, error) {
+	query, err := newQuery(q)
+	if err != nil {
+		return Response{}, err
+	}
+	if len(message) >= 2 {
+		query.ID = binary.BigEndian.Uint16(message)
+	}
+	answer, err := decodeAnswer(append(make([]byte, dns.MsgPrefixSize), message...), query)
+	if err != nil {
+		return Response{}, err
+	}
+	if answer.Truncated {
+		return Response{}, errTruncated
+	}
+	return received(answer), nil
+}
+
 func sameQuestion(got []dns.RR, asked dns.RR) bool {
 	return len(got) == 1 && questionType(got[0]) == questionType(asked) && got[0].Header().Class == asked.Header().Class &&
 		Name(got[0].Header().Name).Key() == Name(asked.Header().Name).Key()
@@ -133,11 +155,18 @@ func sameQuestion(got []dns.RR, asked dns.RR) bool {
 func received(m *dns.Msg) Response {
 	return Response{
 		Code:              Code(m.Rcode),
+		Authoritative:     m.Authoritative,
 		AuthenticatedData: m.AuthenticatedData,
+		Blocked:           slices.ContainsFunc(m.Pseudo, saysBlocked),
 		Answer:            fromRRs(m.Answer),
 		Authority:         fromRRs(m.Ns),
 		Additional:        fromRRs(m.Extra),
 	}
+}
+
+func saysBlocked(option dns.RR) bool {
+	extended, ok := option.(*dns.EDE)
+	return ok && slices.Contains([]uint16{dns.ExtendedErrorBlocked, dns.ExtendedErrorCensored, dns.ExtendedErrorFiltered}, extended.InfoCode)
 }
 
 func fromRRs(rrs []dns.RR) []Record {

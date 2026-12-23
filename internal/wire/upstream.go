@@ -36,6 +36,13 @@ func (s Server) String() string {
 	return fmt.Sprintf("%s %s (%s%s)", s.Protocol, s.Address, s.TLSName, s.Path)
 }
 
+// NamedServer is the server of an upstream with the name of that upstream. Two
+// upstreams can have the same server. Its text is that of the server alone.
+type NamedServer struct {
+	Name string
+	Server
+}
+
 // ErrUnusable is why an exchange failed although the server answered.
 var ErrUnusable = errors.New("the answer cannot be used")
 

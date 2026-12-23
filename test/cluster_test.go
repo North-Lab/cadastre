@@ -393,6 +393,10 @@ func TestNodeThatLosesItsQuorumAnswersAndRefusesChanges(t *testing.T) {
 		}
 		return nil
 	})
+	requireMetrics(t, nodes[0], map[string]float64{
+		"cadastre_raft_has_leader": 0, `cadastre_raft_state{state="leader"}`: 0, "cadastre_cluster_nodes": 2,
+		"cadastre_node_ready": 1, "cadastre_replicated_state_stopped": 0,
+	})
 	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
 	requireStatus(t, "health", http.StatusOK, "")(health, err)
 	requireAddress(t, "without quorum", nodes[0], "www.home.example", "192.0.2.1")
@@ -412,14 +416,17 @@ func TestNodeThatNeverHadTheStateWaitsForIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A node logs where it answers DNS only once it does. No other test uses this address.
-	free, err := net.ListenPacket("udp", host+":0")
-	if err != nil {
+	// The harness does not wait for the log to tell these. No other test uses this host.
+	freeUDP, udpErr := net.ListenPacket("udp", host+":0")
+	freeTCP, tcpErr := net.Listen("tcp", host+":0")
+	if err := errors.Join(udpErr, tcpErr); err != nil {
 		t.Fatal(err)
 	}
-	dns := free.LocalAddr().String()
-	free.Close()
+	dns, metrics := freeUDP.LocalAddr().String(), freeTCP.Addr().String()
+	freeUDP.Close()
+	freeTCP.Close()
 	config.Set("dns.listen", []string{dns})
+	config.Set("metrics.listen", []string{metrics})
 	if result := harness.RunJoin(t, config, first, first.NewJoinToken().Value); result.Code != 0 {
 		t.Fatalf("joining exited with %d: %s", result.Code, result.Stderr)
 	}
@@ -433,6 +440,8 @@ func TestNodeThatNeverHadTheStateWaitsForIt(t *testing.T) {
 	if s := status(t, node); s.NodeId != "node-2" || s.Quorum || s.LeaderId != nil {
 		t.Errorf("the status is %+v", s)
 	}
+	node.MetricsAddresses = []string{metrics}
+	requireMetrics(t, node, map[string]float64{"cadastre_node_ready": 0, "cadastre_raft_has_leader": 0})
 	zones, err := node.AdminClient().ListZonesWithResponse(t.Context())
 	requireStatus(t, "zones", http.StatusServiceUnavailable, "still loading its state")(zones, err)
 	unchecked, err := node.Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
