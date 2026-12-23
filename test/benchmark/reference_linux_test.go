@@ -60,8 +60,12 @@ func startReference(t *testing.T, n *node) *reference {
 		t.Fatalf("the reference did not start: %v", err)
 	}
 	r.address = strings.TrimSpace(line)
-	for i := range len(n.questions) {
+	// As many names are blocked as in the questions for the node.
+	for i := range len(n.questions) - blockedNames {
 		r.questions = append(r.questions, n.question(publicName(i), publicAddress))
+	}
+	for i := range blockedNames {
+		r.questions = append(r.questions, n.question(blockedName(i, 0)+".", zeroAddress))
 	}
 	return r
 }

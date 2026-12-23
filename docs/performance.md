@@ -6,7 +6,7 @@ The Spec's release targets are for a node with 2 vCPUs and 500,000 blocked domai
 go test ./test/benchmark -count=1 -v -run TestReleaseTargets -targets
 ```
 
-It takes about a minute, needs Linux, and fails if a target is missed. Run it on a machine that does nothing else, because the load comes from the same machine. `-each 30s` makes each measurement at a fixed rate longer than the usual 10 seconds, up to 50 seconds.
+It takes about a minute, needs Linux, and fails if a target is missed or the machine has more than 2 CPUs. On a larger one, put `taskset -c 0,1` before the command, which limits the node and the load to two. Run it on a machine that does nothing else, because the load comes from the same machine. `-each 30s` makes each measurement at a fixed rate longer than the usual 10 seconds, up to 50 seconds.
 
 ## Results
 
@@ -14,15 +14,15 @@ Measured on 2026-12-23, in a virtual machine with 2 CPUs (Intel Xeon 6975P-C) an
 
 | Measure | Target | Result |
 |---|---|---|
-| Answers at 20,000 queries/s | 99% under 1 ms | 99% within 0.19 ms, median 0.07 ms, none lost |
-| The same, with 50 changes to record sets a second | 99% under 1 ms | 99% within 0.31 ms, median 0.07 ms, none lost |
-| Answers as fast as possible, 64 questions at a time | 20,000 queries/s | 134,000 queries/s |
-| Memory at most, with a full cache, while the blocklist is replaced | under 1 GB | 515 MiB |
-| First answers after a start | under 5 s | 2.7 s |
+| Answers at 20,000 queries/s | 99% under 1 ms | 99% within 0.16 ms, median 0.06 ms, none lost |
+| The same, with 50 changes to record sets a second | 99% under 1 ms | 99% within 0.39 ms, median 0.06 ms, none lost |
+| Answers as fast as possible, 64 questions at a time | 20,000 queries/s | 140,000 queries/s |
+| Memory at most, with a full cache, while the blocklist is replaced | under 1 GB | 526 MiB |
+| First answers after a start | under 5 s | 2.1 s |
 
-**While a blocklist is replaced, answers are slower.** With one replacement right after the other, 99% of the answers came within 13 ms, the slowest took 25 ms, and none was lost. Other runs were up to twice as slow. No target covers this. A node checks its lists every 6 hours, and replacing this one takes about 0.7 seconds.
+**While a blocklist is replaced, answers are slower.** With one replacement right after the other, 99% of the answers came within 14 ms, the slowest took 29 ms, and none was lost. Other runs were up to twice as slow. No target covers this. A node checks its lists every 6 hours, and replacing this one takes about 0.7 seconds.
 
-**Queries wait in a buffer of the system while the node pauses.** Cadastre asks for 1 MiB, but Linux gives no more than `net.core.rmem_max`, which is often about 200 KiB. That lasts for about 25 ms at 20,000 queries/s. If `RcvbufErrors` in `/proc/net/snmp` rises on a busy node, raise it: `sysctl -w net.core.rmem_max=1048576`, and restart the node.
+**Queries wait in a buffer of the system while the node pauses.** The usual size lasts for about 25 ms at 20,000 queries/s. [Operating Cadastre](operating.md#lost-queries-on-a-busy-node) says how to see that it is too small, and how to raise it.
 
 **One to two seconds of a start are the wait for a leader.** Raft waits that long before a node elects itself, whatever the node holds.
 

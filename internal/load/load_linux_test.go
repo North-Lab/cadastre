@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var address = netip.MustParseAddr("192.0.2.7")
@@ -76,7 +78,7 @@ func TestEveryAnswerIsCounted(t *testing.T) {
 
 func TestMissingAndWrongAnswersAreNoAnswers(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, func(count int, response []byte) []byte {
+	faulty := func(count int, response []byte) []byte {
 		switch count {
 		case 3:
 			return nil
@@ -86,9 +88,43 @@ func TestMissingAndWrongAnswersAreNoAnswers(t *testing.T) {
 			response[3] |= 2
 		}
 		return response
-	})
-	r, err := Steadily(t.Context(), server, questions(t), 1000, 100*time.Millisecond)
-	if err != nil || r.Lost != 1 || r.Wrong != 2 || r.Answered() != 97 {
+	}
+	for how, ask := range map[string]func(server string) (Result, error){
+		"steadily": func(server string) (Result, error) {
+			return Steadily(t.Context(), server, questions(t), 1000, 100*time.Millisecond)
+		},
+		"at once": func(server string) (Result, error) {
+			return AtOnce(t.Context(), server, questions(t), 100, 8)
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			r, err := ask(startServer(t, faulty))
+			if err != nil || r.Asked != 100 || r.Lost != 1 || r.Wrong != 2 || r.Answered() != 97 {
+				t.Errorf("%v, %s", err, r)
+			}
+		})
+	}
+}
+
+func TestAServerThatStopsIsAnErrorAndNotLostAnswers(t *testing.T) {
+	t.Parallel()
+	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	// Fewer questions follow than there are sockets, so only reading can show that they were refused.
+	const asked, received = 100, 90
+	go func() {
+		defer socket.Close()
+		for range received {
+			if _, _, err := socket.ReadFrom(make([]byte, 512)); err != nil {
+				return
+			}
+		}
+	}()
+	if r, err := Steadily(t.Context(), socket.LocalAddr().String(), questions(t), 1000, asked*time.Millisecond); !errors.Is(err, unix.ECONNREFUSED) {
 		t.Errorf("%v, %s", err, r)
 	}
 }

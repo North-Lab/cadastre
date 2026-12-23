@@ -48,3 +48,29 @@ func TestQueriesThatArriveDuringAPauseAreAllAnswered(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestALargerReceiveBufferOfTheSystemIsKept(t *testing.T) {
+	t.Parallel()
+	udp, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	// This stands for a larger net.core.rmem_default.
+	if err := udp.SetReadBuffer(2 * udpReceiveBuffer); err != nil {
+		t.Fatal(err)
+	}
+	before, err := receiveBuffer(udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before <= 2*udpReceiveBuffer {
+		t.Skipf("net.core.rmem_max allows only %d bytes", before)
+	}
+	if err := growReceiveBuffer(udp); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := receiveBuffer(udp); err != nil || after != before {
+		t.Errorf("the buffer had %d bytes, and now has %d: %v", before, after, err)
+	}
+}

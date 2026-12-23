@@ -123,7 +123,7 @@ func listen(address netip.AddrPort) (*Listener, error) {
 		tcp.Close()
 		return nil, err
 	}
-	if err := udp.SetReadBuffer(udpReceiveBuffer); err != nil {
+	if err := growReceiveBuffer(udp); err != nil {
 		tcp.Close()
 		udp.Close()
 		return nil, err

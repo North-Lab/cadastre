@@ -1,7 +1,6 @@
 package benchmark
 
 import (
-	"cmp"
 	"flag"
 	"slices"
 	"testing"
@@ -43,29 +42,23 @@ func TestCostsHaveNotGrownMuch(t *testing.T) {
 	n.connect()
 	n.warmUp()
 
-	var queries, simplest []cost
+	var queries, simpleQueries costs
 	var changes []time.Duration
 	for range comparedRounds {
-		queries = append(queries, costOfQueries(t, n.PID(), n.DNSAddresses[0], n.questions))
-		simplest = append(simplest, costOfQueries(t, r.pid(), r.address, r.questions))
+		queries.addQueries(t, n.PID(), n.DNSAddresses[0], n.questions)
+		simpleQueries.addQueries(t, r.pid(), r.address, r.questions)
 		changes = append(changes, n.costOfChanges())
 	}
-	query, simple := median(queries), median(simplest)
-	requireCost(t, "CPU time for queries", query.cpu, simple.cpu, queryLimit)
-	requireCost(t, "Time for queries", query.elapsed, simple.elapsed, queryTimeLimit)
-	slices.Sort(changes)
-	requireCost(t, "CPU time for changes", changes[len(changes)/2], simple.cpu, changeLimit)
+	requireCost(t, "CPU time for queries", median(queries.cpu), median(simpleQueries.cpu), queryLimit)
+	requireCost(t, "Time for queries", median(queries.elapsed), median(simpleQueries.elapsed), queryTimeLimit)
+	requireCost(t, "CPU time for changes", median(changes), median(simpleQueries.cpu), changeLimit)
 }
 
-type cost struct{ cpu, elapsed time.Duration }
+// costs has one of each for every round.
+type costs struct{ cpu, elapsed []time.Duration }
 
-// median takes each measure by itself.
-func median(all []cost) (middle cost) {
-	slices.SortFunc(all, func(a, b cost) int { return cmp.Compare(a.cpu, b.cpu) })
-	middle.cpu = all[len(all)/2].cpu
-	slices.SortFunc(all, func(a, b cost) int { return cmp.Compare(a.elapsed, b.elapsed) })
-	middle.elapsed = all[len(all)/2].elapsed
-	return middle
+func median(all []time.Duration) time.Duration {
+	return slices.Sorted(slices.Values(all))[len(all)/2]
 }
 
 func requireCost(t *testing.T, what string, node, simplest time.Duration, limit float64) {
@@ -80,14 +73,14 @@ func requireCost(t *testing.T, what string, node, simplest time.Duration, limit 
 	}
 }
 
-func costOfQueries(t *testing.T, pid int, address string, questions []load.Question) cost {
+func (c *costs) addQueries(t *testing.T, pid int, address string, questions []load.Question) {
 	t.Helper()
 	before := cpuTime(t, pid)
 	r, err := load.AtOnce(t.Context(), address, questions, comparedQueries, flatOutOpen)
 	if err != nil || r.Answered() != r.Asked {
 		t.Fatalf("not every question was answered: %v, %s", err, r)
 	}
-	return cost{cpuTime(t, pid) - before, r.Elapsed}
+	c.cpu, c.elapsed = append(c.cpu, cpuTime(t, pid)-before), append(c.elapsed, r.Elapsed)
 }
 
 // costOfChanges is for making and deleting record sets in the zone with all the others.

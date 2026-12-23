@@ -12,7 +12,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -126,9 +125,9 @@ func Steadily(ctx context.Context, server string, questions []Question, rate int
 		all[i].question = questions[i%len(questions)]
 		all[i].due = started.Add(time.Duration(i) * time.Second / time.Duration(rate))
 	}
-	var receiving sync.WaitGroup
+	var receiving errgroup.Group
 	for i, c := range connections {
-		receiving.Go(func() { receive(c, i, all) })
+		receiving.Go(func() error { return receive(c, i, all) })
 	}
 	sent, err := send(ctx, connections, all)
 	elapsed := time.Since(started)
@@ -138,8 +137,7 @@ func Steadily(ctx context.Context, server string, questions []Question, rate int
 	for _, c := range connections {
 		c.SetReadDeadline(time.Now())
 	}
-	receiving.Wait()
-	return summarize(all[:sent], elapsed), err
+	return summarize(all[:sent], elapsed), errors.Join(err, receiving.Wait())
 }
 
 func answered(all []asked) (count int) {
@@ -170,13 +168,17 @@ func send(ctx context.Context, connections []*net.UDPConn, all []asked) (sent in
 	return len(all), nil
 }
 
-func receive(c *net.UDPConn, socket int, all []asked) {
+// receive ends without an error at the deadline of the connection.
+func receive(c *net.UDPConn, socket int, all []asked) error {
 	buffer := make([]byte, largestAnswer)
 	for {
 		n, err := c.Read(buffer)
 		now := time.Now()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
+		}
 		if err != nil {
-			return
+			return err
 		}
 		if n < headerSize {
 			continue

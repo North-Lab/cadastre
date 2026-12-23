@@ -10,17 +10,12 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/client"
-)
-
-// The Spec's release targets are for this many domains.
-const (
-	manyDomains  = 500_000
-	memoryTarget = 1 << 30
+	"github.com/North-Lab/cadastre/internal/harness"
 )
 
 func manyLines(suffix string) string {
 	var b strings.Builder
-	for i := range manyDomains - 1 {
+	for i := range harness.BlockedDomainsTarget - 1 {
 		fmt.Fprintf(&b, "0.0.0.0 host-%d.tracking-%d.%s\n", i, i%1000, suffix)
 	}
 	b.WriteString("always.example\n")
@@ -33,7 +28,7 @@ func TestManyDomainsFitInMemoryAndUpdateWhileQueriesAreAnswered(t *testing.T) {
 	node, _ := startForwarding(t, answerForLists)
 	list := createBlocklist(t, node, "big", host.url("/big"))
 	setDefaultPolicy(t, node, createPolicy(t, node, client.FilteringPolicySettings{Name: "p", BlocklistIds: &[]string{list.Id}}).Id)
-	if got := download(t, node, list.Id); got.Domains != manyDomains {
+	if got := download(t, node, list.Id); got.Domains != harness.BlockedDomainsTarget {
 		t.Fatalf("the status is %s", describe(got))
 	}
 	host.serve("/big", manyLines("new.example"))
@@ -54,7 +49,7 @@ func TestManyDomainsFitInMemoryAndUpdateWhileQueriesAreAnswered(t *testing.T) {
 	updating := time.Since(started)
 	updated.Store(true)
 	asking.Wait()
-	if status.Domains != manyDomains || lastError(status) != "" {
+	if status.Domains != harness.BlockedDomainsTarget || lastError(status) != "" {
 		t.Errorf("after the update, the status is %s", describe(status))
 	}
 	requireBlocked(t, node, stranger, map[string]bool{"host-499998.tracking-998.new.example.": true, "host-499998.tracking-998.old.example.": false})
@@ -62,7 +57,7 @@ func TestManyDomainsFitInMemoryAndUpdateWhileQueriesAreAnswered(t *testing.T) {
 		t.Helper()
 		peak := node.PeakMemory()
 		t.Logf("%s, the node had taken at most %d MiB", when, peak>>20)
-		if peak > memoryTarget {
+		if peak > harness.MemoryTarget {
 			t.Errorf("%s, that is over the target", when)
 		}
 	}

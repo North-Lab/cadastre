@@ -28,10 +28,10 @@ func machine(t *testing.T) string {
 	if err := unix.Uname(&system); err != nil {
 		t.Fatal(err)
 	}
-	memory, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
+	var memory unix.Sysinfo_t
+	if err := unix.Sysinfo(&memory); err != nil {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%d CPUs (%s), %d MiB of memory, Linux %s, %s",
-		runtime.NumCPU(), model, int(numberAfter(t, string(memory), "MemTotal:"))>>10, unix.ByteSliceToString(system.Release[:]), runtime.Version())
+		runtime.NumCPU(), model, uint64(memory.Totalram)*uint64(memory.Unit)>>20, unix.ByteSliceToString(system.Release[:]), runtime.Version())
 }

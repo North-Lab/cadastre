@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +17,12 @@ import (
 	"github.com/North-Lab/cadastre/internal/load"
 )
 
-// The release targets of the Spec.
+// The release targets of the Spec that no other test measures.
 const (
 	rateTarget    = 20_000
 	latencyTarget = time.Millisecond
-	memoryTarget  = 1 << 30
 	startTarget   = 5 * time.Second
+	mostCPUs      = 2
 )
 
 const (
@@ -47,18 +48,24 @@ func TestReleaseTargets(t *testing.T) {
 	if !*targets {
 		t.Skip("only with -targets, because the result depends on the machine")
 	}
+	if cpus := runtime.NumCPU(); cpus > mostCPUs {
+		t.Fatalf("the targets are for %d CPUs, and this machine has %d: put `taskset -c 0,1` before the command", mostCPUs, cpus)
+	}
 	n := startNode(t)
 	n.fillHistory()
 	n.fillCache()
 	report("Machine", "%s", machine(t))
 	report("State", "%d blocked domains, %d record sets, %.0f MiB on disk, %.0f MiB in the cache",
-		blockedDomains, localNames, n.diskMiB(), n.metric("cadastre_cache_bytes")/(1<<20))
+		harness.BlockedDomainsTarget, localNames, n.diskMiB(), n.metric("cadastre_cache_bytes")/(1<<20))
 
 	r, err := load.AtOnce(t.Context(), n.DNSAddresses[0], n.questions, flatOutQuestions, flatOutOpen)
 	if err != nil {
 		t.Fatal(err)
 	}
 	report("As fast as possible", "%s", r)
+	if r.Answered() != r.Asked || r.Rate() < rateTarget {
+		t.Errorf("that is not an answer to every question, at %d a second", rateTarget)
+	}
 
 	n.requireFast("At the target rate", func(context.Context) {})
 	changes := 0
@@ -150,14 +157,11 @@ func (n *node) changeSteadily(ctx context.Context) (changes int) {
 func (n *node) restart() time.Duration {
 	n.t.Helper()
 	n.Stop()
-	addresses := n.DNSAddresses
-	n.Config.Set("dns.listen", addresses)
 	questions := []load.Question{n.question(localName(0), localAddress(0)), n.question(blockedName(0, 0)+".", zeroAddress)}
 	started := time.Now()
 	n.StartUnready()
-	n.DNSAddresses = addresses
 	for {
-		r, err := load.AtOnce(n.t.Context(), addresses[0], questions, len(questions), 1)
+		r, err := load.AtOnce(n.t.Context(), n.DNSAddresses[0], questions, len(questions), 1)
 		if err == nil && r.Answered() == len(questions) {
 			return time.Since(started)
 		}
@@ -171,7 +175,7 @@ func (n *node) requireMemory(what string) {
 	n.t.Helper()
 	peak := n.PeakMemory()
 	report(what, "%d MiB", peak>>20)
-	if peak > memoryTarget {
-		n.t.Errorf("that is over %d MiB", memoryTarget>>20)
+	if peak > harness.MemoryTarget {
+		n.t.Errorf("that is over %d MiB", harness.MemoryTarget>>20)
 	}
 }

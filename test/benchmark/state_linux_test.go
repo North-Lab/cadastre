@@ -23,15 +23,15 @@ import (
 )
 
 const (
-	blockedDomains = 500_000
-	localNames     = 2000
-	publicNames    = 2000
-	blockedNames   = 1000
+	localNames   = 2000
+	publicNames  = 2000
+	blockedNames = 1000
 	// writers fill the state at the same time, which Raft stores together.
 	writers = 32
 	// largeName starts names with so many addresses, which fill the cache soon.
-	largeName   = "large-"
-	largeAnswer = 25
+	largeName    = "large-"
+	largeAnswer  = 25
+	upstreamName = "fake"
 )
 
 var (
@@ -67,7 +67,7 @@ func (l *lists) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeList(w io.Writer, version int) {
-	for i := range blockedDomains {
+	for i := range harness.BlockedDomainsTarget {
 		fmt.Fprintf(w, "0.0.0.0 %s\n", blockedName(i, version))
 	}
 }
@@ -106,11 +106,7 @@ func (n *node) connect() {
 		Name: fmt.Sprintf("benchmark-%d", time.Now().UnixNano()), Role: "admin", ExpiresAt: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 	})
 	n.require("creating a token", err, created, http.StatusCreated)
-	web := n.HTTPClient()
-	transport := web.Transport.(*http.Transport)
-	transport.DisableKeepAlives, transport.MaxIdleConnsPerHost = false, writers
-	n.t.Cleanup(web.CloseIdleConnections)
-	n.api = n.Client(client.WithHTTPClient(web), harness.WithToken(created.JSON201.Value))
+	n.api = n.Client(client.WithHTTPClient(n.PersistentHTTPClient(writers)), harness.WithToken(created.JSON201.Value))
 }
 
 func (n *node) require(what string, err error, response interface{ StatusCode() int }, status int) {
@@ -148,7 +144,7 @@ func (n *node) createUpstream() {
 			return q.Reply(address(publicAddress))
 		}
 	})
-	created, err := n.api.CreateUpstreamWithResponse(n.t.Context(), client.UpstreamSettings{Name: "fake", Address: address})
+	created, err := n.api.CreateUpstreamWithResponse(n.t.Context(), client.UpstreamSettings{Name: upstreamName, Address: address})
 	n.require("creating the upstream", err, created, http.StatusCreated)
 }
 
@@ -195,6 +191,9 @@ func (n *node) replaceRecordSet(id string, settings client.RecordSetSettings) er
 func (n *node) fillHistory() {
 	n.t.Helper()
 	const changes, valueSize = 9000, 200
+	if !n.remembersTheUpstream() {
+		n.t.Fatal("the audit history does not show that the upstream was created")
+	}
 	ids := make([]string, writers)
 	settings := func(i int) client.RecordSetSettings {
 		values := make([]string, 10)
@@ -208,6 +207,17 @@ func (n *node) fillHistory() {
 		return err
 	})
 	n.inParallel(changes, func(i int) error { return n.replaceRecordSet(ids[i%writers], settings(writers+i)) })
+	if n.remembersTheUpstream() {
+		n.t.Fatal("the audit history is not full, because it still has one of its first entries")
+	}
+}
+
+func (n *node) remembersTheUpstream() bool {
+	n.t.Helper()
+	object := upstreamName
+	history, err := n.api.ListAuditHistoryWithResponse(n.t.Context(), &client.ListAuditHistoryParams{Object: &object})
+	n.require("reading the audit history", err, history, http.StatusOK)
+	return len(history.JSON200.Entries) > 0
 }
 
 func (n *node) fillCache() {
@@ -280,7 +290,7 @@ func (n *node) replaceBlocklist() {
 	n.lists.version.Add(1)
 	status, err := n.api.DownloadBlocklistWithResponse(n.t.Context(), n.blocklist)
 	n.require("downloading the blocklist", err, status, http.StatusOK)
-	if got := status.JSON200; got.Domains != blockedDomains || got.LastError != nil {
+	if got := status.JSON200; got.Domains != harness.BlockedDomainsTarget || got.LastError != nil {
 		n.t.Fatalf("the blocklist has %d domains: %s", got.Domains, status.Body)
 	}
 }
