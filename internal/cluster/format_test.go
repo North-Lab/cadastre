@@ -1,0 +1,368 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/raft"
+
+	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/events"
+	"github.com/North-Lab/cadastre/internal/nodes"
+	"github.com/North-Lab/cadastre/internal/snapshots"
+)
+
+// upgradable is a node whose version a test can change between two starts.
+type upgradable struct {
+	*Node
+	t       *testing.T
+	id      string
+	dataDir string
+	address string
+	keeper  *snapshots.Keeper
+	logged  *safeBuffer
+	stopped bool
+}
+
+func newUpgradable(t *testing.T, id string) *upgradable {
+	return &upgradable{t: t, id: id, dataDir: t.TempDir(), address: "127.0.0.1:0", logged: &safeBuffer{}}
+}
+
+// tryStart opens the node with a version that reads formats up to the newest one.
+func (u *upgradable) tryStart(newest int, snapshotDir string) error {
+	u.t.Helper()
+	listener, err := net.Listen("tcp", u.address)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	u.address = listener.Addr().String()
+	log := slog.New(slog.NewTextHandler(u.logged, nil))
+	node, err := Open(Options{
+		DataDir: u.dataDir, ID: u.id, Secrets: newSecrets(u.t, 1), Events: events.NewStream(), Log: log, Listener: listener,
+		newest: newest, settle: 300 * time.Millisecond, poll: 50 * time.Millisecond,
+	})
+	if err != nil {
+		return err
+	}
+	if err := node.WaitUntilReady(u.t.Context()); err != nil {
+		return errors.Join(err, node.Close())
+	}
+	u.Node, u.stopped = node, false
+	u.keeper = snapshots.New(snapshots.Options{Directory: snapshotDir, NodeID: u.id, Source: node, Log: log})
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		node.FollowFormats(ctx, u.keeper)
+	}()
+	u.t.Cleanup(func() {
+		stop()
+		<-ended
+		u.stop()
+	})
+	return nil
+}
+
+func (u *upgradable) start(newest int, snapshotDir string) {
+	u.t.Helper()
+	if err := u.tryStart(newest, snapshotDir); err != nil {
+		u.t.Fatalf("starting %s with format %d: %v", u.id, newest, err)
+	}
+}
+
+func (u *upgradable) stop() {
+	if u.Node != nil && !u.stopped {
+		u.stopped = true
+		u.Close()
+	}
+}
+
+func (u *upgradable) join(through *upgradable, newest int) error {
+	u.t.Helper()
+	_, value, err := through.CreateJoinToken(origin, time.Hour)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return Join(u.t.Context(), JoinOptions{DataDir: u.dataDir, ID: u.id, Secrets: newSecrets(u.t, 1), Address: through.address, Token: value, newest: newest})
+}
+
+func (u *upgradable) uses(format int) func() bool {
+	return func() bool { return u.state.nodes.Format().Number == format }
+}
+
+// newTwo returns two nodes of the first version.
+func newTwo(t *testing.T) (first, second *upgradable) {
+	t.Helper()
+	first, second = newUpgradable(t, "node-1"), newUpgradable(t, "node-2")
+	first.start(1, "")
+	if err := second.join(first, 1); err != nil {
+		t.Fatal(err)
+	}
+	second.start(1, "")
+	return first, second
+}
+
+func TestFormatStartsOnceEveryNodeIsUpgraded(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	createHome(t, first.Node)
+	directories := map[string]string{"node-1": t.TempDir(), "node-2": t.TempDir()}
+	first.stop()
+	first.start(2, directories["node-1"])
+	// Going back and forth before the start works.
+	first.stop()
+	first.start(1, "")
+	first.stop()
+	first.start(2, directories["node-1"])
+	if waits := first.Status().Format.Waits; !strings.Contains(waits, "node-2") {
+		t.Errorf("while node-2 is not upgraded, the format waits with the reason %q", waits)
+	}
+	if _, err := second.ChangeZones(origin, address("1", "www.home.example", "192.0.2.1")); err != nil {
+		t.Errorf("a change through the older node gives %v", err)
+	}
+	second.stop()
+	second.start(2, directories["node-2"])
+	for _, node := range []*upgradable{first, second} {
+		eventually(t, node.id+" uses format 2", node.uses(2))
+	}
+	started := first.state.nodes.Format()
+	if _, err := first.ChangeZones(origin, address("2", "later.home.example", "192.0.2.2")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each node with a directory has the state from before, in the old format.
+	for id, directory := range directories {
+		var files []string
+		eventually(t, id+" has a snapshot", func() bool {
+			files, _ = filepath.Glob(filepath.Join(directory, "*.snapshot"))
+			return len(files) > 0
+		})
+		for _, file := range files {
+			header, content, err := snapshots.Read(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := string(content); strings.Contains(text, `"format":`) || strings.Contains(text, "later.home.example") || !strings.Contains(text, "www.home.example") || strings.Contains(text, "sealed_key") {
+				t.Errorf("%s has %s", file, text)
+			}
+			if err := Restore(RestoreOptions{DataDir: t.TempDir(), ID: "again", Secrets: newSecrets(t, 1), TakenAt: header.TakenAt, newest: 1}, bytes.NewReader(content)); err != nil {
+				t.Errorf("the version before cannot restore %s: %v", file, err)
+			}
+		}
+	}
+	if _, err := filepath.Glob(filepath.Join(directories[started.NodeID], started.Snapshot)); err != nil || started.Snapshot == "" {
+		t.Errorf("the start names the snapshot %q of %s", started.Snapshot, started.NodeID)
+	}
+	entries, _, err := first.AuditHistory(audit.Query{Object: "format", Limit: 10})
+	if err != nil || len(entries) != 1 || entries[0].Route != audit.Cluster {
+		t.Errorf("the audit history has %+v, %v", entries, err)
+	}
+
+	// The newer version starts again, and the older one refuses.
+	for _, node := range []*upgradable{first, second} {
+		node.stop()
+		err := node.tryStart(1, "")
+		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), started.Snapshot) || !strings.Contains(err.Error(), started.NodeID) {
+			t.Errorf("after the start, %s starts with the version before with the error %v", node.id, err)
+		}
+	}
+	if err := first.tryStartInBackground(2); err != nil {
+		t.Error(err)
+	}
+	second.start(2, "")
+}
+
+// tryStartInBackground is for a node that needs another one to get ready.
+func (u *upgradable) tryStartInBackground(newest int) error {
+	started := make(chan error, 1)
+	go func() { started <- u.tryStart(newest, "") }()
+	select {
+	case err := <-started:
+		return err
+	case <-time.After(15 * time.Second):
+		return errors.New("the node does not get ready")
+	}
+}
+
+func TestFormatWaitsForASnapshotDirectory(t *testing.T) {
+	t.Parallel()
+	node := newUpgradable(t, "node-1")
+	node.start(1, "")
+	node.stop()
+	node.start(2, "")
+	eventually(t, "the format waits for a directory", func() bool { return strings.Contains(node.Status().Format.Waits, "snapshots.directory") })
+	time.Sleep(5 * node.poll)
+	if count := strings.Count(node.logged.String(), "has no snapshots.directory"); count != 1 || !node.uses(1)() {
+		t.Errorf("the reason is logged %d times, and the format is %d", count, node.state.nodes.Format().Number)
+	}
+	node.stop()
+	node.start(2, t.TempDir())
+	eventually(t, "the format starts", node.uses(2))
+}
+
+func TestNodeThatIsOffHoldsUpAFormat(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	third := newUpgradable(t, "node-3")
+	if err := third.join(first, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []*upgradable{first, second} {
+		node.stop()
+		node.start(2, t.TempDir())
+	}
+	leader := func() *upgradable {
+		if first.raft.State() == raft.Leader {
+			return first
+		}
+		return second
+	}
+	// It has joined with a version that can read the format, and has not started.
+	eventually(t, "the format waits for node-3", func() bool { return strings.Contains(leader().Status().Format.Waits, "node-3") })
+	if !first.uses(1)() {
+		t.Error("the format has started")
+	}
+	third.start(2, "")
+	eventually(t, "the format starts", first.uses(2))
+	eventually(t, "node-3 uses the format", third.uses(2))
+}
+
+func TestVersionThatCannotTakePartIsRefused(t *testing.T) {
+	t.Parallel()
+	leader := newUpgradable(t, "node-1")
+	leader.start(2, t.TempDir())
+	// A new cluster begins with the newest format.
+	if !leader.uses(2)() {
+		t.Fatalf("a new cluster uses format %d", leader.state.nodes.Format().Number)
+	}
+	for newest, want := range map[int]string{1: "newer version", 4: "takes part only"} {
+		if err := newUpgradable(t, "other").join(leader, newest); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("joining with a version that reads formats up to %d gives %v", newest, err)
+		}
+	}
+	node := newUpgradable(t, "node-2")
+	if err := node.join(leader, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Its disk does not say yet that it needs format 2.
+	for newest, want := range map[int]string{1: "newer version", 4: "takes part only"} {
+		if err := node.tryStart(newest, ""); !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), want) {
+			t.Errorf("starting with a version that reads formats up to %d gives %v", newest, err)
+		}
+	}
+	node.start(3, "")
+	leader.stop()
+	node.stop()
+	if err := leader.tryStart(1, ""); !errors.Is(err, ErrWrongFormat) {
+		t.Errorf("the version before starts on a disk with format 2: %v", err)
+	}
+}
+
+func TestSkippedFormatIsRefusedOnASingleNode(t *testing.T) {
+	t.Parallel()
+	node := newUpgradable(t, "node-1")
+	node.start(1, "")
+	node.stop()
+	if err := node.tryStart(3, ""); !errors.Is(err, ErrWrongFormat) {
+		t.Errorf("a version that skips a format starts with %v", err)
+	}
+	node.start(2, "")
+}
+
+func TestEntryInANewerFormatIsKnownBeforeItIsStored(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	s := openTestStore(t, dataDir)
+	var needed []int
+	s.formatNeeded = func(number int) {
+		if last, err := s.LastIndex(); err != nil || last != 1 {
+			t.Errorf("the connections close with %d entries in the log, %v", last, err)
+		}
+		needed = append(needed, number)
+	}
+	if err := s.StoreLogs(entries(1, 1)); err != nil || needed != nil {
+		t.Fatalf("an entry in format 1 needs %v, %v", needed, err)
+	}
+	newer := &raft.Log{Index: 2, Term: 1, Extensions: extensionsFor(2)}
+	if err := s.StoreLogs([]*raft.Log{newer}); err != nil || !slices.Equal(needed, []int{2}) {
+		t.Fatalf("an entry in format 2 needs %v, %v", needed, err)
+	}
+	if _, err := s.need(nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := openTestStore(t, dataDir).needed; got != (nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}) {
+		t.Errorf("after a restart, the disk needs %+v", got)
+	}
+}
+
+func TestVersionCountsEachChangeOnce(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	for i, step := range []struct {
+		newest  int
+		version string
+		count   uint64
+	}{{1, "a", 1}, {1, "a", 1}, {2, "b", 2}, {2, "c", 3}, {1, "a", 4}} {
+		s := openTestStore(t, dataDir)
+		got, err := s.ownVersion(step.newest, step.version)
+		if err := errors.Join(err, s.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if want := (nodes.Reads{Format: step.newest, Version: step.version, Count: step.count}); got != want {
+			t.Errorf("start %d says %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestStateStopsAtWhatIsInANewerFormat(t *testing.T) {
+	t.Parallel()
+	start := []byte(`{"time":"2027-01-01T00:00:00Z","nodes":{"operation":"start-format","format":{"number":2,"snapshot":"s","node_id":"node-1"}}}`)
+	for name, do := range map[string]func(*replicatedState){
+		"an entry": func(s *replicatedState) {
+			s.Apply(&raft.Log{Index: 1, Data: []byte(`{"login":{}}`), Extensions: extensionsFor(2)})
+		},
+		"the start": func(s *replicatedState) { s.Apply(&raft.Log{Index: 1, Data: start}) },
+		"a snapshot": func(s *replicatedState) {
+			s.Restore(io.NopCloser(strings.NewReader(`{"format":{"number":2,"snapshot":"s"},"future":{}}`)))
+		},
+	} {
+		state := newState()
+		do(state)
+		if err := state.unreadable(); err == nil || !strings.Contains(err.Error(), "format 2") {
+			t.Errorf("after %s in format 2, the state has the fault %v", name, err)
+		}
+	}
+}
+
+func TestRequestThatSaysNothingAboutTheVersionStopsNobody(t *testing.T) {
+	t.Parallel()
+	leader := openLeader(t)
+	_, node := join(t, leader, "node-2")
+	before := leader.raft.LastIndex()
+	for _, reads := range []nodes.Reads{{}, {Format: 1}, {Count: 7}} {
+		if _, err := leader.attend(node, attendance{Address: "127.0.0.1:1", Reads: reads}); err == nil {
+			t.Errorf("a node that says %+v can take part", reads)
+		}
+	}
+	if err := leader.state.unreadable(); err != nil {
+		t.Errorf("the leader's state stopped: %v", err)
+	}
+	var entry raft.Log
+	for index := before + 1; index <= leader.raft.LastIndex(); index++ {
+		if err := leader.store.GetLog(index, &entry); err == nil && entry.Type == raft.LogCommand {
+			t.Errorf("the log has %s", entry.Data)
+		}
+	}
+}

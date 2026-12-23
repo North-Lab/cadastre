@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +22,6 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/audit"
-	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -131,11 +129,7 @@ func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logged bytes.Buffer
-	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	node, logged := openLogged(t, dataDir)
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -190,11 +184,7 @@ func TestSnapshotOfANewerVersionIsPassedOverForAnOlderOne(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logged bytes.Buffer
-	node, err = Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	node, logged := openLogged(t, dataDir)
 	if got := node.state.current(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the state is %+v, want %+v", got, want)
 	}
@@ -282,7 +272,7 @@ func TestLongLogIsRestored(t *testing.T) {
 		if i >= changes {
 			writer = "uncommitted"
 		}
-		all = append(all, &raft.Log{Index: first + i, Term: 2, Type: raft.LogCommand, Data: fmt.Appendf(nil, `{"login":{},"writer":{"kind":"api-token","name":%q},"route":"api","time":"2027-01-01T00:00:00Z"}`, writer)})
+		all = append(all, loginEntry(first+i, 2, writer))
 	}
 	if err := errors.Join(s.StoreLogs(all), s.saveCommitted(func() uint64 { return first + changes - 1 }), s.Close()); err != nil {
 		t.Fatal(err)

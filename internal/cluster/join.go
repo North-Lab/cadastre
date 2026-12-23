@@ -1,11 +1,13 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
@@ -23,6 +25,8 @@ type joinRequest struct {
 	// Proof is the token encrypted with the new node's encryption key, which shows
 	// whether that is the cluster's.
 	Proof string `json:"proof"`
+	// Reads is what the new node can read.
+	Reads nodes.Reads `json:"reads"`
 }
 
 type joinAnswer struct {
@@ -41,6 +45,10 @@ type JoinOptions struct {
 	// Address is that of any node of the cluster.
 	Address string
 	Token   string
+	// Version is what the other nodes show for this one.
+	Version string
+
+	newest int
 }
 
 // Join makes an empty data directory that of a new node of an existing cluster.
@@ -56,11 +64,15 @@ func Join(ctx context.Context, options JoinOptions) error {
 	}
 	defer store.Close()
 
+	reads, err := store.ownVersion(cmp.Or(options.newest, formats.Newest), options.Version)
+	if err != nil {
+		return err
+	}
 	requester := newRequester(func(ctx context.Context, address string) (net.Conn, error) {
 		return link.DialToJoin(ctx, address, fingerprint)
 	})
 	joined, err := post[joinAnswer](ctx, requester, options.Address, joinPath, joinRequest{
-		Token: options.Token, NodeID: options.ID, Proof: options.Secrets.Seal(joinProof, []byte(options.Token)),
+		Token: options.Token, NodeID: options.ID, Proof: options.Secrets.Seal(joinProof, []byte(options.Token)), Reads: reads,
 	})
 	if err != nil {
 		return err

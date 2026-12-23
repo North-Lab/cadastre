@@ -30,6 +30,9 @@ type Node struct {
 	// again with the same ID is not taken for the one that was removed.
 	Number   uint64    `json:"number"`
 	JoinedAt time.Time `json:"joined_at"`
+	// Reads is what the node said last. It is zero for a node that has said nothing, which
+	// no version since format 1 does.
+	Reads Reads `json:"reads,omitzero"`
 }
 
 // Authority signs the certificates with which nodes know each other.
@@ -123,9 +126,10 @@ type Store struct {
 	mu     sync.RWMutex
 	roster Roster
 	tokens []JoinToken
+	format Format
 }
 
-func NewStore() *Store { return &Store{} }
+func NewStore() *Store { return &Store{format: First} }
 
 func (s *Store) Roster() Roster {
 	s.mu.RLock()
@@ -202,16 +206,16 @@ func (s *Store) Snapshot() Snapshot {
 	return Snapshot{roster, slices.Clone(s.tokens)}
 }
 
-// PrepareRestore reads a snapshot and changes nothing. The function it returns
-// replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+// PrepareRestore reads a snapshot in this format and changes nothing. The function it
+// returns replaces everything and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot, format Format) (replace func(), err error) {
 	if err := snapshot.check(); err != nil {
 		return nil, err
 	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.roster, s.tokens = snapshot.Roster, snapshot.Tokens
+		s.roster, s.tokens, s.format = snapshot.Roster, snapshot.Tokens, format
 	}, nil
 }
 

@@ -141,7 +141,7 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 	stream := events.NewStream()
 	defer stream.Close(flushTimeout)
 	node, err := cluster.Open(cluster.Options{
-		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener, NoNewCluster: noNewCluster,
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Events: stream, Log: log, Listener: clusterListener, NoNewCluster: noNewCluster, Version: version.String(),
 	})
 	if err != nil {
 		return startError(err)
@@ -183,6 +183,12 @@ func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr 
 	ready := make(chan struct{})
 	scheduleEnded := followSnapshotSchedule(working, ready, node, saved)
 	defer waitForSnapshot(scheduleEnded, saved.Directory, log)
+	formatsEnded := make(chan struct{})
+	go func() {
+		defer close(formatsEnded)
+		node.FollowFormats(working, saved)
+	}()
+	defer waitForSnapshot(formatsEnded, saved.Directory, log)
 	var dns sync.WaitGroup
 	defer dns.Wait()
 	defer stopWorking()
@@ -226,6 +232,8 @@ func startError(err error) error {
 	switch {
 	case errors.Is(err, cluster.ErrRemoved):
 		return errRemoved
+	case errors.Is(err, cluster.ErrWrongFormat):
+		return err
 	case errors.Is(err, cluster.ErrOtherNode):
 		return fmt.Errorf("node.id: %w", err)
 	case errors.Is(err, cluster.ErrNoAddress):

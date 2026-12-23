@@ -14,6 +14,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/events"
 	"github.com/North-Lab/cadastre/internal/link"
+	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -216,8 +217,8 @@ func isConflict(err error) bool {
 func TestNodeThatIsRemovedWhileItAttendsStaysOutOfRaft(t *testing.T) {
 	t.Parallel()
 	for name, asked := range map[string]attendance{
-		"without a vote": {Address: "127.0.0.1:1"},
-		"with a vote":    {Address: "127.0.0.1:1", CaughtUp: true},
+		"without a vote": {Address: "127.0.0.1:1", Reads: nodes.Reads{Format: 1, Count: 2}},
+		"with a vote":    {Address: "127.0.0.1:1", CaughtUp: true, Reads: nodes.Reads{Format: 1, Count: 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -249,7 +250,7 @@ func TestNodeThatVotesAgainDuringItsRemovalIsRemovedFromRaftToo(t *testing.T) {
 	a, b, c := all[0], all[1], identityOf(t, all[0], "node-3")
 	onceAt(a, beforeStriking, func() {
 		makeLead(t, a, b)
-		if _, err := b.attend(c, attendance{Address: all[2].link.Address(), CaughtUp: true}); err != nil {
+		if _, err := b.attend(c, attendance{Address: all[2].link.Address(), CaughtUp: true, Reads: nodes.Reads{Format: 1, Count: 2}}); err != nil {
 			t.Fatal(err)
 		}
 		makeLead(t, b, a)

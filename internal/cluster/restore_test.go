@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/nodes"
-	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -99,12 +98,8 @@ func restored(t *testing.T, state snapshot, takenAt time.Time) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dataDir := t.TempDir()
-	if err := Restore(RestoreOptions{DataDir: dataDir, ID: "node-1", Secrets: secrets, TakenAt: takenAt}, bytes.NewReader(content)); err != nil {
+	if err := Restore(RestoreOptions{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), TakenAt: takenAt}, bytes.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}
 	node := openReady(t, dataDir)

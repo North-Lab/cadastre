@@ -77,6 +77,7 @@ func operationsIn(t *testing.T, dir string) (operations []string) {
 func TestEveryOperationHasAnEntry(t *testing.T) {
 	t.Parallel()
 	state := newState()
+	state.newest = 2
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	other := origin
 	other.Writer.Name = "other"
@@ -247,7 +248,9 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, nodeChange(nodes.DeleteJoinToken, "", "a"), audit.JoinToken},
 		{origin, nodeChange(nodes.CreateJoinToken, "", "b"), audit.JoinToken},
 		{origin, nodeChange(nodes.JoinNode, "node-2", "b"), audit.JoinToken},
+		{origin, logEntry{Nodes: &nodes.Change{Operation: nodes.SayVersion, Node: &nodes.Node{ID: "node-1", Number: 1, Reads: nodes.Reads{Format: 2, Version: "v2", Count: 1}}}}, audit.Node},
 		{origin, nodeChange(nodes.RemoveNode, "node-2", ""), audit.Node},
+		{origin, logEntry{Nodes: &nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}}}, audit.Format},
 	} {
 		action, check, err := step.entry.kind()
 		if err != nil {

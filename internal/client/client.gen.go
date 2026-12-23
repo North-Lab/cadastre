@@ -515,7 +515,7 @@ type AuditHistory struct {
 type AuditObject struct {
 	Id *string `json:"id,omitempty"`
 
-	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, virtual-ip, identity-provider, session, node, join-token, cluster-ca or, for a login, emergency-admin. Later versions have more kinds.
+	// Kind zone, record-set, upstream, forwarding-rule, client-access, stale-answers, audit-retention, query-log, snapshot-schedule, network, client-group, filtering-policy, default-filtering-policy, blocklist, api-token, update-key, virtual-ip, identity-provider, session, node, join-token, cluster-ca, format or, for a login, emergency-admin. Later versions have more kinds.
 	//
 	// Examples: record-set
 	Kind string `json:"kind"`
@@ -930,6 +930,17 @@ type FilteringPolicySettings struct {
 // FilteringPolicySettingsBlockedAnswer What a blocked name answers: zero-address is 0.0.0.0 or ::, and no data for other types. With nxdomain the name does not exist.
 type FilteringPolicySettingsBlockedAnswer string
 
+// FormatStatus defines model for FormatStatus.
+type FormatStatus struct {
+	// InUse The format of what the nodes share. An older version of Cadastre that cannot read it cannot take part.
+	//
+	// Examples: 1
+	InUse int64 `json:"in_use"`
+
+	// Waits What the next format waits for, once a node can read that. Only the leader knows everything. Absent if there is nothing to start.
+	Waits *string `json:"waits,omitempty"`
+}
+
 // ForwardingRule defines model for ForwardingRule.
 type ForwardingRule struct {
 	// Domain The rule covers this domain and everything below it, unless a rule for a more specific domain does. A reverse domain works too, such as 168.192.in-addr.arpa. No other rule has the same domain.
@@ -1132,8 +1143,18 @@ type Node struct {
 	// Examples: dns-2
 	Id string `json:"id"`
 
+	// ReadsFormat The newest format that this version reads. A new format starts once every node reads it.
+	//
+	// Examples: 1
+	ReadsFormat *int64 `json:"reads_format,omitempty"`
+
 	// State A joined node has used its join token and has not started yet. One that is catching up does not answer yet. An active node counts for the quorum, whether it can be reached now or not.
 	State NodeState `json:"state"`
+
+	// Version The version of Cadastre with which it last started or joined.
+	//
+	// Examples: v0.1.0
+	Version *string `json:"version,omitempty"`
 }
 
 // NodeState A joined node has used its join token and has not started yet. One that is catching up does not answer yet. An active node counts for the quorum, whether it can be reached now or not.
@@ -1151,7 +1172,7 @@ type NodeStatus struct {
 
 // Owner defines model for Owner.
 type Owner struct {
-	// Kind What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID. Later versions have more kinds.
+	// Kind What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID, or a node, for what it did by itself. Later versions have more kinds.
 	//
 	// Examples: api-token
 	Kind string `json:"kind"`
@@ -1384,6 +1405,8 @@ type StaleAnswersSettings struct {
 
 // Status defines model for Status.
 type Status struct {
+	Format FormatStatus `json:"format"`
+
 	// LeaderId The node that leads the cluster. Absent while there is none.
 	LeaderId *string `json:"leader_id,omitempty"`
 

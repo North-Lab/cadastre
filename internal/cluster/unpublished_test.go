@@ -3,8 +3,9 @@ package cluster
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,10 +14,6 @@ import (
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
 )
-
-func loginEntry(index, term uint64, writer string) *raft.Log {
-	return &raft.Log{Index: index, Term: term, Type: raft.LogCommand, Data: fmt.Appendf(nil, `{"login":{},"writer":{"kind":"api-token","name":%q},"route":"api","time":"2027-01-01T00:00:00Z"}`, writer)}
-}
 
 // collectNames returns a function that ends the stream and returns the objects of its
 // audit entries.
@@ -114,26 +111,77 @@ func TestOnlyWhatTheStateHasIsRecorded(t *testing.T) {
 	}
 }
 
-func TestLeaderThatCannotLoadStopsWaitingWhenItCloses(t *testing.T) {
+func TestWaitingForANodeThatCannotLoadCanBeCancelled(t *testing.T) {
 	t.Parallel()
-	node := openLeader(t)
+	node := open(t, t.TempDir(), 1)
+	defer node.Close()
+	eventually(t, "the node leads", func() bool { return node.raft.State() == raft.Leader })
 	// The state is stuck in a change, so Raft's barrier has no end.
 	node.state.progress.mu.Lock()
 	future := node.raft.Apply(loginEntry(0, 0, "tool").Data, applyTimeout)
 	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer stop()
 	loaded := make(chan error, 1)
-	go func() { loaded <- node.load(ctx) }()
+	go func() { loaded <- node.WaitUntilReady(ctx) }()
 	select {
 	case err := <-loaded:
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("loading gives %v", err)
+			t.Errorf("waiting gives %v", err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Error("loading goes on after its context has ended")
+		t.Error("the wait goes on after its context has ended")
 	}
 	node.state.progress.mu.Unlock()
 	if err := future.Error(); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestChangeIsPublishedOnlyOnceItsCommitIsRecorded(t *testing.T) {
+	t.Parallel()
+	node, logged := openLogged(t, t.TempDir())
+	defer node.Close()
+	if err := node.WaitUntilReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 10)
+	node.state.events.stream.Consume("test", func(events.Event) bool { return true }, func(e events.Event) { got <- e.(audit.Entry).Object.Name })
+	requireNone := func(when string) {
+		t.Helper()
+		select {
+		case name := <-got:
+			t.Errorf("%s, %q is published", when, name)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	var works atomic.Bool
+	node.store.saving.Lock()
+	write := node.store.writeCommitted
+	node.store.writeCommitted = func(index uint64) error {
+		if !works.Load() {
+			return errNoRoom
+		}
+		return write(index)
+	}
+	node.store.saving.Unlock()
+	for range 2 {
+		if err := node.RecordLogin(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireNone("while the commit cannot be recorded")
+	if count := strings.Count(logged.String(), "could not record which changes are committed"); count != 1 {
+		t.Errorf("the failure is logged %d times", count)
+	}
+	works.Store(true)
+	node.saveCommitted()
+	node.saveCommitted()
+	for range 2 {
+		select {
+		case <-got:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a change is not published once its commit is recorded")
+		}
+	}
+	requireNone("after both changes were")
 }

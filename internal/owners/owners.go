@@ -18,6 +18,8 @@ const (
 	Person         Kind = "person"
 	// JoinToken is the writer of a node that joined, by the ID of its token.
 	JoinToken Kind = "join-token"
+	// Node is the writer of what a node does by itself.
+	Node Kind = "node"
 )
 
 // Owner is stored with every object, and with every change as its writer. The
