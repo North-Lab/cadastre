@@ -1276,15 +1276,15 @@ type SessionRole string
 
 // Snapshot defines model for Snapshot.
 type Snapshot struct {
+	// Kind scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+	//
+	// Examples: scheduled
+	Kind string `json:"kind"`
+
 	// Name The name of the file in the node's snapshots.directory.
 	//
 	// Examples: cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
-	Name string `json:"name"`
-
-	// Reason scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more reasons.
-	//
-	// Examples: scheduled
-	Reason    string    `json:"reason"`
+	Name      string    `json:"name"`
 	SizeBytes int64     `json:"size_bytes"`
 	TakenAt   time.Time `json:"taken_at"`
 }
@@ -1375,18 +1375,18 @@ type Status struct {
 
 // TakenSnapshot defines model for TakenSnapshot.
 type TakenSnapshot struct {
+	// Kind scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+	//
+	// Examples: scheduled
+	Kind string `json:"kind"`
+
 	// Name The name of the file in the node's snapshots.directory.
 	//
 	// Examples: cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
 	Name string `json:"name"`
 
 	// NodeId The node that has the file.
-	NodeId string `json:"node_id"`
-
-	// Reason scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more reasons.
-	//
-	// Examples: scheduled
-	Reason    string    `json:"reason"`
+	NodeId    string    `json:"node_id"`
 	SizeBytes int64     `json:"size_bytes"`
 	TakenAt   time.Time `json:"taken_at"`
 }
@@ -1861,7 +1861,7 @@ type ClientInterface interface {
 
 	// CreateAuditRetentionWithBody Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1870,7 +1870,7 @@ type ClientInterface interface {
 
 	// CreateAuditRetention Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1897,7 +1897,7 @@ type ClientInterface interface {
 
 	// TakeOverAuditRetention Become the owner of audit retention
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/audit-retention/takeover (the `TakeOverAuditRetention` operationId).
 	TakeOverAuditRetention(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1986,7 +1986,7 @@ type ClientInterface interface {
 
 	// CreateClientAccessWithBody Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1995,7 +1995,7 @@ type ClientInterface interface {
 
 	// CreateClientAccess Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2018,7 +2018,7 @@ type ClientInterface interface {
 
 	// TakeOverClientAccess Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 	TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2417,7 +2417,7 @@ type ClientInterface interface {
 
 	// CreateQueryLogWithBody Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2426,7 +2426,7 @@ type ClientInterface interface {
 
 	// CreateQueryLog Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2449,7 +2449,7 @@ type ClientInterface interface {
 
 	// TakeOverQueryLog Become the owner of the setting for the query log
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/query-log/takeover (the `TakeOverQueryLog` operationId).
 	TakeOverQueryLog(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2500,7 +2500,7 @@ type ClientInterface interface {
 
 	// CreateSnapshotScheduleWithBody Set when the nodes take snapshots by themselves, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2509,7 +2509,7 @@ type ClientInterface interface {
 
 	// CreateSnapshotSchedule Set when the nodes take snapshots by themselves, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2532,7 +2532,7 @@ type ClientInterface interface {
 
 	// TakeOverSnapshotSchedule Become the owner of the snapshot schedule
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
 	TakeOverSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2565,7 +2565,7 @@ type ClientInterface interface {
 
 	// CreateStaleAnswersWithBody Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2574,7 +2574,7 @@ type ClientInterface interface {
 
 	// CreateStaleAnswers Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2597,7 +2597,7 @@ type ClientInterface interface {
 
 	// TakeOverStaleAnswers Become the owner of the setting for stale answers
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Corresponds with POST /v1/stale-answers/takeover (the `TakeOverStaleAnswers` operationId).
 	TakeOverStaleAnswers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3030,7 +3030,7 @@ func (c *Client) GetAuditRetention(ctx context.Context, reqEditors ...RequestEdi
 
 // CreateAuditRetentionWithBody Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3049,7 +3049,7 @@ func (c *Client) CreateAuditRetentionWithBody(ctx context.Context, contentType s
 
 // CreateAuditRetention Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3106,7 +3106,7 @@ func (c *Client) ReplaceAuditRetention(ctx context.Context, body ReplaceAuditRet
 
 // TakeOverAuditRetention Become the owner of audit retention
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/audit-retention/takeover (the `TakeOverAuditRetention` operationId).
 func (c *Client) TakeOverAuditRetention(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3325,7 +3325,7 @@ func (c *Client) GetClientAccess(ctx context.Context, reqEditors ...RequestEdito
 
 // CreateClientAccessWithBody Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3344,7 +3344,7 @@ func (c *Client) CreateClientAccessWithBody(ctx context.Context, contentType str
 
 // CreateClientAccess Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3397,7 +3397,7 @@ func (c *Client) ReplaceClientAccess(ctx context.Context, body ReplaceClientAcce
 
 // TakeOverClientAccess Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
 func (c *Client) TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4366,7 +4366,7 @@ func (c *Client) GetQueryLog(ctx context.Context, reqEditors ...RequestEditorFn)
 
 // CreateQueryLogWithBody Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4385,7 +4385,7 @@ func (c *Client) CreateQueryLogWithBody(ctx context.Context, contentType string,
 
 // CreateQueryLog Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4438,7 +4438,7 @@ func (c *Client) ReplaceQueryLog(ctx context.Context, body ReplaceQueryLogJSONRe
 
 // TakeOverQueryLog Become the owner of the setting for the query log
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/query-log/takeover (the `TakeOverQueryLog` operationId).
 func (c *Client) TakeOverQueryLog(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4559,7 +4559,7 @@ func (c *Client) GetSnapshotSchedule(ctx context.Context, reqEditors ...RequestE
 
 // CreateSnapshotScheduleWithBody Set when the nodes take snapshots by themselves, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4578,7 +4578,7 @@ func (c *Client) CreateSnapshotScheduleWithBody(ctx context.Context, contentType
 
 // CreateSnapshotSchedule Set when the nodes take snapshots by themselves, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4631,7 +4631,7 @@ func (c *Client) ReplaceSnapshotSchedule(ctx context.Context, body ReplaceSnapsh
 
 // TakeOverSnapshotSchedule Become the owner of the snapshot schedule
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/snapshot-schedule/takeover (the `TakeOverSnapshotSchedule` operationId).
 func (c *Client) TakeOverSnapshotSchedule(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4714,7 +4714,7 @@ func (c *Client) GetStaleAnswers(ctx context.Context, reqEditors ...RequestEdito
 
 // CreateStaleAnswersWithBody Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4733,7 +4733,7 @@ func (c *Client) CreateStaleAnswersWithBody(ctx context.Context, contentType str
 
 // CreateStaleAnswers Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4786,7 +4786,7 @@ func (c *Client) ReplaceStaleAnswers(ctx context.Context, body ReplaceStaleAnswe
 
 // TakeOverStaleAnswers Become the owner of the setting for stale answers
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Corresponds with POST /v1/stale-answers/takeover (the `TakeOverStaleAnswers` operationId).
 func (c *Client) TakeOverStaleAnswers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -9477,7 +9477,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuditRetentionWithBodyWithResponse Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9486,7 +9486,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuditRetentionWithResponse Set how much audit history is kept, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9513,7 +9513,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverAuditRetentionWithResponse Become the owner of audit retention
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9620,7 +9620,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9629,7 +9629,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateClientAccessWithResponse Set which clients may ask, unless it is already set
 	//
-	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -9652,7 +9652,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverClientAccessWithResponse Become the owner of client access
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10113,7 +10113,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateQueryLogWithBodyWithResponse Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10122,7 +10122,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateQueryLogWithResponse Set whether the nodes log each query, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10145,7 +10145,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverQueryLogWithResponse Become the owner of the setting for the query log
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10206,7 +10206,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSnapshotScheduleWithBodyWithResponse Set when the nodes take snapshots by themselves, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10215,7 +10215,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSnapshotScheduleWithResponse Set when the nodes take snapshots by themselves, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10238,7 +10238,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverSnapshotScheduleWithResponse Become the owner of the snapshot schedule
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10281,7 +10281,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateStaleAnswersWithBodyWithResponse Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10290,7 +10290,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateStaleAnswersWithResponse Set how long an answer may be used after its TTL, unless that is already set
 	//
-	// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+	// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10313,7 +10313,7 @@ type ClientWithResponsesInterface interface {
 
 	// TakeOverStaleAnswersWithResponse Become the owner of the setting for stale answers
 	//
-	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -20407,7 +20407,7 @@ func (c *ClientWithResponses) GetAuditRetentionWithResponse(ctx context.Context,
 
 // CreateAuditRetentionWithBodyWithResponse Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20422,7 +20422,7 @@ func (c *ClientWithResponses) CreateAuditRetentionWithBodyWithResponse(ctx conte
 
 // CreateAuditRetentionWithResponse Set how much audit history is kept, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20467,7 +20467,7 @@ func (c *ClientWithResponses) ReplaceAuditRetentionWithResponse(ctx context.Cont
 
 // TakeOverAuditRetentionWithResponse Become the owner of audit retention
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -20652,7 +20652,7 @@ func (c *ClientWithResponses) GetClientAccessWithResponse(ctx context.Context, r
 
 // CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20667,7 +20667,7 @@ func (c *ClientWithResponses) CreateClientAccessWithBodyWithResponse(ctx context
 
 // CreateClientAccessWithResponse Set which clients may ask, unless it is already set
 //
-// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -20708,7 +20708,7 @@ func (c *ClientWithResponses) ReplaceClientAccessWithResponse(ctx context.Contex
 
 // TakeOverClientAccessWithResponse Become the owner of client access
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -21511,7 +21511,7 @@ func (c *ClientWithResponses) GetQueryLogWithResponse(ctx context.Context, reqEd
 
 // CreateQueryLogWithBodyWithResponse Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21526,7 +21526,7 @@ func (c *ClientWithResponses) CreateQueryLogWithBodyWithResponse(ctx context.Con
 
 // CreateQueryLogWithResponse Set whether the nodes log each query, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21567,7 +21567,7 @@ func (c *ClientWithResponses) ReplaceQueryLogWithResponse(ctx context.Context, b
 
 // TakeOverQueryLogWithResponse Become the owner of the setting for the query log
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -21670,7 +21670,7 @@ func (c *ClientWithResponses) GetSnapshotScheduleWithResponse(ctx context.Contex
 
 // CreateSnapshotScheduleWithBodyWithResponse Set when the nodes take snapshots by themselves, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21685,7 +21685,7 @@ func (c *ClientWithResponses) CreateSnapshotScheduleWithBodyWithResponse(ctx con
 
 // CreateSnapshotScheduleWithResponse Set when the nodes take snapshots by themselves, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21726,7 +21726,7 @@ func (c *ClientWithResponses) ReplaceSnapshotScheduleWithResponse(ctx context.Co
 
 // TakeOverSnapshotScheduleWithResponse Become the owner of the snapshot schedule
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -21799,7 +21799,7 @@ func (c *ClientWithResponses) GetStaleAnswersWithResponse(ctx context.Context, r
 
 // CreateStaleAnswersWithBodyWithResponse Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21814,7 +21814,7 @@ func (c *ClientWithResponses) CreateStaleAnswersWithBodyWithResponse(ctx context
 
 // CreateStaleAnswersWithResponse Set how long an answer may be used after its TTL, unless that is already set
 //
-// Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+// Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -21855,7 +21855,7 @@ func (c *ClientWithResponses) ReplaceStaleAnswersWithResponse(ctx context.Contex
 
 // TakeOverStaleAnswersWithResponse Become the owner of the setting for stale answers
 //
-// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner.
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner.
 //
 // Returns a wrapper object for the known response body format(s).
 //

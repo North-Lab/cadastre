@@ -19,7 +19,7 @@ const snapshotTag = "Snapshots"
 type Snapshot struct {
 	Name    string    `json:"name" example:"cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot" doc:"The name of the file in the node's snapshots.directory."`
 	TakenAt time.Time `json:"taken_at"`
-	Reason  string    `json:"reason" example:"scheduled" doc:"scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more reasons."`
+	Kind    string    `json:"kind" example:"scheduled" doc:"scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds."`
 	Size    int64     `json:"size_bytes"`
 }
 
@@ -100,7 +100,7 @@ func snapshotError(err error) error {
 }
 
 func fromSnapshot(s snapshots.Snapshot) Snapshot {
-	return Snapshot{s.Name, s.TakenAt, string(s.Reason), s.Size}
+	return Snapshot{s.Name, s.TakenAt, string(s.Kind), s.Size}
 }
 
 func fromSchedule(s settings.SnapshotSchedule) SnapshotSchedule {

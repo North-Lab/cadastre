@@ -1324,15 +1324,15 @@ components:
     Snapshot:
       additionalProperties: false
       properties:
+        kind:
+          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+          examples:
+            - scheduled
+          type: string
         name:
           description: The name of the file in the node's snapshots.directory.
           examples:
             - cadastre-dns-1-20270101T030000.000Z-scheduled.snapshot
-          type: string
-        reason:
-          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more reasons.
-          examples:
-            - scheduled
           type: string
         size_bytes:
           format: int64
@@ -1343,7 +1343,7 @@ components:
       required:
         - name
         - taken_at
-        - reason
+        - kind
         - size_bytes
       type: object
     SnapshotList:
@@ -1477,6 +1477,11 @@ components:
     TakenSnapshot:
       additionalProperties: false
       properties:
+        kind:
+          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more kinds.
+          examples:
+            - scheduled
+          type: string
         name:
           description: The name of the file in the node's snapshots.directory.
           examples:
@@ -1484,11 +1489,6 @@ components:
           type: string
         node_id:
           description: The node that has the file.
-          type: string
-        reason:
-          description: scheduled or requested. Only scheduled ones are deleted to make room for new ones. Later versions have more reasons.
-          examples:
-            - scheduled
           type: string
         size_bytes:
           format: int64
@@ -1500,7 +1500,7 @@ components:
         - node_id
         - name
         - taken_at
-        - reason
+        - kind
         - size_bytes
       type: object
     UpdateKey:
@@ -2384,7 +2384,7 @@ paths:
       tags:
         - Audit history
     post:
-      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same limits.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same limits.
       operationId: create-audit-retention
       requestBody:
         content:
@@ -2515,7 +2515,7 @@ paths:
         - Audit history
   /v1/audit-retention/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-audit-retention
       responses:
         "200":
@@ -3170,7 +3170,7 @@ paths:
       tags:
         - Client access
     post:
-      description: Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same ranges.
       operationId: create-client-access
       requestBody:
         content:
@@ -3300,7 +3300,7 @@ paths:
         - Client access
   /v1/client-access/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-client-access
       responses:
         "200":
@@ -5930,7 +5930,7 @@ paths:
       tags:
         - Query log
     post:
-      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same setting.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same setting.
       operationId: create-query-log
       requestBody:
         content:
@@ -6060,7 +6060,7 @@ paths:
         - Query log
   /v1/query-log/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-query-log
       responses:
         "200":
@@ -6373,7 +6373,7 @@ paths:
       tags:
         - Snapshots
     post:
-      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same schedule.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same schedule.
       operationId: create-snapshot-schedule
       requestBody:
         content:
@@ -6503,7 +6503,7 @@ paths:
         - Snapshots
   /v1/snapshot-schedule/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-snapshot-schedule
       responses:
         "200":
@@ -6753,7 +6753,7 @@ paths:
       tags:
         - Stale answers
     post:
-      description: Replaces the default. It is a conflict if anything has replaced it already, even with the same age.
+      description: Replaces what applies by default. It is a conflict if anything has replaced that already, even with the same age.
       operationId: create-stale-answers
       requestBody:
         content:
@@ -6883,7 +6883,7 @@ paths:
         - Stale answers
   /v1/stale-answers/takeover:
     post:
-      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the default applies, because that has no owner."
+      description: "Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while nobody has set it, because what applies by default has no owner."
       operationId: take-over-stale-answers
       responses:
         "200":

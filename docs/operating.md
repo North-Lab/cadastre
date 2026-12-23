@@ -139,7 +139,7 @@ Once a cluster has had a join token, it also has a [cluster CA](#run-three-nodes
 
 ## Take snapshots
 
-A snapshot is one file with everything that the cluster agrees on: zones, settings, owners, credentials and the audit history. A new cluster can start from it. It does not have the cache, downloaded blocklists, logs, the bootstrap file, or the files that this one names.
+A snapshot is one file with everything that the cluster agrees on: zones, settings, owners, credentials and the audit history. A new cluster can start from it. It does not have the nodes, join tokens and [cluster CA](#run-three-nodes), because a new cluster gets its own, or the cache, downloaded blocklists, logs, the bootstrap file, or the files that this one names.
 
 Each node with a `snapshots.directory` in its [bootstrap file](#the-bootstrap-file) takes one every 24 hours and keeps the last 7. The first comes as soon as the node runs. Give at least two nodes a directory, and copy the files to another machine, because a snapshot on the disk that broke is no help. To choose another schedule for all nodes, with up to 8784 hours between snapshots and up to 1000 kept:
 

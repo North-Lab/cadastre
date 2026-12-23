@@ -27,12 +27,12 @@ const (
 	retryDelay    = 5 * time.Minute
 )
 
-// Reason is why a snapshot was taken. It is an open set.
-type Reason string
+// Kind says whether the schedule or a request took a snapshot. It is an open set.
+type Kind string
 
 const (
-	Requested Reason = "requested"
-	Scheduled Reason = "scheduled"
+	Requested Kind = "requested"
+	Scheduled Kind = "scheduled"
 )
 
 const timeForm = "20060102T150405.000Z"
@@ -44,7 +44,7 @@ var nameForm = regexp.MustCompile(`^(\d{8}T\d{6}\.\d{3}Z)-([a-z-]+)\.snapshot$`)
 type Snapshot struct {
 	Name    string
 	TakenAt time.Time
-	Reason  Reason
+	Kind    Kind
 	// Size is in bytes.
 	Size int64
 }
@@ -67,7 +67,6 @@ type Options struct {
 // Keeper is safe for concurrent use.
 type Keeper struct {
 	Options
-	now func() time.Time
 
 	// taking is held while a snapshot is written, because all use one temporary file.
 	taking sync.Mutex
@@ -77,7 +76,7 @@ type Keeper struct {
 	retryAt time.Time
 }
 
-func New(options Options) *Keeper { return &Keeper{Options: options, now: time.Now} }
+func New(options Options) *Keeper { return &Keeper{Options: options} }
 
 // ErrNoDirectory means that the bootstrap file does not say where to put snapshots.
 var ErrNoDirectory = problem.New(problem.Conflict, "", "this node keeps no snapshots, because its bootstrap file has no snapshots.directory")
@@ -85,7 +84,7 @@ var ErrNoDirectory = problem.New(problem.Conflict, "", "this node keeps no snaps
 // Take takes a snapshot now. No schedule ever deletes it.
 func (k *Keeper) Take() (Snapshot, error) { return k.take(Requested) }
 
-func (k *Keeper) take(reason Reason) (Snapshot, error) {
+func (k *Keeper) take(kind Kind) (Snapshot, error) {
 	if k.Directory == "" {
 		return Snapshot{}, ErrNoDirectory
 	}
@@ -94,8 +93,8 @@ func (k *Keeper) take(reason Reason) (Snapshot, error) {
 	if err := os.MkdirAll(k.Directory, 0o700); err != nil {
 		return Snapshot{}, err
 	}
-	at := k.now().UTC().Truncate(time.Millisecond)
-	taken := Snapshot{Name: k.prefix() + at.Format(timeForm) + "-" + string(reason) + ".snapshot", TakenAt: at, Reason: reason}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	taken := Snapshot{Name: k.prefix() + at.Format(timeForm) + "-" + string(kind) + ".snapshot", TakenAt: at, Kind: kind}
 	size, err := k.writeFile(taken)
 	if err != nil {
 		return Snapshot{}, err
@@ -173,7 +172,7 @@ func (k *Keeper) List() ([]Snapshot, error) {
 		if err != nil {
 			return nil, err
 		}
-		found = append(found, Snapshot{file.Name(), at, Reason(parts[2]), info.Size()})
+		found = append(found, Snapshot{file.Name(), at, Kind(parts[2]), info.Size()})
 	}
 	slices.SortFunc(found, func(a, b Snapshot) int {
 		return cmp.Or(b.TakenAt.Compare(a.TakenAt), strings.Compare(a.Name, b.Name))
@@ -220,7 +219,7 @@ func (k *Keeper) follow(schedule settings.SnapshotSchedule) {
 		k.report(nil)
 		return
 	}
-	now := k.now()
+	now := time.Now()
 	k.mu.Lock()
 	waiting := now.Before(k.retryAt)
 	k.mu.Unlock()
@@ -254,7 +253,7 @@ func (k *Keeper) follow(schedule settings.SnapshotSchedule) {
 
 func (k *Keeper) scheduled() ([]Snapshot, error) {
 	all, err := k.List()
-	return slices.DeleteFunc(all, func(s Snapshot) bool { return s.Reason != Scheduled }), err
+	return slices.DeleteFunc(all, func(s Snapshot) bool { return s.Kind != Scheduled }), err
 }
 
 func (k *Keeper) setLatest(at time.Time) {
@@ -268,7 +267,7 @@ func (k *Keeper) report(err error) {
 	defer k.mu.Unlock()
 	k.status.LastError, k.retryAt = "", time.Time{}
 	if err != nil {
-		k.status.LastError, k.retryAt = err.Error(), k.now().Add(retryDelay)
+		k.status.LastError, k.retryAt = err.Error(), time.Now().Add(retryDelay)
 		k.Log.Error("a scheduled snapshot failed", "error", err, "next_try", k.retryAt.UTC())
 	}
 }

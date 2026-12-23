@@ -2,6 +2,7 @@ package test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -105,15 +106,37 @@ func everything(t *testing.T, node *harness.Node, token, zoneID string) map[stri
 		var content bytes.Buffer
 		content.ReadFrom(response.Body)
 		response.Body.Close()
-		shown[path] = fmt.Sprint(response.StatusCode, serialNumber.ReplaceAllString(content.String(), ""))
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("reading %s answered %s: %s", path, response.Status, content.String())
+		}
+		shown[path] = serialNumber.ReplaceAllString(content.String(), "")
 	}
 	return shown
+}
+
+// setEverythingElse gives each other object and setting that a snapshot must hold a value
+// that a new node does not have.
+func setEverythingElse(t *testing.T, node *harness.Node, provider *harness.IdentityProvider) {
+	t.Helper()
+	ctx, admin := t.Context(), node.AdminClient()
+	createRule(t, node, "corp.example", createUpstream(t, node, "lab", "192.0.2.53"))
+	list := createBlocklist(t, node, "ads", "https://lists.invalid/ads")
+	policy := createPolicy(t, node, client.FilteringPolicySettings{Name: "strict", Block: &[]string{"ads.example"}, BlocklistIds: &[]string{list.Id}})
+	createGroup(t, node, client.ClientGroupSettings{Name: "tv", AddressRanges: &[]string{"192.0.2.7/32"}, FilteringPolicyId: &policy.Id})
+	setDefaultPolicy(t, node, policy.Id)
+	requireStatus(t, "setting stale answers", http.StatusCreated, "")(admin.CreateStaleAnswersWithResponse(ctx, client.StaleAnswersSettings{MaxAge: 60}))
+	requireStatus(t, "setting client access", http.StatusCreated, "")(admin.CreateClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8", "192.0.2.0/24"}}))
+	requireStatus(t, "setting the query log", http.StatusCreated, "")(admin.CreateQueryLogWithResponse(ctx, client.QueryLogSettings{Enabled: true}))
+	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, mapping(provider)))
 }
 
 func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	old := []*harness.Node{harness.Start(t, withSnapshots(harness.NewClusterConfig(t, "node-1")))}
+	provider := harness.NewIdentityProvider(t)
+	oldConfig := withSnapshots(harness.NewClusterConfig(t, "node-1"))
+	oldConfig.Env = provider.Trust()
+	old := []*harness.Node{harness.Start(t, oldConfig)}
 	old = append(old, harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), old[0]))
 	token := createToken(t, old[0], "opentofu", "admin", inAnHour())
 	tofu := old[0].Client(harness.WithToken(token.Value))
@@ -128,6 +151,7 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 	requireStatus(t, "creating a network", http.StatusCreated, "")(tofu.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"}))
 	requireStatus(t, "setting the schedule", http.StatusCreated, "")(tofu.CreateSnapshotScheduleWithResponse(ctx, client.SnapshotScheduleSettings{IntervalHours: 0, Keep: 3}))
 	requireStatus(t, "setting audit retention", http.StatusCreated, "")(tofu.CreateAuditRetentionWithResponse(ctx, client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}))
+	setEverythingElse(t, old[0], provider)
 	leftover := old[0].NewJoinToken().Value
 
 	file := takeSnapshot(t, old[0])
@@ -140,6 +164,7 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 	// It takes the place of the old node, at the same address.
 	config := harness.NewClusterConfig(t, "node-1")
 	config.Set("cluster.address", old[0].ClusterAddress)
+	config.Env = provider.Trust()
 	mustRestore(t, config, file)
 	restored := harness.Start(t, config)
 	if got := everything(t, restored, token.Value, zone); !reflect.DeepEqual(got, want) {
@@ -153,8 +178,8 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 		t.Errorf("the zone has the serial number %d, which servers with a copy of the discarded one, %d, take for older", got, discarded)
 	}
 	for name, count := range map[string]int{"www.home.example.": 1, "app.home.example.": 1, "later.home.example.": 0} {
-		if got := resolve(t, restored, name); len(got) != count {
-			t.Errorf("the restored node answers %q for %s", got, name)
+		if got := askNode(t, restored, clientQuery{name: name}).Answers; len(got) != count {
+			t.Errorf("the restored node answers %q for %s", show(got), name)
 		}
 	}
 	external.update(t, restored, "an update with the old key", updateOf("home.example.", addA("new.home.example.", 10)), codeSuccess)
@@ -182,9 +207,34 @@ func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {
 	}
 	createRecordSet(t, restored, zone, recordSet("undisturbed.home.example", "A", 60, "192.0.2.4"))
 	restored.Restart()
-	if got := resolve(t, restored, "undisturbed.home.example."); len(got) != 1 {
-		t.Errorf("after a restart the restored node answers %q", got)
+	if got := askNode(t, restored, clientQuery{name: "undisturbed.home.example."}).Answers; len(got) != 1 {
+		t.Errorf("after a restart the restored node answers %q", show(got))
 	}
+}
+
+// resealed changes a snapshot and gives it the checksum that fits, as a node would that
+// writes such snapshots.
+func resealed(t *testing.T, content []byte, old, new string) []byte {
+	t.Helper()
+	summed := content[:bytes.LastIndex(content, []byte("sha256:"))]
+	if !bytes.Contains(summed, []byte(old)) {
+		t.Fatalf("the snapshot has no %q", old)
+	}
+	summed = bytes.Replace(summed, []byte(old), []byte(new), 1)
+	return fmt.Appendf(nil, "%ssha256:%x\n", summed, sha256.Sum256(summed))
+}
+
+func TestSnapshotFromANewerVersionInAKnownFormIsRestored(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, withSnapshots(harness.NewConfig(t)))
+	createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	content, err := os.ReadFile(takeSnapshot(t, node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := harness.NewConfig(t)
+	config.WriteFile(t, "a.snapshot", string(resealed(t, content, `"version":"`, `"version":"v999.0.0 `)))
+	mustRestore(t, config, config.Path("a.snapshot"))
 }
 
 func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
@@ -211,6 +261,7 @@ func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 		content []byte
 		change  func(*harness.Config)
 		reason  string
+		hint    string
 	}{
 		"changed":           {content: replace("external-dns", "external-dnt"), reason: "damaged"},
 		"cut short":         {content: good[:len(good)/2], reason: "damaged"},
@@ -219,7 +270,11 @@ func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 		"empty":             {content: []byte{}, reason: "not a snapshot"},
 		"another file":      {content: []byte("[node]\nid = 1\n"), reason: "not a snapshot"},
 		"of a newer format": {content: replace(`{"cadastre_snapshot":1,"version":"`, `{"cadastre_snapshot":2,"colour":"red","version":"v9 `), reason: "from a newer version of Cadastre, v9 "},
-		"with another key":  {content: good, change: otherKey, reason: "needs the encryption key of the cluster that it is from"},
+		"with a field of a newer version": {
+			content: resealed(t, resealed(t, good, `"version":"`, `"version":"v9 `), "\n{", "\n"+`{"future":true,`),
+			reason:  "this version of Cadastre cannot read it", hint: "Cadastre v9 ",
+		},
+		"with another key": {content: good, change: otherKey, reason: "needs the encryption key of the cluster that it is from"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -229,8 +284,8 @@ func TestSnapshotThatCannotBeRestoredChangesNothing(t *testing.T) {
 			}
 			config.WriteFile(t, "a.snapshot", string(test.content))
 			result := restoreSnapshot(t, config, config.Path("a.snapshot"))
-			if result.Code != 1 || !strings.Contains(result.Stderr, test.reason) {
-				t.Errorf("exit code %d, want 1 and %q: %s", result.Code, test.reason, result.Stderr)
+			if result.Code != 1 || !strings.Contains(result.Stderr, test.reason) || !strings.Contains(result.Stderr, test.hint) {
+				t.Errorf("exit code %d, want 1, %q and %q: %s", result.Code, test.reason, test.hint, result.Stderr)
 			}
 			if _, err := os.Stat(config.Path("data")); !os.IsNotExist(err) {
 				t.Errorf("there is a data directory: %v", err)
@@ -260,9 +315,9 @@ func TestSnapshotWithoutSecretsTakesAnyEncryptionKey(t *testing.T) {
 	}(), harness.Start(t, config))
 }
 
-func reasons(list client.SnapshotList) (found []string) {
+func kinds(list client.SnapshotList) (found []string) {
 	for _, s := range list.Snapshots {
-		found = append(found, s.Reason)
+		found = append(found, s.Kind)
 	}
 	return found
 }
@@ -286,7 +341,7 @@ func TestScheduledSnapshotsReplaceTheOldestOnes(t *testing.T) {
 	}
 	node := harness.Start(t, config)
 	harness.Eventually(t, func() error {
-		if got := reasons(listSnapshots(t, node)); len(got) != 8 {
+		if got := kinds(listSnapshots(t, node)); len(got) != 8 {
 			return fmt.Errorf("the node has the snapshots %q, want 7 scheduled and 1 requested", got)
 		}
 		return nil
@@ -303,7 +358,7 @@ func TestScheduledSnapshotsReplaceTheOldestOnes(t *testing.T) {
 		}
 	}
 	takeSnapshot(t, node)
-	if got := reasons(listSnapshots(t, node)); len(got) != 9 || got[0] != "requested" {
+	if got := kinds(listSnapshots(t, node)); len(got) != 9 || got[0] != "requested" {
 		t.Errorf("after a request the snapshots are %q", got)
 	}
 	mustRestore(t, harness.NewConfig(t), filepath.Join(config.Path("snapshots"), list.Snapshots[0].Name))

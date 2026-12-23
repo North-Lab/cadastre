@@ -20,7 +20,8 @@ import (
 var ErrUnreadable = errors.New("this version of Cadastre cannot read it")
 
 // WriteSnapshot writes the state of one moment as one line. Changes wait only while it
-// is copied in memory, and queries do not wait.
+// is copied in memory, and queries do not wait. The roster, the join tokens and the
+// certificate authority are left out, because they are only for the nodes of this cluster.
 func (n *Node) WriteSnapshot(to io.Writer) error {
 	if err := n.checkLoaded(); err != nil {
 		return err
@@ -28,6 +29,7 @@ func (n *Node) WriteSnapshot(to io.Writer) error {
 	n.state.changing.Lock()
 	state := n.state.current()
 	n.state.changing.Unlock()
+	state.Nodes = nodes.Snapshot{}
 	return json.NewEncoder(to).Encode(state)
 }
 

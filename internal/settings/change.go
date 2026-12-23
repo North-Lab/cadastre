@@ -254,22 +254,23 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 
 // Owned is the part of the settings that one owner has.
 type Owned struct {
-	Upstreams                                            []Upstream
-	ForwardingRules                                      []ForwardingRule
-	ClientAccess, StaleAnswers, AuditRetention, QueryLog bool
-	SnapshotSchedule                                     bool
+	Upstreams       []Upstream
+	ForwardingRules []ForwardingRule
+	// Singletons are the IDs of settings that there is only one of.
+	Singletons []string
 }
 
 // OwnedBy lists what RenameOwner would change.
 func (s *Store) OwnedBy(owner owners.Owner) Owned {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Owned{
-		Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner),
-		ClientAccess: s.access.isOwnedBy(owner), StaleAnswers: s.stale.isOwnedBy(owner), AuditRetention: s.retention.isOwnedBy(owner),
-		QueryLog:         s.queryLog.isOwnedBy(owner),
-		SnapshotSchedule: s.schedule.isOwnedBy(owner),
+	owned := Owned{Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner)}
+	for _, one := range s.singletons() {
+		if one.isOwnedBy(owner) {
+			owned.Singletons = append(owned.Singletons, one.objectID())
+		}
 	}
+	return owned
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
@@ -277,11 +278,9 @@ func (s *Store) RenameOwner(from, to owners.Owner) {
 	defer s.mu.Unlock()
 	s.upstreams = s.upstreams.RenameOwner(from, to)
 	s.rules = s.rules.RenameOwner(from, to)
-	s.access.renameOwner(from, to)
-	s.stale.renameOwner(from, to)
-	s.retention.renameOwner(from, to)
-	s.queryLog.renameOwner(from, to)
-	s.schedule.renameOwner(from, to)
+	for _, one := range s.singletons() {
+		one.renameOwner(from, to)
+	}
 }
 
 func (s *Store) createAccess(wanted ClientAccess) (created ClientAccess, err error) {

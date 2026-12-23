@@ -382,20 +382,9 @@ func (s *replicatedState) ownedBy(owner owners.Owner) []audit.Object {
 	for _, rule := range ownedSettings.ForwardingRules {
 		owned = append(owned, ruleObject(rule))
 	}
-	if ownedSettings.ClientAccess {
-		owned = append(owned, clientAccessObject)
-	}
-	if ownedSettings.StaleAnswers {
-		owned = append(owned, staleAnswersObject)
-	}
-	if ownedSettings.AuditRetention {
-		owned = append(owned, auditRetentionObject)
-	}
-	if ownedSettings.QueryLog {
-		owned = append(owned, queryLogObject)
-	}
-	if ownedSettings.SnapshotSchedule {
-		owned = append(owned, snapshotScheduleObject)
+	for _, id := range ownedSettings.Singletons {
+		// Such a setting has its kind as its ID.
+		owned = append(owned, audit.Object{Kind: audit.Kind(id), ID: id})
 	}
 	ownedNetworks, groups := s.networks.OwnedBy(owner)
 	for _, network := range ownedNetworks {

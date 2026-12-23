@@ -39,7 +39,7 @@ The certificate authority inside a **Cluster**, whose certificates only its **No
 _Avoid_: internal CA, root certificate
 
 **Snapshot**:
-A complete copy of the **Replicated state** at one moment, from which a new **Cluster** can be created.
+A copy of the **Replicated state** at one moment, without its **Roster**, **Join tokens** and **Cluster CA**, from which a new **Cluster** can be created.
 _Avoid_: backup, dump, export
 
 **Snapshot schedule**:

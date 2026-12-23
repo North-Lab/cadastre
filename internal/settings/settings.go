@@ -115,16 +115,28 @@ type Store struct {
 
 func NewStore() *Store {
 	s := &Store{
-		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
-		stale:     singleton[StaleAnswers]{name: "the setting for stale answers", defaults: defaultStaleAnswers},
-		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
-		queryLog:  singleton[QueryLog]{name: "the setting for the query log", defaults: defaultQueryLog},
-		schedule:  singleton[SnapshotSchedule]{name: "the snapshot schedule", defaults: defaultSnapshotSchedule},
+		access:    singleton[ClientAccess]{id: ClientAccessID, name: "client access", defaults: defaultClientAccess},
+		stale:     singleton[StaleAnswers]{id: StaleAnswersID, name: "the setting for stale answers", defaults: defaultStaleAnswers},
+		retention: singleton[AuditRetention]{id: AuditRetentionID, name: "audit retention", defaults: defaultAuditRetention},
+		queryLog:  singleton[QueryLog]{id: QueryLogID, name: "the setting for the query log", defaults: defaultQueryLog},
+		schedule:  singleton[SnapshotSchedule]{id: SnapshotScheduleID, name: "the snapshot schedule", defaults: defaultSnapshotSchedule},
 	}
 	if err := s.changeAccess(func(*singleton[ClientAccess]) error { return nil }); err != nil {
 		panic(err)
 	}
 	return s
+}
+
+type ownable interface {
+	objectID() string
+	isOwnedBy(owners.Owner) bool
+	renameOwner(from, to owners.Owner)
+}
+
+// singletons are in the order in which a rename adds them to the audit history, so a new
+// one goes at the end.
+func (s *Store) singletons() []ownable {
+	return []ownable{&s.access, &s.stale, &s.retention, &s.queryLog, &s.schedule}
 }
 
 func (s *Store) Upstreams() []Upstream {
