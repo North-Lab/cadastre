@@ -2,6 +2,7 @@ package wire
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -67,6 +68,10 @@ func (n Name) ZoneFileText() string {
 	return b.String()
 }
 
+// LogValue is needed because a log in JSON leaves some control characters as they
+// are, and writes the same sign for all bytes that are not UTF-8.
+func (n Name) LogValue() slog.Value { return slog.StringValue(n.ZoneFileText()) }
+
 // Text joins the strings of a TXT value.
 func (d Data) Text() string {
 	var b strings.Builder
@@ -93,14 +98,7 @@ func (d Data) CAA() (flags uint8, tag, value string) {
 // Format writes a value in zone-file syntax. It fails for a value that
 // ParseData would refuse or read as another one.
 func (d Data) Format() (string, error) {
-	rr := d.rr.Clone()
-	eachName(rr, func(text string, isMailbox bool) (string, error) {
-		if !isMailbox {
-			return Name(text).ZoneFileText(), nil
-		}
-		return mailboxText(text), nil
-	})
-	text := textOf(rr)
+	text := textOf(withEscapedNames(d.rr))
 	read, err := ParseData(d.Type(), text)
 	if err != nil {
 		return "", err
@@ -111,10 +109,27 @@ func (d Data) Format() (string, error) {
 	return text, nil
 }
 
+// withEscapedNames returns a copy for the library to write, because it writes the
+// bytes of a name as they are.
+func withEscapedNames(rr dns.RR) dns.RR {
+	rr = rr.Clone()
+	eachName(rr, func(text string, isMailbox bool) (string, error) {
+		if isMailbox {
+			return mailboxText(text), nil
+		}
+		return Name(text).ZoneFileText(), nil
+	})
+	return rr
+}
+
 // mailboxText takes a mailbox from the library, which has escaped the dots. It
 // has no other backslash.
 func mailboxText(escaped string) string {
-	return strings.ReplaceAll(Name(strings.ReplaceAll(escaped, `\.`, "\x00")).ZoneFileText(), `\000`, `\.`)
+	parts := strings.Split(escaped, `\.`)
+	for i, part := range parts {
+		parts[i] = Name(part).ZoneFileText()
+	}
+	return strings.Join(parts, `\.`)
 }
 
 // Canonical writes a value so that two of one type have the same text if they
@@ -130,12 +145,34 @@ func (d Data) Canonical() string {
 	message, err := pack(canonical)
 	if err != nil {
 		// The library reads some values that end too early, but does not pack them.
-		return `\# (` + strings.TrimSpace("malformed "+canonical.Data().String()) + ")"
+		return malformedText(canonical)
 	}
 	const rootAndFields = 1 + 10
 	data := message[dns.MsgPrefixSize+dns.MsgHeaderSize+rootAndFields:]
 	return strings.TrimSpace(fmt.Sprintf(`\# %d %x`, len(data), data))
 }
+
+func malformedText(rr dns.RR) string {
+	rr = withEscapedNames(rr)
+	// A DELEG has its names in one list, with a comma between them.
+	eachName(rr, func(text string, _ bool) (string, error) { return strings.ReplaceAll(text, ",", `\044`), nil })
+	if service := serviceOf(rr); service != nil {
+		for i, parameter := range service.Value {
+			if alpn, ok := parameter.(*svcb.ALPN); ok && slices.Equal(alpn.Alpn, []string{""}) {
+				service.Value[i] = alpnOfOneEmptyID{alpn}
+			}
+		}
+	}
+	return `\# (` + strings.TrimSpace("malformed "+textOf(rr)) + ")"
+}
+
+// alpnOfOneEmptyID is not valid, but a server can send it. The library writes it
+// like an alpn without any ID.
+type alpnOfOneEmptyID struct{ *svcb.ALPN }
+
+func (alpnOfOneEmptyID) Type() uint16 { return svcb.KeyAlpn }
+
+func (alpnOfOneEmptyID) String() string { return `""` }
 
 // Hints returns the addresses that the parameters of an HTTPS or SVCB value have.
 func (d Data) Hints() []netip.Addr {

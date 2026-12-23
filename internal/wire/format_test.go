@@ -1,6 +1,10 @@
 package wire
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -88,6 +92,18 @@ func TestNameIsWrittenInZoneFileSyntax(t *testing.T) {
 	}
 }
 
+func TestNameIsLoggedInZoneFileSyntax(t *testing.T) {
+	t.Parallel()
+	for _, name := range []Name{"www.example.", "a\r\n\u0085\x7f\xffb.example."} {
+		var line bytes.Buffer
+		slog.New(slog.NewJSONHandler(&line, nil)).Info("", "name", name)
+		var logged struct{ Name string }
+		if err := json.Unmarshal(line.Bytes(), &logged); err != nil || logged.Name != name.ZoneFileText() {
+			t.Errorf("%q is logged as %s, %v", name, line.Bytes(), err)
+		}
+	}
+}
+
 func TestValuesThatMeanTheSameAreWrittenTheSame(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -105,6 +121,100 @@ func TestValuesThatMeanTheSameAreWrittenTheSame(t *testing.T) {
 	}
 }
 
+func isPrintable(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
+// receivedData returns the data of a record as a server sent it, or false if it is refused.
+func receivedData(recordType uint16, data []byte) (Data, bool) {
+	message := slices.Concat(make([]byte, dns.MsgPrefixSize), []byte{0, 1, 0x80, 0, 0, 0, 0, 1, 0, 0, 0, 0},
+		[]byte{0, byte(recordType >> 8), byte(recordType), 0, 1, 0, 0, 0, 60, byte(len(data) >> 8), byte(len(data))}, data)
+	m := &dns.Msg{Data: message}
+	if checkNames(message[dns.MsgPrefixSize:]) != nil || m.Unpack() != nil {
+		return Data{}, false
+	}
+	return fromRRs(m.Answer)[0].Data, true
+}
+
+func TestMalformedValuesAreWrittenAsDifferentPrintableLines(t *testing.T) {
+	t.Parallel()
+	const unordered = "\x00\x03\x00\x02\x00\x35\x00\x01\x00\x03\x02h2"
+	service := func(name string) string { return "\x00\x01" + name + unordered }
+	delegation := func(names string) string {
+		return "\x00\x03" + string([]byte{0, byte(len(names))}) + names + "\x00\x01\x00\x04\xc0\x00\x02\x01"
+	}
+	for _, test := range []struct {
+		recordType uint16
+		values     []string
+	}{
+		{dns.TypeHTTPS, []string{
+			service("\x01\r\x00"), service("\x01\n\x00"), service("\x01\x00\x00"), service("\x01\t\x00"), service("\x01\x7f\x00"),
+			service("\x01\x85\x00"), service("\x02\xc2\x85\x00"), service("\x04\\013\x00"), service("\x01 \x00"), service("\x00"),
+			"\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x00", "\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x01\x00", "\x00\x01\x00\x00\x03\x00\x02\x00\x35\x00\x01\x00\x02\x00\x00",
+		}},
+		{dns.TypeSVCB, []string{service("\x03a\nb\x00"), service("\x03a\rb\x00"), service("\x01a\x01b\x00")}},
+		{dns.TypeDELEG, []string{
+			delegation("\x01a\x02,b\x00"), delegation("\x01a\x00\x01b\x00"), delegation("\x01\r\x00"), delegation("\x01\n\x00"),
+		}},
+	} {
+		written := map[string]string{}
+		for _, value := range test.values {
+			data, ok := receivedData(test.recordType, []byte(value))
+			if !ok {
+				t.Errorf("%s %q is refused", Type(test.recordType), value)
+				continue
+			}
+			text := data.Canonical()
+			if !strings.HasPrefix(text, `\# (malformed `) || !isPrintable(text) {
+				t.Errorf("%s %q is written as %q", data.Type(), value, text)
+			}
+			if other, taken := written[text]; taken {
+				t.Errorf("%s %q and %q are both written as %q", data.Type(), other, value, text)
+			}
+			written[text] = value
+		}
+	}
+}
+
+func TestMailboxWithANULByteIsNotWrittenAsOneWithADot(t *testing.T) {
+	t.Parallel()
+	written := map[string]string{}
+	for _, mailbox := range []string{"\x01a\x01b\x00", "\x03a.b\x00", "\x03a\x00b\x00"} {
+		data, ok := receivedData(dns.TypeSOA, []byte("\x00"+mailbox+strings.Repeat("\x00", 20)))
+		if !ok {
+			t.Fatalf("%q is refused", mailbox)
+		}
+		soa, _ := data.SOA()
+		text := soa.Mailbox.ZoneFileText()
+		if other, taken := written[text]; taken {
+			t.Errorf("%q and %q are both written as %s", other, mailbox, text)
+		}
+		written[text] = mailbox
+	}
+}
+
+func TestNamesWithControlCharactersAreWrittenAsPrintableLines(t *testing.T) {
+	t.Parallel()
+	const name = "a\x00\t\r\n\x1b\x7f\x85\xffb.example."
+	for _, recordType := range slices.Sorted(maps.Keys(dns.TypeToRR)) {
+		rr := dns.TypeToRR[recordType]()
+		hasName := false
+		if help, ok := storedTypes[Type(recordType)]; ok {
+			rr = Must(ParseData(Type(recordType), help.example)).rr
+		}
+		eachName(rr, func(string, bool) (string, error) { hasName = true; return name, nil })
+		if !hasName {
+			continue
+		}
+		if text := (Data{rr: rr}).Canonical(); !isPrintable(text) {
+			t.Errorf("%s is written as %q", Type(recordType), text)
+		}
+		if text := malformedText(rr); !isPrintable(text) {
+			t.Errorf("a malformed %s is written as %q", Type(recordType), text)
+		}
+	}
+}
+
 // Any server can send any bytes, so writing them must not fail in a new way.
 func FuzzCanonicalText(f *testing.F) {
 	for recordType, help := range storedTypes {
@@ -117,25 +227,21 @@ func FuzzCanonicalText(f *testing.F) {
 		if len(data) > 1000 {
 			return
 		}
-		message := slices.Concat(make([]byte, dns.MsgPrefixSize), []byte{0, 1, 0x80, 0, 0, 0, 0, 1, 0, 0, 0, 0},
-			[]byte{0, byte(recordType >> 8), byte(recordType), 0, 1, 0, 0, 0, 60, byte(len(data) >> 8), byte(len(data))}, data)
-		m := &dns.Msg{Data: message}
-		if checkNames(message[dns.MsgPrefixSize:]) != nil || m.Unpack() != nil {
+		value, ok := receivedData(recordType, data)
+		if !ok {
 			return
 		}
-		for _, r := range fromRRs(m.Answer) {
-			text := r.Data.Canonical()
-			if text == "" || strings.ContainsAny(text, "\r\n") {
-				t.Errorf("%s %x is written as %q", r.Data.Type(), data, text)
-			}
-			if !r.Data.Type().IsStored() || strings.HasPrefix(text, `\#`) {
-				continue
-			}
-			if again, err := ParseData(r.Data.Type(), text); err != nil {
-				t.Errorf("%s %x is written as %q, which cannot be read: %v", r.Data.Type(), data, text, err)
-			} else if again.Canonical() != text {
-				t.Errorf("%s %x is written as %q, and that is read as %q", r.Data.Type(), data, text, again.Canonical())
-			}
+		text := value.Canonical()
+		if text == "" || !isPrintable(text) {
+			t.Errorf("%s %x is written as %q", value.Type(), data, text)
+		}
+		if !value.Type().IsStored() || strings.HasPrefix(text, `\#`) {
+			return
+		}
+		if again, err := ParseData(value.Type(), text); err != nil {
+			t.Errorf("%s %x is written as %q, which cannot be read: %v", value.Type(), data, text, err)
+		} else if again.Canonical() != text {
+			t.Errorf("%s %x is written as %q, and that is read as %q", value.Type(), data, text, again.Canonical())
 		}
 	})
 }

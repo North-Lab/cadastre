@@ -32,7 +32,7 @@ func record(a wire.Answered) slog.Record {
 		r.AddAttrs(slog.String("client", a.Client.Unmap().String()))
 	}
 	if a.Name != "" {
-		r.AddAttrs(slog.String("name", string(a.Name)), slog.String("type", a.Type.String()))
+		r.AddAttrs(slog.Any("name", a.Name), slog.String("type", a.Type.String()))
 	}
 	r.AddAttrs(
 		slog.String("result", a.Code.String()),

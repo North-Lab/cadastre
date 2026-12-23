@@ -1507,7 +1507,7 @@ curl --user admin -X PUT --json '{"enabled": true}' $api/query-log
 {"time":"2027-01-01T12:00:00.123Z","level":"INFO","msg":"query","client":"192.168.1.20","name":"www.example.com.","type":"A","result":"NOERROR","reason":"cache","duration_ms":0.045}
 ```
 
-`time` is when the query arrived, `result` is the code of the answer, and [the reason](#reasons) says how it came about. The name is spelled as the client sent it. A malformed query can be without `client`, `name` and `type`. If standard error is not read fast enough, lines are lost and no query waits. `cadastre_events_lost_total{consumer="query-log"}` counts them.
+`time` is when the query arrived, `result` is the code of the answer, and [the reason](#reasons) says how it came about. The name has the upper and lower case that the client sent, and is in zone-file syntax: a space, a control character or any other unusual byte is `\DDD`, its decimal number, so in JSON a space is `\\032`. A malformed query can be without `client`, `name` and `type`. If standard error is not read fast enough, lines are lost and no query waits. `cadastre_events_lost_total{consumer="query-log"}` counts them.
 
 ## Logs
 

@@ -43,7 +43,7 @@ func (k *keys) Key(name wire.Name) (wire.Key, wire.Code) {
 
 func (k *keys) fail(key wire.Name, err error) wire.Code {
 	if k.failed.Allows(time.Now()) {
-		k.log.Error(k.kind+" failed", "key", string(key), "error", err)
+		k.log.Error(k.kind+" failed", "key", key, "error", err)
 	}
 	return wire.ServerFailure
 }
@@ -51,6 +51,6 @@ func (k *keys) fail(key wire.Name, err error) wire.Code {
 func (k *keys) LogRefusal(client netip.Addr, key wire.Name, code wire.Code) {
 	if k.refused.Allows(time.Now()) {
 		k.log.Warn(k.kind+" was refused for its signature or form",
-			"client", client.Unmap().String(), "key", string(key), "code", code.String())
+			"client", client.Unmap().String(), "key", key, "code", code.String())
 	}
 }
