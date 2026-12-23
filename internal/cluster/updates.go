@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/sealed"
@@ -175,7 +174,7 @@ func (n *Node) newSignedUpdate(from wire.Update) (signedUpdate, *zones.Outcome, 
 	}
 	signed := signedUpdate{
 		KeyID: key.ID, SecretVersion: from.Key.Version, Signature: from.Signature,
-		Received: time.Now().Unix(), ValidUntil: from.ValidUntil.Unix(), Update: update,
+		Received: n.now().Unix(), ValidUntil: from.ValidUntil.Unix(), Update: update,
 	}
 	return signed, nil, signed.check()
 }

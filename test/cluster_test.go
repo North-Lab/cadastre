@@ -381,45 +381,63 @@ func TestLastWorkingNodesCannotBeRemoved(t *testing.T) {
 	remove(nodes[0], "node-2", "too few of the others")
 }
 
-func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
+func TestNodeThatLosesItsQuorumAnswersAndRefusesChanges(t *testing.T) {
 	t.Parallel()
-	config := harness.NewClusterConfig(t, "node-1")
-	host, _, err := net.SplitHostPort(config.Get("cluster.address").(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.Set("dns.listen", []string{host + ":0"})
-	nodes := []*harness.Node{harness.Start(t, config)}
-	nodes = append(nodes, harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), nodes[0]))
+	nodes := harness.StartCluster(t, 2)
 	zone := createZone(t, nodes[0], client.ZoneSettings{Name: "home.example"})
 	createRecordSet(t, nodes[0], zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
 	nodes[1].Kill()
 	harness.Eventually(t, func() error {
-		if s := status(t, nodes[0]); s.LeaderId != nil || len(s.Nodes) != 2 {
+		if s := status(t, nodes[0]); s.Quorum || s.LeaderId != nil || len(s.Nodes) != 2 {
 			return fmt.Errorf("status %+v, want two nodes and no leader", s)
 		}
 		return nil
 	})
 	health, err := nodes[0].Client().GetHealthWithResponse(t.Context())
 	requireStatus(t, "health", http.StatusOK, "")(health, err)
-	want := resolve(t, nodes[0], "www.home.example.")
-	if len(want) != 1 || !strings.Contains(want[0], "192.0.2.1") {
-		t.Errorf("without quorum the node answers %q", want)
-	}
+	requireAddress(t, "without quorum", nodes[0], "www.home.example", "192.0.2.1")
 	response, err := nodes[0].AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "new.example"})
-	requireStatus(t, "a change without quorum", http.StatusServiceUnavailable, "unavailable")(response, err)
+	requireStatus(t, "a change without quorum", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(response, err)
+}
 
-	// After a start it cannot tell which changes on its disk are committed.
-	// It logs where it answers DNS only once it does, so it has to keep that address.
-	dns := nodes[0].DNSAddresses
-	config.Set("dns.listen", dns)
-	nodes[0].Stop()
-	nodes[0].StartUnready()
-	zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
-	requireStatus(t, "zones of a node that has not loaded its state", http.StatusServiceUnavailable, "")(zones, err)
-	unchecked, err := nodes[0].Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
-	requireStatus(t, "a token on such a node", http.StatusServiceUnavailable, "the node cannot check API tokens now")(unchecked, err)
-	early, err := net.Dial("udp", dns[0])
+// A node that has just joined could have half of the zones, so it must not answer from
+// what it has.
+func TestNodeThatNeverHadTheStateWaitsForIt(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	zone := createZone(t, first, client.ZoneSettings{Name: "home.example"})
+	createRecordSet(t, first, zone.Id, recordSet("www.home.example", "A", 60, "192.0.2.1"))
+	config := harness.NewClusterConfig(t, "node-2")
+	host, _, err := net.SplitHostPort(config.Get("cluster.address").(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A node logs where it answers DNS only once it does. No other test uses this address.
+	free, err := net.ListenPacket("udp", host+":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := free.LocalAddr().String()
+	free.Close()
+	config.Set("dns.listen", []string{dns})
+	if result := harness.RunJoin(t, config, first, first.NewJoinToken().Value); result.Code != 0 {
+		t.Fatalf("joining exited with %d: %s", result.Code, result.Stderr)
+	}
+	first.Kill()
+
+	node := harness.StartUnready(t, config)
+	// Any other node would answer from its last known state now.
+	node.RequireLogged("this node has no quorum")
+	health, err := node.Client().GetHealthWithResponse(t.Context())
+	requireStatus(t, "health", http.StatusOK, "")(health, err)
+	if s := status(t, node); s.NodeId != "node-2" || s.Quorum || s.LeaderId != nil {
+		t.Errorf("the status is %+v", s)
+	}
+	zones, err := node.AdminClient().ListZonesWithResponse(t.Context())
+	requireStatus(t, "zones", http.StatusServiceUnavailable, "still loading its state")(zones, err)
+	unchecked, err := node.Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
+	requireStatus(t, "a token", http.StatusServiceUnavailable, "the node cannot check API tokens now")(unchecked, err)
+	early, err := net.Dial("udp", dns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,21 +447,52 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 	}
 	early.SetReadDeadline(time.Now().Add(time.Second))
 	if size, err := early.Read(make([]byte, 512)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("a node that has not loaded its state answers DNS with %d bytes and the error %v", size, err)
+		t.Errorf("it answers DNS with %d bytes and the error %v", size, err)
 	}
 
-	nodes[1].StartUnready()
-	harness.Eventually(t, func() error {
-		zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
-		if err != nil || zones.StatusCode() != http.StatusOK {
-			return fmt.Errorf("with the other node back, zones give %+v, %v", zones, err)
-		}
-		return nil
-	})
-	nodes[0].DNSAddresses = dns
-	if got := resolve(t, nodes[0], "www.home.example."); !slices.Equal(got, want) {
-		t.Errorf("once it has loaded its state, the node answers %q, want %q", got, want)
+	first.StartAgain()
+	node.RequireLogged("node ready")
+	node.DNSAddresses = []string{dns}
+	requireAddress(t, "once it has the state", node, "www.home.example", "192.0.2.1")
+}
+
+func TestJoinedNodeCanBeRemovedAndJoinAgain(t *testing.T) {
+	t.Parallel()
+	first := harness.Start(t, harness.NewClusterConfig(t, "node-1"))
+	if result := harness.RunJoin(t, harness.NewClusterConfig(t, "node-2"), first, first.NewJoinToken().Value); result.Code != 0 {
+		t.Fatalf("joining exited with %d: %s", result.Code, result.Stderr)
 	}
+	if got := listNodes(t, first); len(got) != 2 || got[1].State != client.Joined {
+		t.Fatalf("before the new node starts, the nodes are %+v", got)
+	}
+	response, err := first.AdminClient().RemoveNodeWithResponse(t.Context(), "node-2")
+	requireStatus(t, "removing it", http.StatusNoContent, "")(response, err)
+	if got := listNodes(t, first); len(got) != 1 || got[0].Id != "node-1" {
+		t.Errorf("after the removal, the nodes are %+v", got)
+	}
+	harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), first)
+	if got := listNodes(t, first); len(got) != 2 || got[1].State != client.Active {
+		t.Errorf("after it joined again, the nodes are %+v", got)
+	}
+}
+
+func TestEncryptionKeyIsFixedAfterTheFirstJoinToken(t *testing.T) {
+	t.Parallel()
+	config := harness.NewClusterConfig(t, "node-1")
+	node := harness.Start(t, config)
+	node.NewJoinToken()
+	node.Stop()
+	config.WriteFile(t, "encryption.key", testSecret(9)+"\n")
+	requireRefused := func(when string) {
+		t.Helper()
+		result := harness.Run(t, "", "serve", "-bootstrap", config.Write(t))
+		if result.Code != 1 || !strings.Contains(result.Stderr, "cadastre: encryption_key_file: ") || !strings.Contains(result.Stderr, "certificate authority") {
+			t.Errorf("%s, the node exited with %d: %s", when, result.Code, result.Stderr)
+		}
+	}
+	requireRefused("with cluster.address")
+	config.Unset("cluster.address")
+	requireRefused("without cluster.address")
 }
 
 func TestNodeCanGetAnAddressForOthersLater(t *testing.T) {

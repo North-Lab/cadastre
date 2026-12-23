@@ -1,0 +1,56 @@
+package cluster
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/hashicorp/raft"
+)
+
+// restoreState brings the state to the last change that this node knows was committed,
+// before Raft runs. Raft applies those changes only once there is a leader, and its
+// own option for this, RestoreCommittedLogs, forgets which nodes are in the cluster
+// (in v1.8.0) and hangs on a long log.
+func (n *Node) restoreState(snapshots raft.SnapshotStore) error {
+	taken, err := snapshots.List()
+	if err != nil {
+		return err
+	}
+	var restored uint64
+	committed := n.store.lastCommitted()
+	if len(taken) > 0 {
+		// What is in a snapshot was committed, also if only an older one can be read.
+		committed = max(committed, taken[0].Index)
+		if restored, err = n.restoreNewest(snapshots, taken); err != nil {
+			return err
+		}
+	}
+	var last uint64
+	for index := restored + 1; index <= committed; index++ {
+		var entry raft.Log
+		if err := n.store.GetLog(index, &entry); err != nil {
+			return fmt.Errorf("reading the committed change %d: %w", index, err)
+		}
+		if entry.Type == raft.LogCommand {
+			n.state.Apply(&entry)
+			last = index
+		}
+	}
+	n.state.restoredTo = last
+	return nil
+}
+
+func (n *Node) restoreNewest(snapshots raft.SnapshotStore, taken []*raft.SnapshotMeta) (index uint64, err error) {
+	var failed []error
+	for _, meta := range taken {
+		_, content, err := snapshots.Open(meta.ID)
+		if err == nil {
+			err = n.state.Restore(content)
+		}
+		if err == nil {
+			return meta.Index, nil
+		}
+		failed = append(failed, fmt.Errorf("the snapshot %s: %w", meta.ID, err))
+	}
+	return 0, errors.Join(failed...)
+}

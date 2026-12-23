@@ -119,7 +119,21 @@ Removing a node does not protect against someone who has stolen its disk with th
 
 **Nodes and join tokens have no [owner](#owners),** and OpenTofu does not manage them. The [audit history](#see-who-changed-what) has both.
 
-**Without quorum,** which is when a node reaches too few others, it keeps answering from what it has, and refuses changes with 503. One that starts without quorum waits, and does not answer until it reaches the leader.
+## When nodes fail
+
+**When one of three nodes is lost,** the other two go on. If it was the leader, a change waits a few seconds until they have another one. You need not do anything. When the node comes back, it catches up by itself. An answer of 503 that says that a change may have been made or not is for one that was under way at that moment: read the object, and send the change again if it is not there.
+
+**Without quorum,** which is when a node reaches too few others, it keeps answering from its last known state, and refuses changes with 503. `/v1/status` then has `"quorum": false`, and the log `this node has no quorum`. That is also so after a restart: the node waits 5 seconds for the others, and then answers. Only a node that has just joined, and never had the whole state, waits until it reaches the leader.
+
+While a node is cut off, it does not hear what the others change. So it can give old answers, and accept an API token that was revoked or a session that was ended, until it is back or they expire. Nobody can change anything with them there, only read. If a token has leaked and that matters, stop the node.
+
+**After a split of the network** the larger side goes on, and the smaller one is without quorum. When they are together again, the smaller side gets what it missed. No change that was acknowledged is lost.
+
+**Replace a dead node** while the others run. [Remove it](#run-three-nodes) through one of them, then join a new one with a new token. It can have the same `node.id`, with an empty `data_dir`. Do that soon, because with two nodes left, both are needed for changes.
+
+**A full disk,** which is one with less than 16 MiB free for `data_dir`, stops changes on that node: it answers them with 503 and the reason, and DNS goes on. The other nodes still take changes, so send them there. Once there is room, the node catches up by itself, within about 10 seconds. A node with a full disk does not count for the quorum, so do not stop another one.
+
+**Clocks** that differ do not change any answer from a zone. They do decide when an API token or a session expires, and the times in the [audit history](#see-who-changed-what), so keep them right with NTP.
 
 ## The encryption key
 
@@ -141,7 +155,7 @@ Replace the certificate and key files. New connections use them at once, with no
 curl --user admin https://dns-1.example.com:8443/v1/status
 ```
 
-`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. `/v1/status` leaves out `leader_id` while there is no leader. Every other request without valid credentials answers 401.
+`/v1/health` and `/v1/version` need no credentials. Health is about the node itself: a node without a leader still answers from its last known state, so it is healthy. In `/v1/status`, `quorum` says whether the node reaches a leader, and `leader_id` is left out while it does not. Every other request without valid credentials answers 401.
 
 ## Create an API token
 
@@ -165,7 +179,7 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Expiry.** Every token needs one, in RFC 3339 form. From that time on it answers 401. It stays in the list until you delete it, and `PUT` with a later `expires_at` makes it work again. A new `expires_at` must be in the future.
 
-**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
+**Revoke** a token with `DELETE` on `/v1/api-tokens/TOKEN_ID`. It stops working at once, but on a node that is [cut off](#when-nodes-fail) only when that is back. Only the token's [owner](#owners) can revoke it. If a token has leaked and someone else owns it, take it over, then delete it:
 
 ```sh
 curl --user admin -X POST https://dns-1.example.com:8443/v1/api-tokens/TOKEN_ID/takeover
@@ -905,4 +919,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `cluster listening` gives the address for other nodes, `a node joined the cluster` names a new one, and `a connection to the cluster's port was refused` says why, at most once a minute. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `this node has no quorum` means that it takes no changes, and `this node has a quorum again` follows when it does. `the node cannot catch up with the cluster yet` gives the [reason](#when-nodes-fail) why it starts with its last known state. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens, update keys, logins, the audit history or any setting. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a DNS update was refused` says [why](#let-dns-software-change-records), and `a DNS update failed` that the node could not make changes. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

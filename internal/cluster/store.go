@@ -1,0 +1,188 @@
+package cluster
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/hashicorp/raft"
+	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
+	"go.etcd.io/bbolt"
+	bbolterrors "go.etcd.io/bbolt/errors"
+	"golang.org/x/sys/unix"
+)
+
+// minFree stays free for what a node must still write when it takes no more changes,
+// such as the term of an election.
+const minFree = 16 << 20
+
+// These are Raft's own keys, which it does not export.
+const (
+	termKey          = "CurrentTerm"
+	voteTermKey      = "LastVoteTerm"
+	voteCandidateKey = "LastVoteCand"
+)
+
+var committedKey = []byte("cadastre-committed")
+
+var errNoRoom = fmt.Errorf("%w: the disk with data_dir has less than %d MiB free, so this node takes no changes", ErrUnavailable, minFree>>20)
+
+// store is Raft's log and what Raft must remember. It refuses to promise anything
+// to the other nodes, which is to keep an entry or to have voted, while the disk is
+// too full to go on.
+type store struct {
+	*raftboltdb.BoltStore
+	dataDir string
+	log     *slog.Logger
+	// free returns how much room the disk has.
+	free func(dir string) (uint64, error)
+	mu   sync.Mutex
+	// unsavedTerm is 0 unless the disk had no room for the term.
+	unsavedTerm uint64
+
+	saving    sync.Mutex
+	committed uint64
+}
+
+func openStore(dataDir string, log *slog.Logger) (*store, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	bolt, err := raftboltdb.New(raftboltdb.Options{
+		Path:                    filepath.Join(dataDir, "raft.db"),
+		BoltOptions:             &bbolt.Options{Timeout: lockTimeout},
+		MsgpackUseNewTimeFormat: true,
+	})
+	if errors.Is(err, bbolterrors.ErrTimeout) {
+		return nil, fmt.Errorf("%s is in use by another process", dataDir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := &store{BoltStore: bolt, dataDir: dataDir, log: log, free: freeSpace}
+	if s.committed, err = s.GetUint64(committedKey); err != nil && !errors.Is(err, raftboltdb.ErrKeyNotFound) {
+		return nil, errors.Join(err, bolt.Close())
+	}
+	return s, nil
+}
+
+func freeSpace(dir string) (uint64, error) {
+	var disk unix.Statfs_t
+	if err := unix.Statfs(dir, &disk); err != nil {
+		return 0, err
+	}
+	if disk.Blocks == 0 {
+		// Some file systems without a limit say nothing about their size.
+		return minFree, nil
+	}
+	return uint64(disk.Bavail) * uint64(disk.Bsize), nil
+}
+
+func (s *store) checkRoom() error {
+	free, err := s.free(s.dataDir)
+	if err != nil {
+		return err
+	}
+	if free < minFree {
+		return errNoRoom
+	}
+	return nil
+}
+
+// checkPromise returns an error if this node may not promise anything now. A promise
+// in a term that is not on disk could be broken after a restart.
+func (s *store) checkPromise() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unsavedTerm != 0 {
+		if err := s.BoltStore.SetUint64([]byte(termKey), s.unsavedTerm); err != nil {
+			return err
+		}
+		s.unsavedTerm = 0
+	}
+	return s.checkRoom()
+}
+
+// SetUint64 keeps a term in memory if it cannot be written, because Raft would panic
+// and take this node's answers with it. Until it is written, checkPromise fails.
+func (s *store) SetUint64(key []byte, value uint64) error {
+	switch string(key) {
+	case termKey:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.unsavedTerm = 0
+		if err := s.BoltStore.SetUint64(key, value); err != nil {
+			s.log.Error("the term of an election could not be saved, so this node does not vote or take changes until it can be", "error", err)
+			s.unsavedTerm = value
+		}
+		return nil
+	case voteTermKey:
+		if err := s.checkPromise(); err != nil {
+			return err
+		}
+	}
+	return s.BoltStore.SetUint64(key, value)
+}
+
+func (s *store) Set(key, value []byte) error {
+	if string(key) == voteCandidateKey {
+		if err := s.checkPromise(); err != nil {
+			return err
+		}
+	}
+	return s.BoltStore.Set(key, value)
+}
+
+func (s *store) StoreLog(entry *raft.Log) error { return s.StoreLogs([]*raft.Log{entry}) }
+
+func (s *store) StoreLogs(entries []*raft.Log) error {
+	if err := s.checkPromise(); err != nil {
+		return err
+	}
+	return s.BoltStore.StoreLogs(entries)
+}
+
+// DeleteRange refuses to remove the end of the log while nothing could take its
+// place, because Raft would go on as if it were still there. Removing the start, after
+// a snapshot, makes room.
+func (s *store) DeleteRange(first, last uint64) error {
+	end, err := s.LastIndex()
+	if err != nil {
+		return err
+	}
+	if last >= end {
+		if err := s.checkPromise(); err != nil {
+			return err
+		}
+	}
+	return s.BoltStore.DeleteRange(first, last)
+}
+
+// lastCommitted is 0 until this node has been ready once.
+func (s *store) lastCommitted() uint64 {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	return s.committed
+}
+
+// saveCommitted records the latest committed entry on disk. It takes a function, so
+// that one write serves everyone who waited for the one before. Being a write of its
+// own is safe: an entry is on disk before it can be committed, and never removed from
+// the end of the log after that.
+func (s *store) saveCommitted(latest func() uint64) error {
+	wanted := latest()
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	if wanted <= s.committed {
+		return nil
+	}
+	wanted = latest()
+	if err := s.BoltStore.SetUint64(committedKey, wanted); err != nil {
+		return err
+	}
+	s.committed = wanted
+	return nil
+}

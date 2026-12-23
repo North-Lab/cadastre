@@ -25,16 +25,22 @@ type progress struct {
 	waiting map[*uint64]bool
 	results map[uint64]result
 	moved   chan struct{}
+	// applied has a value after a change that nothing has looked at yet.
+	applied chan struct{}
 }
 
 func newProgress() *progress {
-	return &progress{waiting: map[*uint64]bool{}, results: map[uint64]result{}, moved: make(chan struct{})}
+	return &progress{waiting: map[*uint64]bool{}, results: map[uint64]result{}, moved: make(chan struct{}), applied: make(chan struct{}, 1)}
 }
 
 func (p *progress) record(index uint64, applied result) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.index = index
+	select {
+	case p.applied <- struct{}{}:
+	default:
+	}
 	if len(p.waiting) > 0 {
 		p.results[index] = applied
 		close(p.moved)

@@ -127,7 +127,7 @@ func status(ctx context.Context, stdout io.Writer) error {
 	if node.JSON200 == nil {
 		return refusal(node.HTTPResponse, node.ApplicationproblemJSON503)
 	}
-	leader := "none"
+	leader := "none, because the node has no quorum"
 	if node.JSON200.LeaderId != nil {
 		leader = *node.JSON200.LeaderId
 	}

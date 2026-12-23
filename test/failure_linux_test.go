@@ -1,0 +1,143 @@
+package test
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/harness"
+)
+
+func TestSplitNetworkLosesNoAcknowledgedChange(t *testing.T) {
+	t.Parallel()
+	network := harness.NewNetwork(t)
+	nodes := harness.StartClusterOf(t, network.NewConfig(t, "node-1"), network.NewConfig(t, "node-2"), network.NewConfig(t, "node-3"))
+	zone, token := createEverywhere(t, nodes)
+	reader := createToken(t, nodes[0], "reader", "read-only", inAnHour())
+	waitForSame(t, nodes, func(n *harness.Node) any { tokens, _ := listTokens(t, n); return tokens })
+	alone, others := leaderOf(t, nodes)
+	id := status(t, alone).NodeId
+	changes := startTraffic(t, zone.Id, token.Value, "during", nodes...)
+	changes.waitForMore(t, 10)
+
+	network.CutOff(t, id)
+	harness.Eventually(t, func() error {
+		if s := status(t, alone); s.Quorum {
+			return fmt.Errorf("the status of the node that is cut off is %+v", s)
+		}
+		return nil
+	})
+	changes.waitForMore(t, 10)
+	www := recordSet("www.home.example", "A", 60, "192.0.2.2")
+	var changed bool
+	for _, set := range listRecordSets(t, others[0], zone.Id) {
+		if set.Name == www.Name {
+			requireStatus(t, "a change on the larger side", http.StatusOK, "")(others[0].AdminClient().ReplaceRecordSetWithResponse(t.Context(), zone.Id, set.Id, www))
+			changed = true
+		}
+	}
+	if !changed {
+		t.Fatal("the larger side has no www.home.example")
+	}
+	requireStatus(t, "revoking a token on the larger side", http.StatusNoContent, "")(others[0].AdminClient().DeleteApiTokenWithResponse(t.Context(), reader.Id))
+	requireAddress(t, "on the larger side", others[0], "www.home.example", "192.0.2.2")
+
+	requireAddress(t, "cut off", alone, "www.home.example", "192.0.2.1")
+	requireStatus(t, "a change on the node that is cut off", http.StatusServiceUnavailable, "it has no quorum and takes no changes")(
+		alone.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "alone.example"}))
+	// It cannot know that the token was revoked (ADR 0021).
+	requireStatus(t, "reading with a revoked token on the node that is cut off", http.StatusOK, "")(
+		alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context()))
+
+	network.Reconnect(t, id)
+	harness.Eventually(t, func() error {
+		response, err := alone.Client(harness.WithToken(reader.Value)).ListZonesWithResponse(t.Context())
+		if err != nil || response.StatusCode() != http.StatusUnauthorized {
+			return fmt.Errorf("after the split, the revoked token gives %+v, %v", response, err)
+		}
+		return nil
+	})
+	changes.waitForMore(t, 10)
+	acknowledged := changes.end()
+	requireSameState(t, nodes, zone.Id)
+	requireHeld(t, alone, zone.Id, acknowledged)
+	requireAddress(t, "after the split", alone, "www.home.example", "192.0.2.2")
+	createZone(t, alone, client.ZoneSettings{Name: "together.example"})
+}
+
+const (
+	diskSize   = 48
+	diskIsFull = "the disk with data_dir has less than 16 MiB free"
+)
+
+func TestFullDiskStopsChangesOnlyOnItsNode(t *testing.T) {
+	t.Parallel()
+	for _, leads := range []bool{true, false} {
+		t.Run(fmt.Sprintf("leads=%v", leads), func(t *testing.T) {
+			t.Parallel()
+			var configs []*harness.Config
+			for i := range 3 {
+				config := harness.NewClusterConfig(t, fmt.Sprintf("node-%d", i+1))
+				harness.SmallDisk(t, config, diskSize)
+				configs = append(configs, config)
+			}
+			nodes := harness.StartClusterOf(t, configs...)
+			zone, token := createEverywhere(t, nodes)
+			full, others := leaderOf(t, nodes)
+			if !leads {
+				full, others = others[0], []*harness.Node{full, others[1]}
+			}
+
+			full.FillDisk()
+			requireStatus(t, "a change on the node with the full disk", http.StatusServiceUnavailable, diskIsFull)(
+				full.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "full.example"}))
+			for i, node := range others {
+				createRecordSet(t, node, zone.Id, recordSet(fmt.Sprintf("other-%d.home.example", i), "A", 60, "192.0.2.3"))
+			}
+			requireAddress(t, "with a full disk", full, "www.home.example", "192.0.2.1")
+			// Neither a clean start nor one after a crash needs more room.
+			full.Restart()
+			requireAddress(t, "after a restart with a full disk", full, "www.home.example", "192.0.2.1")
+			full.Kill()
+			full.StartAgain()
+			requireAddress(t, "after a crash with a full disk", full, "www.home.example", "192.0.2.1")
+			changes := startTraffic(t, zone.Id, token.Value, "during", others...)
+			changes.waitForMore(t, 10)
+
+			full.EmptyDisk()
+			changes.waitForMore(t, 10)
+			acknowledged := changes.end()
+			requireSameState(t, nodes, zone.Id)
+			requireHeld(t, full, zone.Id, acknowledged)
+			createZone(t, full, client.ZoneSettings{Name: "room.example"})
+		})
+	}
+}
+
+func TestFullDiskOfASingleNodeKeepsItsAnswers(t *testing.T) {
+	t.Parallel()
+	config := harness.NewConfig(t)
+	harness.SmallDisk(t, config, diskSize)
+	node := harness.Start(t, config)
+	zone, _ := createEverywhere(t, []*harness.Node{node})
+	node.FillDisk()
+	refused := func() {
+		t.Helper()
+		requireStatus(t, "a change with a full disk", http.StatusServiceUnavailable, diskIsFull)(
+			node.AdminClient().CreateZoneWithResponse(t.Context(), client.ZoneSettings{Name: "full.example"}))
+		requireAddress(t, "with a full disk", node, "www.home.example", "192.0.2.1")
+	}
+	refused()
+	node.Kill()
+	node.StartAgain()
+	refused()
+	node.EmptyDisk()
+	harness.Eventually(t, func() error {
+		if s := status(t, node); !s.Quorum {
+			return fmt.Errorf("with room again, the status is %+v", s)
+		}
+		return nil
+	})
+	createRecordSet(t, node, zone.Id, recordSet("room.home.example", "A", 60, "192.0.2.4"))
+}

@@ -1,0 +1,207 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/hashicorp/raft"
+)
+
+// leaderPatience is how long a node expects a leader to appear. An election takes
+// less, unless too few nodes can reach each other.
+const leaderPatience = 5 * time.Second
+
+const leaderPoll = 200 * time.Millisecond
+
+// followLeader keeps track of how long this node has had no leader.
+func (n *Node) followLeader(ctx context.Context) {
+	changes := make(chan raft.Observation, 1)
+	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
+		_, ok := o.Data.(raft.LeaderObservation)
+		return ok
+	})
+	n.raft.RegisterObserver(observer)
+	defer n.raft.DeregisterObserver(observer)
+	ticker := time.NewTicker(leaderPoll)
+	defer ticker.Stop()
+	var reported bool
+	for {
+		if _, leader := n.raft.LeaderWithID(); leader != "" {
+			n.leaderlessSince.Store(nil)
+		} else {
+			n.leaderlessSince.CompareAndSwap(nil, new(time.Now()))
+		}
+		switch missing := n.leaderless() >= leaderPatience; {
+		case missing && !reported:
+			n.log.Warn("this node has no quorum: it reaches no leader, so it takes no changes")
+			reported = true
+		case n.leaderless() == 0 && reported:
+			n.log.Info("this node has a quorum again")
+			reported = false
+		}
+		select {
+		case <-changes:
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// leaderless returns for how long this node has had no leader, and 0 if it has one.
+func (n *Node) leaderless() time.Duration {
+	since := n.leaderlessSince.Load()
+	if since == nil {
+		return 0
+	}
+	return max(time.Since(*since), 1)
+}
+
+// WaitUntilReady returns once the node may answer. That is when it has applied every
+// change that was committed before it started, or when it cannot get that far, because
+// no leader appears or its disk is full. It then has the last state that it knows was
+// committed, and catches up in the background as soon as it can (ADR 0021).
+// A node that cannot read one of the changes never becomes ready, and gets an
+// error, and so does one that cannot decrypt a secret or was removed.
+func (n *Node) WaitUntilReady(ctx context.Context) error {
+	loading, stop := context.WithCancel(n.running)
+	loaded := make(chan error, 1)
+	n.background.Go(func() {
+		defer stop()
+		loaded <- n.loadAll(loading)
+	})
+	started := time.Now()
+	ticker := time.NewTicker(leaderPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-loaded:
+			if err != nil {
+				return err
+			}
+			return n.becomeReady()
+		case <-ctx.Done():
+			stop()
+			<-loaded
+			return ctx.Err()
+		case <-ticker.C:
+		}
+		var reason error
+		if n.leaderless() >= leaderPatience {
+			reason = errNoLeader
+		} else if time.Since(started) >= leaderPatience {
+			reason = n.store.checkRoom()
+		}
+		if reason == nil || !n.hasLastState() {
+			continue
+		}
+		if err := n.becomeReady(); err != nil {
+			stop()
+			<-loaded
+			return err
+		}
+		n.log.Warn("the node cannot catch up with the cluster yet, and answers from its last known state", "reason", reason)
+		return nil
+	}
+}
+
+func (n *Node) becomeReady() error {
+	if err := n.state.unreadable(); err != nil {
+		return err
+	}
+	if err := n.checkSecrets(); err != nil {
+		return err
+	}
+	n.ready.Store(true)
+	n.saveCommitted()
+	return nil
+}
+
+// hasLastState reports whether this node was ready before, so that restoreState has
+// brought back a state from which it may answer. Another one may have half of the zones.
+func (n *Node) hasLastState() bool { return n.store.lastCommitted() > 0 }
+
+// loadAll returns once the state has every change from before the start. Raft names a
+// leader earlier than that, while the changes on disk are still missing from the
+// state. Any other node asks the leader how far it has to come, because it cannot
+// know that itself (ADR 0002).
+func (n *Node) loadAll(ctx context.Context) error {
+	changes := make(chan raft.Observation, 1)
+	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
+		_, ok := o.Data.(raft.LeaderObservation)
+		return ok
+	})
+	n.raft.RegisterObserver(observer)
+	defer n.raft.DeregisterObserver(observer)
+	var last string
+	for {
+		err := n.load(ctx)
+		if unreadable := n.state.unreadable(); unreadable != nil {
+			return unreadable
+		}
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrRemoved) || n.isRemoved() {
+			return ErrRemoved
+		}
+		if text := err.Error(); text != last && ctx.Err() == nil && !errors.Is(err, errNoLeader) {
+			n.log.Warn("the node cannot load its state yet, and tries again", "error", err)
+			last = text
+		}
+		var again <-chan time.Time
+		if n.link != nil {
+			again = time.After(retryInterval)
+		}
+		select {
+		case <-changes:
+		case <-again:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// load returns once the state has every change that is committed now.
+func (n *Node) load(ctx context.Context) error {
+	if n.raft.State() == raft.Leader {
+		if err := n.raft.Barrier(0).Error(); err != nil {
+			return err
+		}
+		return n.announceAddress()
+	}
+	if n.link == nil {
+		return errNoLeader
+	}
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	return n.catchUp(ctx)
+}
+
+// followCommitted records on disk what others have committed.
+func (n *Node) followCommitted(ctx context.Context) {
+	for {
+		select {
+		case <-n.state.progress.applied:
+			if n.ready.Load() {
+				n.saveCommitted()
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// saveCommitted records how far the log is committed, so that this node can answer
+// from that state if it starts without a quorum. If that fails, such a start only
+// knows an older state.
+func (n *Node) saveCommitted() {
+	err := n.store.saveCommitted(func() uint64 {
+		applied, _ := n.state.progress.now()
+		return max(applied, n.raft.AppliedIndex())
+	})
+	if failed := err != nil; n.saveFailed.Swap(failed) != failed && failed {
+		n.log.Error("the node could not record which changes are committed, so without a quorum it would start from an older state", "error", err)
+	}
+}

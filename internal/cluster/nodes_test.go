@@ -21,11 +21,7 @@ import (
 
 func openLeader(t *testing.T) *Node {
 	t.Helper()
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return openReachable(t, t.TempDir(), "node-1", secrets)
+	return openReachable(t, t.TempDir(), "node-1", newSecrets(t, 1))
 }
 
 func openJoined(t *testing.T, leader *Node, id string, secrets *sealed.Box) *Node {
@@ -44,10 +40,7 @@ func openJoined(t *testing.T, leader *Node, id string, secrets *sealed.Box) *Nod
 // Either removal alone leaves a quorum of the nodes that run, and both do not.
 func TestConcurrentRemovalsLeaveAQuorum(t *testing.T) {
 	t.Parallel()
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	secrets := newSecrets(t, 1)
 	leader := openReachable(t, t.TempDir(), "node-1", secrets)
 	openJoined(t, leader, "node-2", secrets)
 	openJoined(t, leader, "node-3", secrets)
@@ -121,10 +114,7 @@ func TestNodeThatIsNotOnTheRosterCannotTakePart(t *testing.T) {
 // the certificate, which is still good.
 func TestRemovedNodeCannotSendRequests(t *testing.T) {
 	t.Parallel()
-	secrets, err := sealed.NewBox(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	secrets := newSecrets(t, 1)
 	leader := openReachable(t, t.TempDir(), "node-1", secrets)
 	node := openJoined(t, leader, "node-2", secrets)
 	change, err := json.Marshal(logEntry{Origin: origin, Time: time.Now(), Login: &login{}})
@@ -132,8 +122,6 @@ func TestRemovedNodeCannotSendRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	send := func(path string, in any) error {
-		// Each request needs a new connection, and so a check of the certificate.
-		node.requester.CloseIdleConnections()
 		_, err := post[committed](t.Context(), node.requester, leader.link.Address(), path, in)
 		return err
 	}

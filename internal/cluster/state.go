@@ -44,6 +44,9 @@ type replicatedState struct {
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
 	progress   *progress
+	// restoredTo is the last change that the state had before Raft ran, and 0 once Raft
+	// has come that far too.
+	restoredTo uint64
 	// nodesChanged is called after each change to the nodes. It can be nil.
 	nodesChanged func()
 }
@@ -106,6 +109,12 @@ type snapshot struct {
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
+	if log.Index <= s.restoredTo {
+		if log.Index == s.restoredTo {
+			s.restoredTo = 0
+		}
+		return result{err: errUnseen}
+	}
 	applied := s.applyLog(log)
 	s.progress.record(log.Index, applied)
 	return applied
@@ -268,6 +277,10 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	if err := s.unreadable(); err != nil {
 		return nil, err
 	}
+	if s.restoredTo != 0 {
+		// Raft would label it with an earlier change, and later apply some twice.
+		return nil, errors.New("Raft has not yet come to the last change that the state has")
+	}
 	return s.current(), nil
 }
 
@@ -322,6 +335,7 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	replaceNodes()
 	s.audit.Restore(saved.Audit)
 	s.fault.Store(nil)
+	s.restoredTo = 0
 	s.reportNodes()
 	return nil
 }

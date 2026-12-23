@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 
 	"github.com/hashicorp/raft"
@@ -52,7 +53,7 @@ func Join(ctx context.Context, options JoinOptions) error {
 	if err != nil {
 		return err
 	}
-	store, err := openStore(options.DataDir)
+	store, err := openStore(options.DataDir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return err
 	}
@@ -74,7 +75,6 @@ func Join(ctx context.Context, options JoinOptions) error {
 	requester := newRequester(func(ctx context.Context, address string) (net.Conn, error) {
 		return link.DialToJoin(ctx, address, fingerprint)
 	})
-	defer requester.CloseIdleConnections()
 	joined, err := post[joinAnswer](ctx, requester, options.Address, joinPath, joinRequest{
 		Token: options.Token, NodeID: options.ID, Proof: options.Secrets.Seal(joinProof, []byte(options.Token)),
 	})

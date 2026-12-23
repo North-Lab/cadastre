@@ -1258,6 +1258,9 @@ type Status struct {
 
 	// Nodes Every node in the cluster.
 	Nodes []NodeStatus `json:"nodes"`
+
+	// Quorum Whether the node reaches a leader. Without one it answers from its last known state, and takes no changes.
+	Quorum bool `json:"quorum"`
 }
 
 // UpdateKey defines model for UpdateKey.

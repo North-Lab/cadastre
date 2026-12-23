@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -61,9 +62,15 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
+	return run(t, stdin, nil, args...)
+}
+
+func run(t testing.TB, stdin string, prefix []string, args ...string) Result {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	command := slices.Concat(prefix, []string{binaryPath}, args)
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -101,6 +108,21 @@ type Node struct {
 // output includes the node's log.
 func Start(t testing.TB, config *Config) *Node {
 	t.Helper()
+	n := newNode(t, config)
+	n.start()
+	return n
+}
+
+// StartUnready runs a node and returns once its API listens.
+func StartUnready(t testing.TB, config *Config) *Node {
+	t.Helper()
+	n := newNode(t, config)
+	n.StartUnready()
+	return n
+}
+
+func newNode(t testing.TB, config *Config) *Node {
+	t.Helper()
 	n := &Node{t: t, Config: config}
 	t.Cleanup(func() {
 		n.kill()
@@ -108,11 +130,16 @@ func Start(t testing.TB, config *Config) *Node {
 			t.Logf("log of node %s:\n%s", config.Path(""), n.log.String())
 		}
 	})
-	n.start()
 	return n
 }
 
 func (n *Node) start() { n.startUntil("node ready") }
+
+// StartAgain starts a stopped node and returns once it is ready.
+func (n *Node) StartAgain() {
+	n.t.Helper()
+	n.start()
+}
 
 // StartUnready starts a stopped node again and returns once its API listens.
 func (n *Node) StartUnready() {
@@ -122,7 +149,8 @@ func (n *Node) StartUnready() {
 
 func (n *Node) startUntil(message string) {
 	n.t.Helper()
-	n.cmd = Command("serve", "-bootstrap", n.Config.Write(n.t))
+	command := slices.Concat(n.Config.Prefix, []string{binaryPath, "serve", "-bootstrap", n.Config.Write(n.t)})
+	n.cmd = exec.Command(command[0], command[1:]...)
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
@@ -239,7 +267,8 @@ func (n *Node) StopAndReadLog() string {
 
 func (n *Node) URL() string { return "https://" + n.Address }
 
-// HTTPClient trusts the certificate the node's bootstrap file names now, and
+// HTTPClient trusts the certificate the node's bootstrap file names now, which is for
+// 127.0.0.1 wherever the node listens, and
 // opens a new connection for every request.
 func (n *Node) HTTPClient() *http.Client {
 	n.t.Helper()
@@ -253,7 +282,7 @@ func (n *Node) HTTPClient() *http.Client {
 	}
 	return &http.Client{
 		Timeout:   deadline,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}, DisableKeepAlives: true},
 	}
 }
 
