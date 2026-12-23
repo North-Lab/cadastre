@@ -1,7 +1,7 @@
 // Package settings holds which upstreams a cluster asks for names it does not
-// hold, and which clients may ask it anything. It is part of the replicated
-// state, so the same changes in the same order give the same settings on every
-// node.
+// hold, which clients may ask it anything, and how much audit history it keeps.
+// It is part of the replicated state, so the same changes in the same order give
+// the same settings on every node.
 package settings
 
 import (
@@ -30,6 +30,9 @@ type Upstream struct {
 	Owner owners.Owner `json:"owner,omitzero"`
 }
 
+// ClientAccessID is the ID of the only client access there is.
+const ClientAccessID = "client-access"
+
 func (Upstream) Kind() string              { return "upstream" }
 func (u Upstream) Keys() (id, name string) { return u.ID, u.Name }
 func (u Upstream) OwnedBy() owners.Owner   { return u.Owner }
@@ -51,6 +54,15 @@ type ClientAccess struct {
 	Owner owners.Owner `json:"owner,omitzero"`
 }
 
+func (a ClientAccess) owner() owners.Owner { return a.Owner }
+
+func (a ClientAccess) ownedBy(owner owners.Owner) ClientAccess {
+	a.Owner = owner
+	return a
+}
+
+func defaultClientAccess() ClientAccess { return ClientAccess{AllowedRanges: defaultAllowedRanges()} }
+
 // defaultAllowedRanges are the private, loopback, link-local and Tailscale
 // addresses (ADR 0007).
 func defaultAllowedRanges() []string {
@@ -67,6 +79,7 @@ type Reader interface {
 	Upstreams() []Upstream
 	Upstream(id string) (Upstream, error)
 	ClientAccess() ClientAccess
+	AuditRetention() AuditRetention
 	Servers() []wire.Server
 	Allows(client netip.Addr) bool
 }
@@ -77,14 +90,20 @@ type Store struct {
 	// upstreams are in the order of their names.
 	upstreams objects.Collection[Upstream]
 	servers   []wire.Server
-	// access is nil while the defaults apply.
-	access  *ClientAccess
-	allowed []netip.Prefix
+	access    singleton[ClientAccess]
+	// allowed are the ranges of access. Only changeAccess changes them.
+	allowed   []netip.Prefix
+	retention singleton[AuditRetention]
 }
 
 func NewStore() *Store {
-	s := &Store{}
-	s.resetClientAccess()
+	s := &Store{
+		access:    singleton[ClientAccess]{name: "client access", defaults: defaultClientAccess},
+		retention: singleton[AuditRetention]{name: "audit retention", defaults: defaultAuditRetention},
+	}
+	if err := s.changeAccess(func(*singleton[ClientAccess]) error { return nil }); err != nil {
+		panic(err)
+	}
 	return s
 }
 
@@ -103,10 +122,7 @@ func (s *Store) Upstream(id string) (Upstream, error) {
 func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.access == nil {
-		return ClientAccess{AllowedRanges: defaultAllowedRanges()}
-	}
-	return *s.access
+	return s.access.get()
 }
 
 // Servers returns the upstreams to ask, in their order. While there is an
@@ -127,14 +143,15 @@ func (s *Store) Allows(client netip.Addr) bool {
 }
 
 type Snapshot struct {
-	Upstreams    []Upstream    `json:"upstreams"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Upstreams      []Upstream      `json:"upstreams"`
+	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
 }
 
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return Snapshot{append([]Upstream{}, s.upstreams...), s.access}
+	return Snapshot{append([]Upstream{}, s.upstreams...), s.access.set, s.retention.set}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
@@ -150,8 +167,13 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.createAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
+		}
+	}
+	if snapshot.AuditRetention != nil {
+		if _, err := restored.retention.create(*snapshot.AuditRetention); err != nil {
+			return nil, fmt.Errorf("audit retention: %w", err)
 		}
 	}
 	return func() {
@@ -159,6 +181,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		defer s.mu.Unlock()
 		s.upstreams, s.servers = restored.upstreams, restored.servers
 		s.access, s.allowed = restored.access, restored.allowed
+		s.retention = restored.retention
 	}, nil
 }
 

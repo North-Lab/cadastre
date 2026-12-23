@@ -29,15 +29,21 @@ const (
 	ReplaceClientAccess  Operation = "replace-client-access"
 	ResetClientAccess    Operation = "reset-client-access"
 	TakeOverClientAccess Operation = "take-over-client-access"
+
+	CreateAuditRetention   Operation = "create-audit-retention"
+	ReplaceAuditRetention  Operation = "replace-audit-retention"
+	ResetAuditRetention    Operation = "reset-audit-retention"
+	TakeOverAuditRetention Operation = "take-over-audit-retention"
 )
 
 // Change is one change to the settings. It is stored in the Raft log, so a node
 // must be able to read what an older version wrote. The writer chooses the ID
 // of a new object, because every node must give it the same one.
 type Change struct {
-	Operation    Operation     `json:"operation"`
-	Upstream     *Upstream     `json:"upstream,omitempty"`
-	ClientAccess *ClientAccess `json:"client_access,omitempty"`
+	Operation      Operation       `json:"operation"`
+	Upstream       *Upstream       `json:"upstream,omitempty"`
+	ClientAccess   *ClientAccess   `json:"client_access,omitempty"`
+	AuditRetention *AuditRetention `json:"audit_retention,omitempty"`
 }
 
 // Check finds the mistakes that do not depend on what the store holds.
@@ -50,6 +56,8 @@ func (c Change) Check() error {
 		return c.Upstream.Check()
 	case CreateClientAccess, ReplaceClientAccess:
 		return c.ClientAccess.Check()
+	case CreateAuditRetention, ReplaceAuditRetention:
+		return c.AuditRetention.Check()
 	}
 	return nil
 }
@@ -62,7 +70,9 @@ func (c Change) checkForm() error {
 		hasObject = c.Upstream != nil
 	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
-	case ResetClientAccess, TakeOverClientAccess:
+	case CreateAuditRetention, ReplaceAuditRetention:
+		hasObject = c.AuditRetention != nil
+	case ResetClientAccess, TakeOverClientAccess, ResetAuditRetention, TakeOverAuditRetention:
 	default:
 		return unknownChange(c.Operation)
 	}
@@ -95,6 +105,9 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	ofAccess := func(a ClientAccess, err error) (Change, error) {
 		return Change{Operation: c.Operation, ClientAccess: &a}, err
 	}
+	ofRetention := func(r AuditRetention, err error) (Change, error) {
+		return Change{Operation: c.Operation, AuditRetention: &r}, err
+	}
 	switch c.Operation {
 	case CreateUpstream:
 		return ofUpstream(s.createUpstream(writer, *c.Upstream))
@@ -105,25 +118,24 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	case DeleteUpstream:
 		return Change{Operation: c.Operation}, s.deleteUpstream(writer, c.Upstream.ID)
 	case CreateClientAccess:
-		return ofAccess(s.createClientAccess(c.ClientAccess.ownedBy(writer)))
+		return ofAccess(s.createAccess(c.ClientAccess.ownedBy(writer)))
 	case ReplaceClientAccess:
-		return ofAccess(s.replaceClientAccess(writer, *c.ClientAccess))
+		return ofAccess(s.replaceAccess(c.ClientAccess.ownedBy(writer)))
 	case TakeOverClientAccess:
-		return ofAccess(s.takeOverClientAccess(writer))
+		return ofAccess(s.access.takeOver(writer))
 	case ResetClientAccess:
-		if err := s.checkClientAccessWriter(writer); err != nil {
-			return Change{}, err
-		}
-		s.resetClientAccess()
-		return Change{Operation: c.Operation}, nil
+		return Change{Operation: c.Operation}, s.resetAccess(writer)
+	case CreateAuditRetention:
+		return ofRetention(s.retention.create(c.AuditRetention.ownedBy(writer)))
+	case ReplaceAuditRetention:
+		return ofRetention(s.retention.replace(c.AuditRetention.ownedBy(writer)))
+	case TakeOverAuditRetention:
+		return ofRetention(s.retention.takeOver(writer))
+	case ResetAuditRetention:
+		return Change{Operation: c.Operation}, s.retention.reset(writer)
 	default:
 		return Change{}, unknownChange(c.Operation)
 	}
-}
-
-func (a ClientAccess) ownedBy(owner owners.Owner) ClientAccess {
-	a.Owner = owner
-	return a
 }
 
 func (s *Store) createUpstream(writer owners.Owner, wanted Upstream) (Upstream, error) {
@@ -153,61 +165,55 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 	return nil
 }
 
-// createClientAccess refuses even the ranges that are already set, because
-// client access has no ID that tells the writer whether it set them.
-func (s *Store) createClientAccess(wanted ClientAccess) (ClientAccess, error) {
-	if s.access != nil {
-		return ClientAccess{}, problem.New(problem.Conflict, "", fmt.Sprintf("client access is already set and belongs to %s, so the defaults no longer apply", s.access.Owner))
-	}
-	return s.setClientAccess(wanted)
-}
-
-func (s *Store) replaceClientAccess(writer owners.Owner, wanted ClientAccess) (ClientAccess, error) {
-	if err := s.checkClientAccessWriter(writer); err != nil {
-		return ClientAccess{}, err
-	}
-	return s.setClientAccess(wanted.ownedBy(writer))
-}
-
-// checkClientAccessWriter lets anyone replace the defaults, which have no owner.
-func (s *Store) checkClientAccessWriter(writer owners.Owner) error {
-	if s.access == nil {
-		return nil
-	}
-	return s.access.Owner.Check("client access", writer)
-}
-
-func (s *Store) takeOverClientAccess(writer owners.Owner) (ClientAccess, error) {
-	if s.access == nil {
-		return ClientAccess{}, problem.New(problem.NotFound, "", "client access has its defaults, which belong to nobody; set it to own it")
-	}
-	taken := s.access.ownedBy(writer)
-	s.access = &taken
-	return taken, nil
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) (upstreams []Upstream, access, retention bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.upstreams.OwnedBy(owner), s.access.isOwnedBy(owner), s.retention.isOwnedBy(owner)
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.upstreams = s.upstreams.RenameOwner(from, to)
-	if s.access != nil && s.access.Owner == from {
-		renamed := s.access.ownedBy(to)
-		s.access = &renamed
-	}
+	s.access.renameOwner(from, to)
+	s.retention.renameOwner(from, to)
 }
 
-func (s *Store) setClientAccess(wanted ClientAccess) (ClientAccess, error) {
-	allowed, err := parseRanges(wanted.AllowedRanges)
+func (s *Store) createAccess(wanted ClientAccess) (created ClientAccess, err error) {
+	err = s.changeAccess(func(access *singleton[ClientAccess]) error {
+		created, err = access.create(wanted)
+		return err
+	})
+	return created, err
+}
+
+func (s *Store) replaceAccess(wanted ClientAccess) (replaced ClientAccess, err error) {
+	err = s.changeAccess(func(access *singleton[ClientAccess]) error {
+		replaced, err = access.replace(wanted)
+		return err
+	})
+	return replaced, err
+}
+
+func (s *Store) resetAccess(writer owners.Owner) error {
+	return s.changeAccess(func(access *singleton[ClientAccess]) error { return access.reset(writer) })
+}
+
+// changeAccess is for every change of the ranges. It keeps allowed the same as
+// them, and changes nothing if either cannot be done.
+func (s *Store) changeAccess(change func(*singleton[ClientAccess]) error) error {
+	access := s.access
+	if err := change(&access); err != nil {
+		return err
+	}
+	allowed, err := parseRanges(access.get().AllowedRanges)
 	if err != nil {
-		return ClientAccess{}, err
+		// Only the text, because wrapping a *problem.Problem would make this a refusal.
+		return errors.New("reading the ranges of client access: " + err.Error())
 	}
-	s.access, s.allowed = &wanted, allowed
-	return wanted, nil
-}
-
-func (s *Store) resetClientAccess() {
-	s.access = nil
-	s.allowed, _ = parseRanges(defaultAllowedRanges())
+	s.access, s.allowed = access, allowed
+	return nil
 }
 
 func invalid(field string, err error) error {

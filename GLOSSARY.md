@@ -74,6 +74,22 @@ _Avoid_: source, manager, creator
 An explicit, audited act that makes a different writer an object's **Owner**.
 _Avoid_: override, force
 
+**Audit history**:
+Who changed what in the **Replicated state**, when, by which **Route**, and what it was before.
+_Avoid_: audit log, changelog, event log
+
+**Route**:
+The way a change reached Cadastre, such as the API or a DNS update.
+_Avoid_: channel, source, path
+
+**Audit entry**:
+One thing that happened to one object, as the **Audit history** keeps it. It is never changed, and never holds a secret.
+_Avoid_: event, log line
+
+**Audit retention**:
+How long, and in how much space, the **Cluster** keeps its **Audit history**.
+_Avoid_: expiry, rotation
+
 **Update key**:
 A TSIG key that signs DNS updates and zone transfers, limited to certain zones, names and record types.
 _Avoid_: DDNS key, TSIG secret

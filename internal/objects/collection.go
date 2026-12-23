@@ -143,6 +143,16 @@ func (c Collection[T]) Delete(writer owners.Owner, id string) (Collection[T], er
 	return slices.Delete(slices.Clone(c), i, i+1), nil
 }
 
+// OwnedBy lists what RenameOwner would change.
+func (c Collection[T]) OwnedBy(owner owners.Owner) (owned []T) {
+	for _, one := range c {
+		if one.OwnedBy() == owner {
+			owned = append(owned, one)
+		}
+	}
+	return owned
+}
+
 func (c Collection[T]) RenameOwner(from, to owners.Owner) Collection[T] {
 	changed := slices.Clone(c)
 	for i := range changed {

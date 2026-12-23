@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -132,8 +131,8 @@ func (r *identityProviderResource) takeOver(ctx context.Context) request {
 
 func (r *identityProviderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "The identity provider was not imported"
-	if req.ID != identityProviderID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", identityProviderID, req.ID))
+	if err := checkSettingID(identityProviderID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	found, err := call[client.IdentityProvider](r.api.GetIdentityProvider(ctx))

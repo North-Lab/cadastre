@@ -86,3 +86,10 @@ func hintedSingletonImport(err error, id string) error {
 	}
 	return fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, id)
 }
+
+func checkSettingID(id, wanted string) error {
+	if wanted != id {
+		return fmt.Errorf("there is only one, with the ID %s, not %q", id, wanted)
+	}
+	return nil
+}

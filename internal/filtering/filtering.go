@@ -48,6 +48,9 @@ func (p Policy) WithOwner(owner owners.Owner) Policy {
 	return p
 }
 
+// DefaultPolicyID is the ID of the only default policy there is.
+const DefaultPolicyID = "default-filtering-policy"
+
 // DefaultPolicy says which policy the clients in no group have.
 type DefaultPolicy struct {
 	PolicyID string       `json:"filtering_policy_id"`
