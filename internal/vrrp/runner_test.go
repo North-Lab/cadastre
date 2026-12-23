@@ -113,10 +113,9 @@ type testNode struct {
 	store *virtualips.Store
 	wire  *wire
 
-	mu     sync.Mutex
-	silent bool
-	fault  error
-	// serveFault is why this node cannot answer on the virtual IP.
+	mu         sync.Mutex
+	silent     bool
+	fault      error
 	serveFault error
 }
 
@@ -354,7 +353,7 @@ func TestNodeThatCannotAnswerOnTheAddressLeavesItToAnother(t *testing.T) {
 		requireStates(t, "later", first, second, Ready, Holding)
 		first.failToServe(nil)
 		time.Sleep(time.Minute)
-		requireStates(t, "after the port was free for long enough", first, second, Holding, Ready)
+		requireStates(t, "after the wait, with the port free", first, second, Holding, Ready)
 	})
 }
 

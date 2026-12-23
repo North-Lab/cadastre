@@ -24,9 +24,8 @@ const (
 	// known is a name in the zone of every site, and knownAddress its only address.
 	known        = "www.home.example."
 	knownAddress = "192.0.2.80"
-	// held4 and able4 are the metrics of the virtual IP with the address virtual4.
-	held4 = `cadastre_virtual_ip_held{virtual_ip="lan-` + virtual4 + `"}`
-	able4 = `cadastre_virtual_ip_able{virtual_ip="lan-` + virtual4 + `"}`
+	held4        = `cadastre_virtual_ip_held{virtual_ip="lan-` + virtual4 + `"}`
+	able4        = `cadastre_virtual_ip_able{virtual_ip="lan-` + virtual4 + `"}`
 	// failover is what the Spec allows.
 	failover = 3 * time.Second
 	// settled is long enough for an election, and to notice that nothing moves.

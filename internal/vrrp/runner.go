@@ -361,24 +361,25 @@ func (r *runner) listen(ctx context.Context, port electionPort, v virtualips.Vir
 		if err != nil {
 			return fmt.Errorf("listening for VRRP: %w", err)
 		}
-		a, concerned, err := r.examine(packet, source, destination, v)
-		if err != nil && r.ignored.Allows(time.Now()) {
-			r.log().Warn("ignored a VRRP packet", "from", source, "error", err)
-		}
-		if err != nil || !concerned {
-			continue
-		}
-		select {
-		case to <- heard{a, source}:
-		case <-ctx.Done():
-			return ctx.Err()
+		a, relevant, err := r.examine(packet, source, destination, v)
+		switch {
+		case err != nil:
+			if r.ignored.Allows(time.Now()) {
+				r.log().Warn("ignored a VRRP packet", "from", source, "error", err)
+			}
+		case relevant:
+			select {
+			case to <- heard{a, source}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }
 
 // examine reports whether a packet is about this virtual IP. It fails for one that should
 // not be on the network.
-func (r *runner) examine(packet []byte, source, destination netip.Addr, v virtualips.VirtualIP) (a advertisement, concerned bool, err error) {
+func (r *runner) examine(packet []byte, source, destination netip.Addr, v virtualips.VirtualIP) (a advertisement, relevant bool, err error) {
 	a, err = decode(packet, source, destination)
 	if err != nil {
 		return a, false, err

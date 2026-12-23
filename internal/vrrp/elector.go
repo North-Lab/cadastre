@@ -60,7 +60,6 @@ const (
 	dropAddress
 )
 
-// candidate is what a node brings to an election.
 type candidate struct {
 	self          netip.Addr
 	priority      uint8
