@@ -5,7 +5,7 @@ project: cadastre
 date: 2026-12-23
 status: accepted
 tags: [clustering, raft, tls, security]
-related: ["#22", "#23", "#25", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0006-iac-native", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state"]
+related: ["#22", "#23", "#25", "#54", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0006-iac-native", "cadastre/adr/0013-an-owner-is-a-kind-and-a-name", "cadastre/adr/0016-audit-entries-are-made-by-applying-a-change", "cadastre/adr/0017-dns-updates-are-decided-in-the-replicated-state"]
 supersedes: []
 ---
 
@@ -36,7 +36,7 @@ Nodes talk to each other on one port, `cluster.address`, over TLS 1.3. The clien
 ## Consequences
 
 - Whoever has a node's `data_dir` and its encryption key can make a certificate for any node. Removing a node keeps an honest one out, not a stolen one. After a theft, build a new cluster with another encryption key.
-- A cluster that has had a join token cannot change its encryption key. A command for it can come later.
+- A cluster that has had a join token cannot change its encryption key. A command for it can come later (#54).
 - Clocks may differ by a month before nodes refuse each other's certificates.
 - A version from before this one stops at the first join token (ADR 0002). It could not join, so none can be among several nodes.
 - A node that cannot read a snapshot from its leader stops its state, as at a change that it cannot read (ADR 0002).

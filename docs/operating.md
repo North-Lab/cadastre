@@ -73,20 +73,21 @@ Three nodes keep taking changes when one of them is lost. Two are no safer than 
    ```
 
 2. On the new machine, write a [bootstrap file](#the-bootstrap-file) with its own `node.id`, addresses and `cluster.address`. Copy the encryption key from the first node: it must be the same on all of them. The certificate can differ, and so can the emergency admin's password. Do not run `cadastre serve` yet, because that would make a cluster of its own.
-3. Create a join token on a node of the cluster. It works once, for an hour, or for as many minutes as `valid_minutes` says, up to 1440:
+3. Check that you have a safe copy of the encryption key. Once the cluster has made its first join token, this key [cannot be changed](#the-encryption-key), and without it no node can start again.
+4. Create a join token on a node of the cluster. It works once, for an hour, or for as many minutes as `valid_minutes` says, up to 1440:
 
    ```sh
    curl --user admin --json '{}' https://dns-1.example.com:8443/v1/join-tokens
    ```
 
-4. On the new machine, join through the `cluster.address` of any node. The command asks for the token, or reads it from a pipe. It needs no DNS. Run it as the user that the service runs as, because it writes to `data_dir`:
+5. On the new machine, join through the `cluster.address` of any node. The command asks for the token, or reads it from a pipe. It needs no DNS. Run it as the user that the service runs as, because it writes to `data_dir`:
 
    ```sh
    cadastre join 192.0.2.1:8444
    cadastre serve
    ```
 
-The new node answers DNS once it has everything that the cluster has. Repeat steps 2 to 4 for the third node. To see all of them:
+The new node answers DNS once it has everything that the cluster has. Repeat steps 2, 4 and 5 for the third node. To see all of them:
 
 ```sh
 curl --user admin https://dns-1.example.com:8443/v1/nodes
