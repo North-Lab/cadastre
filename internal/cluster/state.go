@@ -5,13 +5,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"sync/atomic"
 
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
-type replicatedState struct{ zones *zones.Store }
+// replicatedState stops at the first committed change that it cannot read, such
+// as one from a newer version. Going on without it would give this node other
+// zones than the rest of the cluster.
+type replicatedState struct {
+	zones *zones.Store
+	log   *slog.Logger
+	fault atomic.Pointer[error]
+}
+
+// unreadable returns why the state stopped, or nil.
+func (s *replicatedState) unreadable() error {
+	if fault := s.fault.Load(); fault != nil {
+		return *fault
+	}
+	return nil
+}
 
 // logEntry is one change to the replicated state. Exactly one field is set.
 type logEntry struct {
@@ -28,18 +45,36 @@ type snapshot struct {
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
-	var entry logEntry
-	if err := json.Unmarshal(log.Data, &entry); err != nil {
-		return result{err: fmt.Errorf("log entry %d: %w", log.Index, err)}
+	if err := s.unreadable(); err != nil {
+		return result{err: fmt.Errorf("%w: %w", ErrUnavailable, err)}
 	}
-	if entry.Zones == nil {
-		return result{err: fmt.Errorf("log entry %d has an unknown kind of change", log.Index)}
+	change, err := s.apply(log.Data)
+	var refusal *zones.Problem
+	if err != nil && !errors.As(err, &refusal) {
+		err = fmt.Errorf("this version of Cadastre cannot read the committed change %d: %w", log.Index, err)
+		s.fault.Store(&err)
+		s.log.Error("the replicated state stopped", "error", err)
 	}
-	change, err := s.zones.Apply(*entry.Zones)
 	return result{change, err}
 }
 
+func (s *replicatedState) apply(data []byte) (zones.Change, error) {
+	var entry logEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return zones.Change{}, err
+	}
+	if entry.Zones == nil {
+		return zones.Change{}, errors.New("unknown kind of change")
+	}
+	return s.zones.Apply(*entry.Zones)
+}
+
+// Snapshot fails once the state has stopped, because Raft would then delete the
+// log entries that a version able to read them still needs.
 func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
+	if err := s.unreadable(); err != nil {
+		return nil, err
+	}
 	return snapshot{s.zones.Snapshot()}, nil
 }
 
@@ -49,7 +84,11 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	if err := json.NewDecoder(from).Decode(&saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
-	return s.zones.Restore(saved.Zones)
+	if err := s.zones.Restore(saved.Zones); err != nil {
+		return err
+	}
+	s.fault.Store(nil)
+	return nil
 }
 
 func (s snapshot) Persist(sink raft.SnapshotSink) error {

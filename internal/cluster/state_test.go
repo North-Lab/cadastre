@@ -15,6 +15,10 @@ import (
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
+func newState() *replicatedState {
+	return &replicatedState{zones: zones.NewStore(), log: slog.New(slog.DiscardHandler)}
+}
+
 func openReady(t *testing.T, dataDir string) *Node {
 	t.Helper()
 	node, err := Open(dataDir, "node-1", slog.New(slog.DiscardHandler))
@@ -74,7 +78,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Snapshot(); !reflect.DeepEqual(got, want) {
+	if got := node.state.zones.Snapshot(); !reflect.DeepEqual(got, want) {
 		t.Errorf("zones %+v, want %+v", got, want)
 	}
 	for _, name := range []wire.Name{"before.home.example.", "after.home.example."} {
@@ -102,13 +106,13 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	replayed := &replicatedState{zones: zones.NewStore()}
+	replayed := newState()
 	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
 		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil {
 			t.Errorf("log entry %d: %v", i+1, applied.err)
 		}
 	}
-	restored := &replicatedState{zones: zones.NewStore()}
+	restored := newState()
 	if err := restored.Restore(io.NopCloser(bytes.NewReader(stored))); err != nil {
 		t.Fatal(err)
 	}
@@ -116,5 +120,6 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.zones.Snapshot(); !reflect.DeepEqual(got, want.Zones) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Zones)
 		}
+		checkStoredAnswers(t, from, state.zones)
 	}
 }

@@ -138,8 +138,10 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 // loaded its state. Until then queries wait, because an answer from half of
 // the zones could be wrong.
 func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, log *slog.Logger) error {
-	if node.WaitUntilReady(ctx) != nil {
+	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
+	} else if err != nil {
+		return fmt.Errorf("data_dir: %w", err)
 	}
 	zones, err := node.Zones()
 	if err != nil {

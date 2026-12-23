@@ -78,7 +78,7 @@ func (c Change) checkForm() error {
 	case CreateRecordSet, ReplaceRecordSet, DeleteRecordSet:
 		hasObject = c.RecordSet != nil
 	default:
-		return fmt.Errorf("unknown change %q", c.Operation)
+		return unknownChange(c.Operation)
 	}
 	if !hasObject {
 		return fmt.Errorf("the change %q has no object", c.Operation)
@@ -86,9 +86,12 @@ func (c Change) checkForm() error {
 	return nil
 }
 
+func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
+
 // Apply makes a change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
-// object that already exists. A deletion returns no object.
+// object that already exists. A deletion returns no object. A refusal is a
+// *Problem, and any other error means that this version cannot read the change.
 func (s *Store) Apply(c Change) (Change, error) {
 	if err := c.checkForm(); err != nil {
 		return Change{}, err
@@ -110,8 +113,10 @@ func (s *Store) Apply(c Change) (Change, error) {
 		return ofSet(s.replaceRecordSet(*c.RecordSet))
 	case DeleteZone:
 		return Change{Operation: c.Operation}, s.deleteZone(c.Zone.ID)
-	default:
+	case DeleteRecordSet:
 		return Change{Operation: c.Operation}, s.deleteRecordSet(c.RecordSet.ZoneID, c.RecordSet.ID)
+	default:
+		return Change{}, unknownChange(c.Operation)
 	}
 }
 

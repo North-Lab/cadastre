@@ -45,6 +45,15 @@ func (s RecordSet) sameSettings(other RecordSet) bool {
 	return s.Name == other.Name && s.Type == other.Type && s.TTL == other.TTL && slices.Equal(s.Values, other.Values)
 }
 
+// Reader is a Store without the means to change it.
+type Reader interface {
+	Zones() []Zone
+	Zone(id string) (Zone, error)
+	RecordSets(zoneID string) ([]RecordSet, error)
+	RecordSet(zoneID, id string) (RecordSet, error)
+	Lookup(q wire.Query) (wire.Response, bool)
+}
+
 // Store is safe for concurrent use. The objects it returns must not be changed.
 type Store struct {
 	mu     sync.RWMutex

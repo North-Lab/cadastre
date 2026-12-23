@@ -67,7 +67,7 @@ func Open(dataDir, id string, log *slog.Logger) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &replicatedState{zones: zones.NewStore()}
+	state := &replicatedState{zones: zones.NewStore(), log: log}
 	r, err := startRaft(dataDir, raft.ServerID(id), store, state, log)
 	if err != nil {
 		store.Close()
@@ -132,7 +132,8 @@ func checkIdentity(r *raft.Raft, dataDir string, id raft.ServerID) error {
 // WaitUntilReady returns once the node has applied every change that was
 // committed before it started. Raft names a leader earlier than that, while
 // the changes on disk are still missing from the state. Only a leader can
-// become ready, which is enough for a cluster of one (ADR 0002).
+// become ready, which is enough for a cluster of one (ADR 0002). A node that
+// cannot read one of the changes never becomes ready, and gets an error.
 func (n *Node) WaitUntilReady(ctx context.Context) error {
 	changes := make(chan raft.Observation, 1)
 	observer := raft.NewObserver(changes, false, func(o *raft.Observation) bool {
@@ -145,6 +146,9 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 		if leader := n.Status().LeaderID; leader != "" {
 			err := n.raft.Barrier(0).Error()
 			if err == nil {
+				if err := n.state.unreadable(); err != nil {
+					return err
+				}
 				n.ready.Store(true)
 				return nil
 			}
@@ -158,8 +162,11 @@ func (n *Node) WaitUntilReady(ctx context.Context) error {
 	}
 }
 
-// Zones returns the zones as this node knows them, to read only.
-func (n *Node) Zones() (*zones.Store, error) {
+// Zones returns the zones as this node knows them.
+func (n *Node) Zones() (zones.Reader, error) {
+	if err := n.state.unreadable(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	if !n.ready.Load() {
 		return nil, fmt.Errorf("%w: the node is still loading its state", ErrUnavailable)
 	}
@@ -171,6 +178,9 @@ func (n *Node) Zones() (*zones.Store, error) {
 func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
 	if err := change.Check(); err != nil {
 		return zones.Change{}, err
+	}
+	if err := n.state.unreadable(); err != nil {
+		return zones.Change{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return n.apply(logEntry{Zones: &change})
 }

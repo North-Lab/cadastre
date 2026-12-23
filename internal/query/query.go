@@ -7,7 +7,7 @@ import (
 )
 
 // Handler answers from the local zones and refuses everything else.
-func Handler(local *zones.Store) wire.Handler {
+func Handler(local zones.Reader) wire.Handler {
 	return func(q wire.Query) wire.Response {
 		if q.Type == wire.TypeAXFR || q.Type == wire.TypeIXFR {
 			return wire.Response{Code: wire.Refused}
