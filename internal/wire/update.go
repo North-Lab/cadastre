@@ -10,15 +10,9 @@ import (
 
 // Updater takes the DNS updates (RFC 2136) that a server gets.
 type Updater interface {
-	// Allows reports whether the client may ask for anything.
-	Allows(client netip.Addr) bool
-	// Key finds the key of that name. The code is Success or what to answer.
-	Key(name Name) (Key, Code)
+	Keys
 	// Update makes an update with a good signature, and returns what to answer.
 	Update(Update) Code
-	// LogRefusal is called for an update that does not get as far as Update. The
-	// name of the key is empty for one without a signature.
-	LogRefusal(client netip.Addr, key Name, code Code)
 }
 
 type Update struct {
@@ -75,116 +69,19 @@ type Step struct {
 	Value  Data
 }
 
-func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg) {
-	client := clientAddress(w.RemoteAddr())
-	if !s.updates.Allows(client) {
-		s.replyToUpdate(w, m, Refused, nil, nil)
+func (s *server) serveUpdate(w dns.ResponseWriter, m *dns.Msg, limit int) {
+	r, ok := s.authenticate(w, m, s.updates, limit)
+	if !ok {
 		return
 	}
-	t := signatureOf(m)
-	if t == nil {
-		s.updates.LogRefusal(client, "", Refused)
-		s.replyToUpdate(w, m, Refused, nil, nil)
-		return
-	}
-	layout := inspectUpdate(m.Data[dns.MsgPrefixSize:])
-	name := Name(t.Hdr.Name).Key()
-	refuse := func(code Code, key *Key) {
-		s.updates.LogRefusal(client, name, code)
-		s.replyToUpdate(w, m, code, t, key)
-	}
-	if !layout.signatureIsLast || t.Hdr.Class != dns.ClassANY {
-		refuse(FormatError, nil)
-		return
-	}
-	key, code := s.updates.Key(name)
+	update, code := readUpdate(m, r.layout.dataSizes)
 	if code != Success {
-		refuse(code, nil)
+		s.refuse(r, s.updates, code)
 		return
 	}
-	switch code := verify(m, t, key); code {
-	case Success:
-	case FormatError:
-		refuse(code, nil)
-		return
-	default:
-		refuse(code, &key)
-		return
-	}
-	update, code := readUpdate(m, layout.dataSizes)
-	if code != Success {
-		refuse(code, &key)
-		return
-	}
-	update.Client, update.KeyName, update.Key, update.Signature = client, name, key, t.MAC
-	update.ValidUntil = time.Unix(int64(t.TimeSigned)+int64(t.Fudge), 0)
-	s.replyToUpdate(w, m, s.updates.Update(update), t, &key)
-}
-
-// replyToUpdate signs the response if there is a key. A response about a bad key
-// or signature has the record t without a signature (RFC 8945, section 5.3.2).
-func (s *server) replyToUpdate(w dns.ResponseWriter, m *dns.Msg, code Code, t *dns.TSIG, key *Key) {
-	if code == BadKey || code == BadSignature {
-		key = nil
-	}
-	becomeResponse(m)
-	response := Response{Code: code}
-	if code.IsAboutSignature() {
-		response.Code = NotAuthoritative
-	}
-	fill(m, response)
-	if t != nil && (key != nil || code.IsAboutSignature()) {
-		m.Pseudo = []dns.RR{responseSignature(t, code)}
-	}
-	err := m.Pack()
-	if err == nil && key != nil {
-		err = dns.TSIGSign(m, signer{*key}, &dns.TSIGOption{RequestMAC: t.MAC})
-	}
-	if err != nil {
-		s.logUnpackable(m, err)
-		return
-	}
-	m.WriteTo(w)
-}
-
-// updateLayout is what the library does not tell about a message.
-type updateLayout struct {
-	// dataSizes has the size of the data of each prerequisite, and then of each
-	// step. The library gives a record without data the zero value of its type,
-	// which can also be real data.
-	dataSizes []int
-	// signatureIsLast is false if there is a record after the signature, which
-	// it would not cover.
-	signatureIsLast bool
-}
-
-// inspectUpdate reads a message that checkNames has accepted.
-func inspectUpdate(message []byte) updateLayout {
-	r := rawReader{message: message, offset: 4}
-	questions, prerequisites, steps, additional := r.number(2), r.number(2), r.number(2), r.number(2)
-	for range questions {
-		r.name()
-		r.skip(4)
-	}
-	var layout updateLayout
-	for range prerequisites + steps {
-		_, size := r.skipRecord()
-		layout.dataSizes = append(layout.dataSizes, size)
-	}
-	for range additional {
-		recordType, _ := r.skipRecord()
-		layout.signatureIsLast = recordType == int(dns.TypeTSIG)
-	}
-	return layout
-}
-
-func (r *rawReader) skipRecord() (recordType, size int) {
-	r.name()
-	recordType = r.number(2)
-	r.skip(6)
-	size = r.number(2)
-	r.skip(size)
-	return recordType, size
+	update.Client, update.KeyName, update.Key, update.Signature = r.client, r.keyName, r.key, r.signature.MAC
+	update.ValidUntil = time.Unix(int64(r.signature.TimeSigned)+int64(r.signature.Fudge), 0)
+	s.replySigned(r, Response{Code: s.updates.Update(update)})
 }
 
 // readUpdate checks the form of an update as RFC 2136, sections 3.1, 3.2 and

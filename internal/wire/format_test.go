@@ -7,6 +7,8 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/rdata"
+
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
 // overTheWire returns the data as it arrives in a message.
@@ -118,6 +120,7 @@ func FuzzCanonicalText(f *testing.F) {
 	}
 	f.Add(uint16(64999), []byte{0, 0xff})
 	f.Fuzz(func(t *testing.T, recordType uint16, data []byte) {
+		fuzztest.EndIfHung(t)
 		if len(data) > 1000 {
 			return
 		}

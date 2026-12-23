@@ -126,6 +126,27 @@ func decodeAnswer(data []byte, query *dns.Msg) (*dns.Msg, error) {
 	return m, nil
 }
 
+// DecodeAnswerForTest reads a message as the answer to a question, as every Client
+// does with what its server sends, but takes any ID. That check is a defence against
+// forged answers, so only tests may use this.
+func DecodeAnswerForTest(q Query, message []byte) (Response, error) {
+	query, err := newQuery(q)
+	if err != nil {
+		return Response{}, err
+	}
+	if len(message) >= 2 {
+		query.ID = binary.BigEndian.Uint16(message)
+	}
+	answer, err := decodeAnswer(append(make([]byte, dns.MsgPrefixSize), message...), query)
+	if err != nil {
+		return Response{}, err
+	}
+	if answer.Truncated {
+		return Response{}, errTruncated
+	}
+	return received(answer), nil
+}
+
 func sameQuestion(got []dns.RR, asked dns.RR) bool {
 	return len(got) == 1 && questionType(got[0]) == questionType(asked) && got[0].Header().Class == asked.Header().Class &&
 		Name(got[0].Header().Name).Key() == Name(asked.Header().Name).Key()

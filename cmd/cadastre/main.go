@@ -10,6 +10,9 @@ import (
 const usage = `usage: cadastre COMMAND
 
   serve [-bootstrap FILE]  run a node
+  join [-bootstrap FILE] ADDRESS
+                           make this machine a new node of the cluster that the
+                           node at ADDRESS belongs to; reads the join token
   hash-password            read the emergency admin's password and print its hash
   login [-url ADDRESS] [-ca-certificate-file FILE]
                            log in with the identity provider
@@ -28,6 +31,9 @@ func main() {
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "serve" {
 		return serveCommand(args[1:], stderr)
+	}
+	if len(args) > 0 && args[0] == "join" {
+		return joinCommand(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "login" {
 		return loginCommand(args[1:], stdout, stderr)

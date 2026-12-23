@@ -27,6 +27,9 @@ type Key struct {
 	// Names and Types are nil for a key that may change every name or type.
 	Names []string `json:"names,omitempty"`
 	Types []string `json:"types,omitempty"`
+	// ZoneTransfers lets the key read its zones, all of them and not only the
+	// names and types that it may change.
+	ZoneTransfers bool `json:"zone_transfers,omitempty"`
 	// SealedSecret is empty in a change that keeps the secret.
 	SealedSecret string `json:"sealed_secret,omitempty"`
 	// SecretVersion increases when the secret changes, so that others can tell
@@ -43,7 +46,8 @@ func (k Key) Identity() owners.Owner {
 
 func (k Key) sameSettings(other Key) bool {
 	return k.Name == other.Name && k.Algorithm == other.Algorithm && k.SealedSecret == other.SealedSecret &&
-		slices.Equal(k.Zones, other.Zones) && slices.Equal(k.Names, other.Names) && slices.Equal(k.Types, other.Types)
+		slices.Equal(k.Zones, other.Zones) && slices.Equal(k.Names, other.Names) && slices.Equal(k.Types, other.Types) &&
+		k.ZoneTransfers == other.ZoneTransfers
 }
 
 // Reader is a Store without the means to change it.
@@ -51,6 +55,7 @@ type Reader interface {
 	Keys() []Key
 	Key(id string) (Key, error)
 	Named(name wire.Name) (Key, error)
+	Limits(id string) (Key, Limits, error)
 	WasUsed(signature string) bool
 }
 

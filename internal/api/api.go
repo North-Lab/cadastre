@@ -98,6 +98,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerTokens(api, options.Node)
 	registerIdentity(api, exempt, options)
 	registerUpdateKeys(api, options.Node)
+	registerNodes(api, options.Node)
 	registerAudit(api, options.Node)
 
 	return api, exempt
@@ -126,7 +127,7 @@ type NodeStatus struct {
 // Owner is a pointer in the objects that have one, because those from before
 // Cadastre recorded owners have none.
 type Owner struct {
-	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token, update-key or person. Later versions have more kinds."`
+	Kind string `json:"kind" example:"api-token" doc:"What the owner is: emergency-admin, api-token, update-key or person. The writer of an audit entry can also be a join-token, by its ID. Later versions have more kinds."`
 	Name string `json:"name" example:"opentofu" doc:"Which one of its kind, such as the name of the API token. For a person it is the identity provider's issuer, a #, and its stable subject for them."`
 }
 

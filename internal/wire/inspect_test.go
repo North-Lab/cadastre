@@ -7,16 +7,11 @@ import (
 	"testing"
 
 	"codeberg.org/miekg/dns"
+
+	"github.com/North-Lab/cadastre/internal/fuzztest"
 )
 
-// raw encodes a name whose labels may hold any byte.
-func raw(labels ...string) []byte {
-	var b []byte
-	for _, label := range labels {
-		b = append(append(b, byte(len(label))), label...)
-	}
-	return append(b, 0)
-}
+var raw = fuzztest.RawName
 
 func message(questions, records uint16, parts ...[]byte) []byte {
 	header := make([]byte, 12)
@@ -33,12 +28,12 @@ func rawRecord(recordType uint16, data ...[]byte) []byte {
 	return append(record, body...)
 }
 
-func TestDotInsideALabelIsFoundWhereverANameCanBe(t *testing.T) {
-	t.Parallel()
+// placesOfNames has messages with a name in every place where one can be.
+func placesOfNames() map[string]func(suspect []byte) []byte {
 	question := []byte{0, 1, 0, 1}
 	skip := func(n int) []byte { return make([]byte, n) }
 	good := raw("ok")
-	for name, build := range map[string]func(suspect []byte) []byte{
+	return map[string]func(suspect []byte) []byte{
 		"question":       func(n []byte) []byte { return message(1, 0, n, question) },
 		"owner":          func(n []byte) []byte { return message(0, 1, n, skip(10)) },
 		"NS":             func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeNS, n)) },
@@ -62,12 +57,17 @@ func TestDotInsideALabelIsFoundWhereverANameCanBe(t *testing.T) {
 			return message(0, 1, rawRecord(dns.TypeOPT, []byte{0, 10, 0, 1, 9, 0, 18, 0, byte(len(n))}, n))
 		},
 		"DELEG": func(n []byte) []byte {
-			return message(0, 1, rawRecord(dns.TypeDELEG, []byte{0, 1, 0, 1, 9, 0, 3, 0, byte(len(good) + len(n))}, good, n))
+			return message(0, 1, rawRecord(dns.TypeDELEG, []byte{0, 1, 0, 4, 192, 0, 2, 9, 0, 3, 0, byte(len(good) + len(n))}, good, n))
 		},
 		"later record": func(n []byte) []byte {
 			return message(1, 2, good, question, rawRecord(dns.TypeA, skip(4)), rawRecord(dns.TypeNS, n))
 		},
-	} {
+	}
+}
+
+func TestDotInsideALabelIsFoundWhereverANameCanBe(t *testing.T) {
+	t.Parallel()
+	for name, build := range placesOfNames() {
 		if err := checkNames(build(raw("www", "example", "com"))); err != nil {
 			t.Errorf("%s: a good name: %v", name, err)
 		}
@@ -77,31 +77,40 @@ func TestDotInsideALabelIsFoundWhereverANameCanBe(t *testing.T) {
 	}
 }
 
-func TestDotsThatAreNotInsideALabelOfANameAreAccepted(t *testing.T) {
-	t.Parallel()
-	for name, m := range map[string][]byte{
+func messagesWithOtherDots() map[string][]byte {
+	return map[string][]byte{
 		"SOA mailbox": message(0, 1, rawRecord(dns.TypeSOA, raw("ns"), raw("joe.north", "example"), make([]byte, 20))),
 		"TXT":         message(0, 1, rawRecord(dns.TypeTXT, []byte("\x03a.b"))),
 		"length 46":   message(0, 1, rawRecord(dns.TypeCNAME, raw("1234567890123456789012345678901234567890123456", "example"))),
 		"no data":     message(0, 1, rawRecord(dns.TypeMX)),
-	} {
+	}
+}
+
+func TestDotsThatAreNotInsideALabelOfANameAreAccepted(t *testing.T) {
+	t.Parallel()
+	for name, m := range messagesWithOtherDots() {
 		if err := checkNames(m); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
-func TestMailboxesCanHaveADotInsideALabelButNoBackslash(t *testing.T) {
-	t.Parallel()
+// placesOfMailboxes has records with a mailbox in every place where one can be.
+func placesOfMailboxes() map[string]func(mailbox []byte) []byte {
 	good := raw("ok")
-	for name, build := range map[string]func(mailbox []byte) []byte{
+	return map[string]func(mailbox []byte) []byte{
 		"SOA":          func(m []byte) []byte { return rawRecord(dns.TypeSOA, good, m, make([]byte, 20)) },
 		"RP":           func(m []byte) []byte { return rawRecord(dns.TypeRP, m, good) },
 		"MG":           func(m []byte) []byte { return rawRecord(dns.TypeMG, m) },
 		"MR":           func(m []byte) []byte { return rawRecord(dns.TypeMR, m) },
 		"first MINFO":  func(m []byte) []byte { return rawRecord(dns.TypeMINFO, m, good) },
 		"second MINFO": func(m []byte) []byte { return rawRecord(dns.TypeMINFO, good, m) },
-	} {
+	}
+}
+
+func TestMailboxesCanHaveADotInsideALabelButNoBackslash(t *testing.T) {
+	t.Parallel()
+	for name, build := range placesOfMailboxes() {
 		if err := checkNames(message(0, 1, build(raw("joe.north", "example")))); err != nil {
 			t.Errorf("%s: a dot inside a label: %v", name, err)
 		}
@@ -146,20 +155,23 @@ func TestEveryMailboxThatCanBeStoredPassesTheInspection(t *testing.T) {
 	}
 }
 
-func TestDotInsideALabelBehindAPointer(t *testing.T) {
-	t.Parallel()
+// pointerIntoMailbox has a CNAME that points to a mailbox with a dot inside a label.
+func pointerIntoMailbox() []byte {
 	mailboxInSOA := rawRecord(dns.TypeSOA, raw("ns"), raw("joe.north", "example"), make([]byte, 20))
 	mailbox := 12 + 7 + 10 + 4
 	pointer := []byte{3, 'w', 'w', 'w', 0xC0, byte(mailbox)}
-	m := message(0, 2, mailboxInSOA, rawRecord(dns.TypeCNAME, pointer))
-	if err := checkNames(m); !errors.Is(err, errDotInLabel) {
+	return message(0, 2, mailboxInSOA, rawRecord(dns.TypeCNAME, pointer))
+}
+
+func TestDotInsideALabelBehindAPointer(t *testing.T) {
+	t.Parallel()
+	if err := checkNames(pointerIntoMailbox()); !errors.Is(err, errDotInLabel) {
 		t.Errorf("a CNAME that points into a mailbox: %v", err)
 	}
 }
 
-func TestMalformedNamesAreRefused(t *testing.T) {
-	t.Parallel()
-	for name, m := range map[string][]byte{
+func malformedMessages() map[string][]byte {
+	return map[string][]byte{
 		"short header":          make([]byte, 11),
 		"missing question":      message(1, 0),
 		"missing end of name":   message(1, 0, []byte{3, 'w', 'w', 'w'}),
@@ -171,20 +183,29 @@ func TestMalformedNamesAreRefused(t *testing.T) {
 		"loop through a label":  message(1, 0, []byte{1, 'a', 0xC0, 12, 0, 1, 0, 1}),
 		"data past the end":     message(0, 1, raw("owner"), []byte{0, 2, 0, 1, 0, 0, 0, 0, 0, 9, 0}),
 		"name longer than data": message(0, 1, rawRecord(dns.TypeNS, []byte{3, 'w'}), raw("ww")),
-	} {
+	}
+}
+
+func TestMalformedNamesAreRefused(t *testing.T) {
+	t.Parallel()
+	for name, m := range malformedMessages() {
 		if err := checkNames(m); !errors.Is(err, errMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
-func TestLongestNameBehindAPointerIsAccepted(t *testing.T) {
-	t.Parallel()
+func longestNameBehindAPointer() []byte {
 	label := func(size int) string { return string(slices.Repeat([]byte{'a'}, size)) }
 	suffix := raw(label(63), label(63), label(63))
 	pointing := append(append([]byte{61}, label(61)...), 0xC0, 12)
 	question := []byte{0, 1, 0, 1}
-	if err := checkNames(message(2, 0, suffix, question, pointing, question)); err != nil {
+	return message(2, 0, suffix, question, pointing, question)
+}
+
+func TestLongestNameBehindAPointerIsAccepted(t *testing.T) {
+	t.Parallel()
+	if err := checkNames(longestNameBehindAPointer()); err != nil {
 		t.Error(err)
 	}
 }
