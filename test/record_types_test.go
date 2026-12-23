@@ -34,10 +34,10 @@ var recordTypes = []struct {
 	{"CNAME", 5, "a.example.", labels("a", "example")},
 	{"MB", 7, "a.example.", labels("a", "example")},
 	{"MG", 8, `joe\.north.example.`, labels("joe.north", "example")},
-	{"MR", 9, "a.example.", labels("a", "example")},
+	{"MR", 9, `joe\.north.example.`, labels("joe.north", "example")},
 	{"PTR", 12, `HP\032Printer.example.`, labels("HP Printer", "example")},
 	{"HINFO", 13, `"PC (big)" Linux`, "\x08PC (big)\x05Linux"},
-	{"MINFO", 14, "a.example. b.example.", labels("a", "example") + labels("b", "example")},
+	{"MINFO", 14, `joe\.north.example. b\.c.example.`, labels("joe.north", "example") + labels("b.c", "example")},
 	{"MX", 15, "10 a.example.", "\x00\x0a" + labels("a", "example")},
 	{"TXT", 16, `"a;b" "\"c\" \\ \195\169"`, "\x03a;b" + "\x08\"c\" \\ \xc3\xa9"},
 	{"RP", 17, `joe\.north.example. a.example.`, labels("joe.north", "example") + labels("a", "example")},
@@ -87,6 +87,8 @@ var recordTypes = []struct {
 	{"EUI64", 109, "00-00-5e-ef-10-00-00-2a", "\x00\x00\x5e\xef\x10\x00\x00\x2a"},
 	{"URI", 256, `10 1 "https://a.example/?q=\"x\""`, "\x00\x0a\x00\x01https://a.example/?q=\"x\""},
 	{"CAA", 257, `0 issue "ca.example; policy=\"ev\""`, "\x00\x05issueca.example; policy=\"ev\""},
+	{"URI", 256, `10 1 "` + strings.Repeat("a", 300) + `"`, "\x00\x0a\x00\x01" + strings.Repeat("a", 300)},
+	{"CAA", 257, `0 issue "` + strings.Repeat("a", 300) + `"`, "\x00\x05issue" + strings.Repeat("a", 300)},
 	{"AVC", 258, `"app-name:x"`, "\x0aapp-name:x"},
 	{"RESINFO", 261, `"qnamemin" "exterr=15"`, "\x08qnamemin\x09exterr=15"},
 	{"WALLET", 262, `"BTC" "x"`, "\x03BTC\x01x"},
@@ -142,9 +144,9 @@ func TestEveryTypeIsStoredAsWrittenAndServed(t *testing.T) {
 	node := harness.Start(t, harness.NewConfig(t))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.test"})
 	var stored []client.RecordSet
-	for _, test := range recordTypes {
-		name := fmt.Sprintf("type%d.home.test.", test.number)
-		response, err := node.AdminClient().CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet(name, test.name, 60, test.value))
+	nameOf := func(row int) string { return fmt.Sprintf("row%d.home.test.", row) }
+	for row, test := range recordTypes {
+		response, err := node.AdminClient().CreateRecordSetWithResponse(t.Context(), zone.Id, recordSet(nameOf(row), test.name, 60, test.value))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,12 +160,12 @@ func TestEveryTypeIsStoredAsWrittenAndServed(t *testing.T) {
 		}
 	}
 	check := func(when string) {
-		for _, test := range recordTypes {
+		for row, test := range recordTypes {
 			// The zone delegates what is below an NS, and refers the client.
 			if test.name == "NS" {
 				continue
 			}
-			got := rawAnswers(t, node, fmt.Sprintf("type%d.home.test.", test.number), test.number)
+			got := rawAnswers(t, node, nameOf(row), test.number)
 			if len(got) != 1 || !bytes.Equal(got[0], []byte(test.data)) {
 				t.Errorf("%s, %s %s answers %x, want %x", when, test.name, test.value, got, test.data)
 			}

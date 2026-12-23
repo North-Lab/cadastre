@@ -30,6 +30,15 @@ func (n *heldName) find(labels []string) *heldName {
 	return n
 }
 
+// types lists the types of the name's record sets.
+func (n *heldName) types() string {
+	var names []string
+	for _, t := range slices.Sorted(maps.Keys(n.sets)) {
+		names = append(names, t.String())
+	}
+	return strings.Join(names, ", ")
+}
+
 func (n *heldName) add(labels []string, set *recordSet) {
 	for _, label := range slices.Backward(labels) {
 		child := n.children[label]
@@ -115,9 +124,13 @@ func (s *Store) closest(name wire.Name) *zone {
 // answer adds what the zone says about the question to the response. When that
 // is a CNAME or a DNAME to follow, it returns the target.
 func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) {
+	if cut := z.delegation(q); cut != nil {
+		z.refer(cut, response)
+		return ""
+	}
 	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
 	place := z.apex
-	for i, label := range slices.Backward(labels) {
+	for _, label := range slices.Backward(labels) {
 		if dname := place.sets[wire.TypeDNAME]; dname != nil {
 			return dname.redirect(q, response)
 		}
@@ -133,11 +146,6 @@ func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) 
 			break
 		}
 		place = child
-		// The parent's side of a zone cut answers for DS itself (RFC 4035, section 3.1.4.1).
-		if place.sets[wire.TypeNS] != nil && (i > 0 || q.Type != wire.TypeDS) {
-			z.refer(place.sets[wire.TypeNS], response)
-			return ""
-		}
 	}
 
 	records := z.matching(place, q)
@@ -152,16 +160,34 @@ func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) 
 	return target
 }
 
+// delegation returns the NS record set that takes the question out of this zone,
+// or nil. The parent's side of a zone cut answers for DS itself (RFC 4035,
+// section 3.1.4.1).
+func (z *zone) delegation(q wire.Query) *recordSet {
+	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
+	if q.Type == wire.TypeDS && len(labels) > 0 {
+		labels = labels[1:]
+	}
+	place := z.apex
+	for _, label := range slices.Backward(labels) {
+		if place = place.children[label]; place == nil {
+			return nil
+		}
+		if ns := place.sets[wire.TypeNS]; ns != nil {
+			return ns
+		}
+	}
+	return nil
+}
+
 // answerDS answers for the name of a zone that is held apart from this one. The
 // name exists even if this zone has nothing for it.
 func (z *zone) answerDS(q wire.Query, response *wire.Response) {
-	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
-	for i := len(labels) - 1; i > 0; i-- {
-		if cut := z.apex.find(labels[i:]); cut != nil && cut.sets[wire.TypeNS] != nil {
-			z.refer(cut.sets[wire.TypeNS], response)
-			return
-		}
+	if cut := z.delegation(q); cut != nil {
+		z.refer(cut, response)
+		return
 	}
+	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
 	if place := z.apex.find(labels); place != nil && place.sets[wire.TypeDS] != nil {
 		response.Answer = append(response.Answer, place.sets[wire.TypeDS].records(q.Name)...)
 		return

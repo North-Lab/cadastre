@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"codeberg.org/miekg/dns"
@@ -44,6 +45,7 @@ func TestDotInsideALabelIsFoundWhereverANameCanBe(t *testing.T) {
 		"NS":             func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeNS, n)) },
 		"CNAME":          func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeCNAME, n)) },
 		"SOA server":     func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeSOA, n, good, skip(20))) },
+		"TALINK":         func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeTALINK, good, n)) },
 		"second RP name": func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeRP, good, n)) },
 		"MX":             func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeMX, skip(2), n)) },
 		"SRV":            func(n []byte) []byte { return message(0, 1, rawRecord(dns.TypeSRV, skip(6), n)) },
@@ -87,6 +89,62 @@ func TestDotsThatAreNotInsideALabelOfANameAreAccepted(t *testing.T) {
 		if err := checkNames(m); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestMailboxesCanHaveADotInsideALabelButNoBackslash(t *testing.T) {
+	t.Parallel()
+	good := raw("ok")
+	for name, build := range map[string]func(mailbox []byte) []byte{
+		"SOA":          func(m []byte) []byte { return rawRecord(dns.TypeSOA, good, m, make([]byte, 20)) },
+		"RP":           func(m []byte) []byte { return rawRecord(dns.TypeRP, m, good) },
+		"MG":           func(m []byte) []byte { return rawRecord(dns.TypeMG, m) },
+		"MR":           func(m []byte) []byte { return rawRecord(dns.TypeMR, m) },
+		"first MINFO":  func(m []byte) []byte { return rawRecord(dns.TypeMINFO, m, good) },
+		"second MINFO": func(m []byte) []byte { return rawRecord(dns.TypeMINFO, good, m) },
+	} {
+		if err := checkNames(message(0, 1, build(raw("joe.north", "example")))); err != nil {
+			t.Errorf("%s: a dot inside a label: %v", name, err)
+		}
+		if err := checkNames(message(0, 1, build(raw(`joe\`, "north", "example")))); !errors.Is(err, errBackslashInMailbox) {
+			t.Errorf("%s: a backslash: %v", name, err)
+		}
+	}
+}
+
+// What the node serves must pass the inspection of a message that it receives.
+func TestEveryMailboxThatCanBeStoredPassesTheInspection(t *testing.T) {
+	t.Parallel()
+	const mailbox = `joe\.north.example.`
+	found := 0
+	for number, expected := range storedTypes {
+		_, example, _ := strings.Cut(expected, "such as ")
+		data, err := ParseData(Type(number), example)
+		if err != nil {
+			continue
+		}
+		hasMailbox := false
+		eachName(data.rr, func(text string, isMailbox bool) (string, error) {
+			if isMailbox {
+				hasMailbox = true
+				return mailbox, nil
+			}
+			return text, nil
+		})
+		if !hasMailbox {
+			continue
+		}
+		found++
+		m := dns.Msg{Answer: []dns.RR{data.record("owner.", 60)}}
+		if err := m.Pack(); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkNames(m.Data); err != nil {
+			t.Errorf("%s: %v", Type(number), err)
+		}
+	}
+	if found == 0 {
+		t.Error("no type has a mailbox")
 	}
 }
 

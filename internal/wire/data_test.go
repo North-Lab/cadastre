@@ -148,19 +148,3 @@ func TestEqualDataIgnoresSpelling(t *testing.T) {
 		}
 	}
 }
-
-func TestOneStringCanBeLongerThan255Bytes(t *testing.T) {
-	t.Parallel()
-	long := strings.Repeat("a", 300)
-	for recordType, text := range map[Type]string{
-		TypeCAA:           FormatCAA(0, "issue", long),
-		Type(dns.TypeURI): `10 1 "` + long + `"`,
-	} {
-		data, err := ParseData(recordType, text)
-		if err != nil {
-			t.Error(err)
-		} else if !strings.HasSuffix(data.canonical, long) {
-			t.Errorf("%s does not end with the text: %q", recordType, data.canonical)
-		}
-	}
-}

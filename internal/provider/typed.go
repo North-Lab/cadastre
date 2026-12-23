@@ -20,6 +20,8 @@ type typedField struct {
 	name        string
 	recordType  wire.Type
 	description string
+	// place returns where a model has the field: a *types.Set or a *types.String.
+	place func(m *recordSetModel) any
 	// parts are the attributes of each value, or empty when it is one string.
 	parts []part
 	// isOne is set for a type that has only one value for a name.
@@ -56,74 +58,82 @@ var (
 var typedFields = []typedField{
 	{
 		name: "a", recordType: wire.TypeA, description: "IPv4 addresses.",
-		write: text, read: asWritten,
+		place: func(m *recordSetModel) any { return &m.A },
+		write: plainText, read: asWritten,
 	},
 	{
 		name: "aaaa", recordType: wire.TypeAAAA, description: "IPv6 addresses.",
-		write: text, read: asWritten,
+		place: func(m *recordSetModel) any { return &m.AAAA },
+		write: plainText, read: asWritten,
 	},
 	{
 		name: "caa", recordType: wire.TypeCAA, description: "Which authorities may issue certificates.",
+		place: func(m *recordSetModel) any { return &m.CAA },
 		parts: caaParts,
 		write: func(v attr.Value) string {
 			attributes := v.(types.Object).Attributes()
-			return wire.FormatCAA(attributes["flags"].(types.Int32).ValueInt32(), in(v, "tag"), in(v, "value"))
+			return wire.FormatCAA(attributes["flags"].(types.Int32).ValueInt32(), partText(v, "tag"), partText(v, "value"))
 		},
 		read: func(_ string, data wire.Data) attr.Value {
 			flags, tag, value := data.CAA()
-			return valueOf(caaParts, number(flags), types.StringValue(tag), types.StringValue(value))
+			return valueOf(caaParts, numberValue(flags), types.StringValue(tag), types.StringValue(value))
 		},
 	},
 	{
 		name: "cname", recordType: wire.TypeCNAME, description: "The full name that this name is an alias of, with its trailing dot.", isOne: true,
-		write: func(v attr.Value) string { return wire.FormatName(text(v)) },
-		read:  func(_ string, data wire.Data) attr.Value { return name(data.Target()) },
+		place: func(m *recordSetModel) any { return &m.CNAME },
+		write: func(v attr.Value) string { return wire.FormatName(plainText(v)) },
+		read:  func(_ string, data wire.Data) attr.Value { return nameValue(data.Target()) },
 	},
 	{
 		name: "mx", recordType: wire.TypeMX, description: "The servers that take mail for the name.",
+		place: func(m *recordSetModel) any { return &m.MX },
 		parts: mxParts,
 		write: func(v attr.Value) string {
-			return fmt.Sprintf("%s %s", in(v, "preference"), wire.FormatName(in(v, "exchange")))
+			return fmt.Sprintf("%s %s", partText(v, "preference"), wire.FormatName(partText(v, "exchange")))
 		},
 		read: func(_ string, data wire.Data) attr.Value {
 			preference, exchange := data.MX()
-			return valueOf(mxParts, number(preference), name(exchange))
+			return valueOf(mxParts, numberValue(preference), nameValue(exchange))
 		},
 	},
 	{
 		name: "srv", recordType: wire.TypeSRV, description: "The servers of the service that the name stands for.",
+		place: func(m *recordSetModel) any { return &m.SRV },
 		parts: srvParts,
 		write: func(v attr.Value) string {
-			return fmt.Sprintf("%s %s %s %s", in(v, "priority"), in(v, "weight"), in(v, "port"), wire.FormatName(in(v, "target")))
+			return fmt.Sprintf("%s %s %s %s", partText(v, "priority"), partText(v, "weight"), partText(v, "port"), wire.FormatName(partText(v, "target")))
 		},
 		read: func(_ string, data wire.Data) attr.Value {
 			priority, weight, port, target := data.SRV()
-			return valueOf(srvParts, number(priority), number(weight), number(port), name(target))
+			return valueOf(srvParts, numberValue(priority), numberValue(weight), numberValue(port), nameValue(target))
 		},
 	},
 	{
 		name: "txt", recordType: wire.TypeTXT, description: "Texts of any length, without extra quotes. One longer than 255 bytes is split into strings for DNS, which clients join again.",
-		write: func(v attr.Value) string { return wire.FormatText(text(v)) },
+		place: func(m *recordSetModel) any { return &m.TXT },
+		write: func(v attr.Value) string { return wire.FormatText(plainText(v)) },
 		read:  func(_ string, data wire.Data) attr.Value { return types.StringValue(data.Text()) },
 	},
 }
 
-func text(v attr.Value) string { return v.(types.String).ValueString() }
+func plainText(v attr.Value) string { return v.(types.String).ValueString() }
 
 func asWritten(text string, _ wire.Data) attr.Value { return types.StringValue(text) }
 
-func name(n wire.Name) attr.Value { return types.StringValue(wire.FormatName(string(n))) }
+func nameValue(n wire.Name) attr.Value { return types.StringValue(wire.FormatName(string(n))) }
 
-func number[N uint8 | uint16](n N) attr.Value { return types.Int32Value(int32(n)) }
+func numberValue[N uint8 | uint16](n N) attr.Value { return types.Int32Value(int32(n)) }
 
-func in(v attr.Value, part string) string {
+// partText returns the text of one part of an object.
+func partText(v attr.Value, part string) string {
 	switch p := v.(types.Object).Attributes()[part].(type) {
 	case types.Int32:
 		return fmt.Sprint(p.ValueInt32())
 	case types.String:
 		return p.ValueString()
 	default:
-		return ""
+		panic("there is no part " + part)
 	}
 }
 
@@ -171,6 +181,11 @@ func (f typedField) values(v attr.Value) []string {
 	}
 	values := []string{}
 	for _, element := range v.(types.Set).Elements() {
+		if element.IsNull() {
+			const invalidForEveryType = ""
+			values = append(values, invalidForEveryType)
+			continue
+		}
 		values = append(values, f.write(element))
 	}
 	return values

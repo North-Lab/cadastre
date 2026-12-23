@@ -19,23 +19,90 @@ import (
 	"codeberg.org/miekg/dns/svcb/svcbutil"
 )
 
-// forms are for the types in which the library accepts more than it reads.
-// They match the fields of a value with one space between them.
-var forms = func() map[Type]*regexp.Regexp {
+// rule is what one type needs beyond what the library does for every type.
+type rule struct {
+	// form is for a type in which the library accepts more than it reads. It
+	// matches the fields of a value with one space between them.
+	form *regexp.Regexp
+	// read is for a type whose strings the library splits in the wrong place or
+	// limits to 255 bytes.
+	read func(fields []string) (dns.RDATA, error)
+	// keyName is for a type with parameters, which can have a name or a number.
+	keyName func(uint16) string
+	// startsWithData is set when the library takes a first word with a space
+	// after it for the owner's name, unless a space comes first.
+	startsWithData bool
+	// checkAndSort refuses mistakes that the library accepts, and sorts what has
+	// only one order on the wire.
+	checkAndSort func(rr dns.RR, fields []string) error
+	// foldCase changes a record whose data has text in which case has no meaning.
+	foldCase func(rr dns.RR)
+}
+
+var rules = func() map[Type]rule {
 	const (
 		number = `[-+]?\d{1,15}(\.\d{1,15})?`
 		angle  = `\d{1,3}( \d{1,2}( \d{1,2}(\.\d{1,15})?)?)? `
-		node   = `^\S+ ([[:xdigit:]]{4}:){3}[[:xdigit:]]{4}$`
 	)
-	return map[Type]*regexp.Regexp{
-		Type(dns.TypeLOC):  regexp.MustCompile(`^` + angle + `[NSns] ` + angle + `[EWew] ` + number + `[Mm]?( [\d.]+[Mm]?){0,3}$`),
-		Type(dns.TypeGPOS): regexp.MustCompile(`^` + number + ` ` + number + ` ` + number + `$`),
-		Type(dns.TypeNID):  regexp.MustCompile(node),
-		Type(dns.TypeL64):  regexp.MustCompile(node),
-		TypeCAA:            regexp.MustCompile(`^\S+ [[:alnum:]]+ `),
+	node := regexp.MustCompile(`^\S+ ([[:xdigit:]]{4}:){3}[[:xdigit:]]{4}$`)
+	return map[Type]rule{
+		TypeAAAA: {checkAndSort: func(rr dns.RR, _ []string) error {
+			if hasZone(rr.(*dns.AAAA).Addr) {
+				return errAddressZone
+			}
+			return nil
+		}},
+		TypeCAA: {
+			form:     regexp.MustCompile(`^\S+ [[:alnum:]]+ `),
+			read:     readCAA,
+			foldCase: func(rr dns.RR) { caa := rr.(*dns.CAA); caa.Tag = strings.ToLower(caa.Tag) },
+		},
+		Type(dns.TypeCSYNC): {checkAndSort: func(rr dns.RR, _ []string) error {
+			csync := rr.(*dns.CSYNC)
+			slices.Sort(csync.TypeBitMap)
+			csync.TypeBitMap = slices.Compact(csync.TypeBitMap)
+			return nil
+		}},
+		Type(dns.TypeDELEG): {
+			keyName: delegutil.KeyToString, startsWithData: true,
+			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortDelegation(&rr.(*dns.DELEG).DELEG) },
+		},
+		Type(dns.TypeDELEGPARAM): {
+			keyName: delegutil.KeyToString, startsWithData: true,
+			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortDelegation(&rr.(*dns.DELEGPARAM).DELEG.DELEG) },
+		},
+		Type(dns.TypeDHCID): {startsWithData: true},
+		Type(dns.TypeEID):   {startsWithData: true},
+		Type(dns.TypeGPOS):  {form: regexp.MustCompile(`^` + number + ` ` + number + ` ` + number + `$`)},
+		Type(dns.TypeHINFO): {read: readHINFO},
+		Type(dns.TypeHIP): {checkAndSort: func(rr dns.RR, _ []string) error {
+			if len(rr.(*dns.HIP).Hit) > 2*255 {
+				return errors.New("the host identity tag is longer than 255 bytes")
+			}
+			return nil
+		}},
+		Type(dns.TypeHTTPS): {
+			keyName:      svcbutil.KeyToString,
+			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortService(&rr.(*dns.HTTPS).SVCB.SVCB) },
+		},
+		Type(dns.TypeISDN): {read: readISDN},
+		Type(dns.TypeL64):  {form: node},
+		Type(dns.TypeLOC): {
+			form:         regexp.MustCompile(`^` + angle + `[NSns] ` + angle + `[EWew] ` + number + `[Mm]?( [\d.]+[Mm]?){0,3}$`),
+			checkAndSort: func(_ dns.RR, fields []string) error { return checkAltitude(fields) },
+		},
+		Type(dns.TypeNID):        {form: node},
+		Type(dns.TypeNIMLOC):     {startsWithData: true},
+		Type(dns.TypeOPENPGPKEY): {startsWithData: true},
 		// The library also takes the names of DNSSEC algorithms, whose numbers differ.
-		Type(dns.TypeSSHFP): regexp.MustCompile(`^\d+ \d+ `),
-		Type(dns.TypeX25):   regexp.MustCompile(`^\d+$`),
+		Type(dns.TypeSSHFP): {form: regexp.MustCompile(`^\d+ \d+ `)},
+		Type(dns.TypeSVCB): {
+			keyName:      svcbutil.KeyToString,
+			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortService(&rr.(*dns.SVCB).SVCB) },
+		},
+		Type(dns.TypeUINFO): {read: readUINFO},
+		Type(dns.TypeURI):   {read: readURI},
+		Type(dns.TypeX25):   {form: regexp.MustCompile(`^\d+$`)},
 	}
 }()
 
@@ -76,17 +143,18 @@ func parseData(t Type, text string) (Data, error) {
 	if err != nil {
 		return Data{}, err
 	}
-	data.canonical, err = pack(canonicalForm(rr))
+	data.canonical, err = pack(canonicalForm(t, rr))
 	return data, err
 }
 
 func parseRR(t Type, text string) (dns.RR, error) {
+	rule := rules[t]
 	fields, isClosed := splitFields(text)
-	if form := forms[t]; form != nil && !form.MatchString(strings.Join(fields, " ")) {
+	if rule.form != nil && !rule.form.MatchString(strings.Join(fields, " ")) {
 		return nil, errSyntax
 	}
-	if name := keyNames[t]; name != nil {
-		if err := checkKeyNumbers(text, name); err != nil {
+	if rule.keyName != nil {
+		if err := checkKeyNumbers(text, rule.keyName); err != nil {
 			return nil, err
 		}
 	}
@@ -99,7 +167,10 @@ func parseRR(t Type, text string) (dns.RR, error) {
 	if hasEmptyList(rr) {
 		return nil, errSyntax
 	}
-	return rr, tidy(rr, fields)
+	if rule.checkAndSort != nil {
+		return rr, rule.checkAndSort(rr, fields)
+	}
+	return rr, nil
 }
 
 func pack(rr dns.RR) (string, error) {
@@ -114,59 +185,57 @@ func pack(rr dns.RR) (string, error) {
 	return string(m.Data), nil
 }
 
-// readers are for the types whose strings the library splits in the wrong place
-// or limits to 255 bytes.
-var readers = map[Type]func(fields []string) (dns.RDATA, error){
-	TypeCAA: func(fields []string) (dns.RDATA, error) {
-		if len(fields) != 3 {
-			return nil, errSyntax
-		}
-		flags, err := strconv.ParseUint(fields[0], 10, 8)
-		return rdata.CAA{Flag: uint8(flags), Tag: fields[1], Value: unescape(fields[2])}, err
-	},
-	Type(dns.TypeURI): func(fields []string) (dns.RDATA, error) {
-		if len(fields) != 3 || fields[2] == "" {
-			return nil, errSyntax
-		}
-		priority, badPriority := strconv.ParseUint(fields[0], 10, 16)
-		weight, badWeight := strconv.ParseUint(fields[1], 10, 16)
-		return rdata.URI{Priority: uint16(priority), Weight: uint16(weight), Target: unescape(fields[2])}, cmp.Or(badPriority, badWeight)
-	},
-	Type(dns.TypeHINFO): func(fields []string) (dns.RDATA, error) {
-		if len(fields) != 2 {
-			return nil, errSyntax
-		}
-		return rdata.HINFO{Cpu: fields[0], Os: fields[1]}, nil
-	},
-	Type(dns.TypeISDN): func(fields []string) (dns.RDATA, error) {
-		if len(fields) != 1 && len(fields) != 2 {
-			return nil, errSyntax
-		}
-		return rdata.ISDN{Address: fields[0], SubAddress: strings.Join(fields[1:], "")}, nil
-	},
-	Type(dns.TypeUINFO): func(fields []string) (dns.RDATA, error) {
-		if len(fields) != 1 {
-			return nil, errSyntax
-		}
-		return rdata.UINFO{Uinfo: fields[0]}, nil
-	},
-}
-
 func readValue(t Type, text string, fields []string, isClosed bool) (dns.RDATA, error) {
-	if read := readers[t]; read != nil {
+	rule := rules[t]
+	if rule.read != nil {
 		if !isClosed {
 			return nil, errSyntax
 		}
-		return read(fields)
+		return rule.read(fields)
 	}
-	switch uint16(t) {
-	case dns.TypeDHCID, dns.TypeEID, dns.TypeNIMLOC, dns.TypeOPENPGPKEY, dns.TypeDELEG, dns.TypeDELEGPARAM:
-		// The library takes a first word with a space after it for the owner's
-		// name, unless a space comes first.
+	if rule.startsWithData {
 		text = " " + text
 	}
 	const noOrigin = ""
 	return dns.NewData(uint16(t), text, noOrigin)
+}
+
+func readCAA(fields []string) (dns.RDATA, error) {
+	if len(fields) != 3 {
+		return nil, errSyntax
+	}
+	flags, err := strconv.ParseUint(fields[0], 10, 8)
+	return rdata.CAA{Flag: uint8(flags), Tag: fields[1], Value: unescape(fields[2])}, err
+}
+
+func readURI(fields []string) (dns.RDATA, error) {
+	if len(fields) != 3 || fields[2] == "" {
+		return nil, errSyntax
+	}
+	priority, badPriority := strconv.ParseUint(fields[0], 10, 16)
+	weight, badWeight := strconv.ParseUint(fields[1], 10, 16)
+	return rdata.URI{Priority: uint16(priority), Weight: uint16(weight), Target: unescape(fields[2])}, cmp.Or(badPriority, badWeight)
+}
+
+func readHINFO(fields []string) (dns.RDATA, error) {
+	if len(fields) != 2 {
+		return nil, errSyntax
+	}
+	return rdata.HINFO{Cpu: fields[0], Os: fields[1]}, nil
+}
+
+func readISDN(fields []string) (dns.RDATA, error) {
+	if len(fields) != 1 && len(fields) != 2 {
+		return nil, errSyntax
+	}
+	return rdata.ISDN{Address: fields[0], SubAddress: strings.Join(fields[1:], "")}, nil
+}
+
+func readUINFO(fields []string) (dns.RDATA, error) {
+	if len(fields) != 1 {
+		return nil, errSyntax
+	}
+	return rdata.UINFO{Uinfo: fields[0]}, nil
 }
 
 // splitFields returns the words and quoted strings of a value, with their
@@ -263,41 +332,13 @@ func eachField(v reflect.Value, visit func(field reflect.Value, tag string)) {
 }
 
 // canonicalForm is the same for every spelling of a record.
-func canonicalForm(rr dns.RR) dns.RR {
+func canonicalForm(t Type, rr dns.RR) dns.RR {
 	rr = rr.Clone()
 	eachName(rr, func(text string, _ bool) (string, error) { return string(Name(text).Key()), nil })
-	if caa, ok := rr.(*dns.CAA); ok {
-		caa.Tag = strings.ToLower(caa.Tag)
+	if foldCase := rules[t].foldCase; foldCase != nil {
+		foldCase(rr)
 	}
 	return rr
-}
-
-// tidy does for one type what the library leaves to its user.
-func tidy(rr dns.RR, fields []string) error {
-	switch rr := rr.(type) {
-	case *dns.AAAA:
-		if hasZone(rr.Addr) {
-			return errAddressZone
-		}
-	case *dns.CSYNC:
-		slices.Sort(rr.TypeBitMap)
-		rr.TypeBitMap = slices.Compact(rr.TypeBitMap)
-	case *dns.HIP:
-		if len(rr.Hit) > 2*255 {
-			return errors.New("the host identity tag is longer than 255 bytes")
-		}
-	case *dns.LOC:
-		return checkAltitude(fields)
-	case *dns.SVCB:
-		return tidyService(&rr.SVCB)
-	case *dns.HTTPS:
-		return tidyService(&rr.SVCB.SVCB)
-	case *dns.DELEG:
-		return tidyDelegation(&rr.DELEG)
-	case *dns.DELEGPARAM:
-		return tidyDelegation(&rr.DELEG.DELEG)
-	}
-	return nil
 }
 
 var errAddressZone = errors.New("an address in DNS has no zone")
@@ -329,9 +370,9 @@ func checkAltitude(fields []string) error {
 	return nil
 }
 
-// tidyService checks the parameters of a service and puts them in the order
+// checkAndSortService checks the parameters of a service and puts them in the order
 // that they have on the wire (RFC 9460, sections 2.2 and 8).
-func tidyService(s *rdata.SVCB) error {
+func checkAndSortService(s *rdata.SVCB) error {
 	if s.Priority == 0 && len(s.Value) > 0 {
 		return errors.New("a priority of 0 makes an alias, which has no parameters")
 	}
@@ -375,7 +416,7 @@ func tidyService(s *rdata.SVCB) error {
 	return nil
 }
 
-func tidyDelegation(d *rdata.DELEG) error {
+func checkAndSortDelegation(d *rdata.DELEG) error {
 	for _, info := range d.Value {
 		if addresses, ok := info.(*deleg.SERVERIPV6); ok {
 			if slices.ContainsFunc(addresses.IPs, hasZone) {
@@ -394,14 +435,6 @@ func sortParameters[P any](parameters []P, key func(P) uint16, name func(uint16)
 		}
 	}
 	return nil
-}
-
-// keyNames are for the types with parameters, which can have a name or a number.
-var keyNames = map[Type]func(uint16) string{
-	Type(dns.TypeSVCB):       svcbutil.KeyToString,
-	Type(dns.TypeHTTPS):      svcbutil.KeyToString,
-	Type(dns.TypeDELEG):      delegutil.KeyToString,
-	Type(dns.TypeDELEGPARAM): delegutil.KeyToString,
 }
 
 var (

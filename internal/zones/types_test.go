@@ -87,13 +87,13 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 	}{
 		{"x.y.dname.example", "A", "192.0.2.1", "name", `below "dname.example"`},
 		{"dname.example", "NS", "ns.example.", "type", "DNAME"},
-		{"dname.example", "CNAME", "x.example.", "type", "CNAME"},
-		{"cut.example", "DNAME", "new.example.", "type", "NS"},
-		{"b.example", "DNAME", "new.example.", "type", "names below it"},
+		{"dname.example", "CNAME", "x.example.", "type", `"dname.example." cannot have a CNAME, because it has other record sets: DNAME`},
+		{"example", "CNAME", "x.example.", "type", `"example." cannot have a CNAME, because it is the zone's own name`},
+		{"cut.example", "DNAME", "new.example.", "type", `"cut.example." cannot have both a DNAME and an NS`},
+		{"b.example", "DNAME", "new.example.", "type", `"b.example." cannot have a DNAME while names below it`},
 		{"example", "DNAME", "new.test.", "type", "names below it"},
-		{"alias.example", "SRV", "0 0 1 x.example.", "type", "CNAME"},
-		{"*.example", "DNAME", "new.example.", "type", "wildcard"},
-		{"example", "DS", "1 13 2 00", "type", "zone above"},
+		{"alias.example", "SRV", "0 0 1 x.example.", "type", `"alias.example." cannot have a record set of type SRV, because it has a CNAME`},
+		{"example", "DS", "1 13 2 00", "type", `"example." cannot have a DS`},
 	} {
 		_, err := store.Apply(set("z", "new", test.name, test.recordType, test.value))
 		var problem *zones.Problem
@@ -101,14 +101,63 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 			t.Errorf("%s %s: %v, want a problem with the %s about %q", test.name, test.recordType, err, test.field, test.reason)
 		}
 	}
-	two := set("z", "new", "two.example", "DNAME", "a.example.", "b.example.")
-	if _, err := store.Apply(two); err == nil || !strings.Contains(err.Error(), "only one DNAME") {
-		t.Errorf("two DNAMEs: %v", err)
-	}
 	apex := zones.NewStore()
 	apply(t, apex, zone("z", "example"), set("z", "1", "example", "NS", "ns.test."), set("z", "2", "example", "DNAME", "new.test."))
 	if got, _ := apex.Lookup(wire.Query{Name: "x.example.", Type: wire.TypeA}); owners(got.Answer) != "example. x.example." {
 		t.Errorf("a DNAME at the top of a zone answers %+v", got)
+	}
+}
+
+func TestTypesThatCanNeverBeAsWantedFailTheCheck(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		change        zones.Change
+		field, reason string
+	}{
+		{set("z", "new", "*.example", "DNAME", "new.example."), "type", "wildcard"},
+		{set("z", "new", "two.example", "DNAME", "a.example.", "b.example."), "values", "only one DNAME"},
+	} {
+		err := test.change.Check()
+		var problem *zones.Problem
+		if !errors.As(err, &problem) || problem.Field != test.field || !strings.Contains(problem.Reason, test.reason) {
+			t.Errorf("%+v: %v, want a problem with the %s about %q", test.change.RecordSet, err, test.field, test.reason)
+		}
+	}
+}
+
+func TestAChangeThatFailsItsCheckIsUnreadableAndNotRefused(t *testing.T) {
+	t.Parallel()
+	store := zones.NewStore()
+	apply(t, store, zone("z", "example"))
+	for _, change := range []zones.Change{
+		set("z", "1", "a.example", "FUTURE", "x"),
+		set("z", "1", "a.example", "A", "x"),
+		zone("other", "a..example"),
+	} {
+		_, err := store.Apply(change)
+		var refusal *zones.Problem
+		if err == nil || errors.As(err, &refusal) {
+			t.Errorf("%+v: %v, want an error that is not a refusal", change, err)
+		}
+	}
+}
+
+func TestSameValuesIgnoresOrderAndSpelling(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		recordType string
+		a, b       []string
+		same       bool
+	}{
+		{"AAAA", []string{"2001:db8::1", "2001:db8::2"}, []string{"2001:DB8::2", "2001:DB8:0::1"}, true},
+		{"AAAA", []string{"2001:db8::1", "2001:db8::2"}, []string{"2001:db8::1"}, false},
+		{"MX", []string{"10 a.example."}, []string{"10 b.example."}, false},
+		{"MX", []string{"x"}, []string{"x"}, false},
+		{"FUTURE", []string{"x"}, []string{"x"}, false},
+	} {
+		if got := zones.SameValues(test.recordType, test.a, test.b); got != test.same {
+			t.Errorf("%s %q and %q are the same: %v", test.recordType, test.a, test.b, got)
+		}
 	}
 }
 

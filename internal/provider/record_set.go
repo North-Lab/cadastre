@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -110,14 +111,10 @@ func (r *recordSetResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 	if err != nil {
-		var problems diag.Diagnostics
-		report(&problems, summary, err)
-		resp.Diagnostics.Append(config.atField(problems)...)
+		config.reportAtField(&resp.Diagnostics, summary, err)
 		return
 	}
-	created := newRecordSetModel(ctx, set, &resp.Diagnostics)
-	created.keepSpelling(plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, created)...)
+	keepRecordSet(ctx, &resp.State, set, plan, &resp.Diagnostics)
 }
 
 func (r *recordSetResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -135,9 +132,7 @@ func (r *recordSetResource) Read(ctx context.Context, req resource.ReadRequest, 
 		report(&resp.Diagnostics, "The record set was not read", err)
 		return
 	}
-	found := newRecordSetModel(ctx, set, &resp.Diagnostics)
-	found.keepSpelling(state)
-	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
+	keepRecordSet(ctx, &resp.State, set, state, &resp.Diagnostics)
 }
 
 func (r *recordSetResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -150,14 +145,18 @@ func (r *recordSetResource) Update(ctx context.Context, req resource.UpdateReque
 	}
 	set, err := call[client.RecordSet](r.api.ReplaceRecordSet(ctx, plan.ZoneID.ValueString(), plan.ID.ValueString(), settings))
 	if err != nil {
-		var problems diag.Diagnostics
-		report(&problems, "The record set was not changed", err)
-		resp.Diagnostics.Append(config.atField(problems)...)
+		config.reportAtField(&resp.Diagnostics, "The record set was not changed", err)
 		return
 	}
-	changed := newRecordSetModel(ctx, set, &resp.Diagnostics)
-	changed.keepSpelling(plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, changed)...)
+	keepRecordSet(ctx, &resp.State, set, plan, &resp.Diagnostics)
+}
+
+// keepRecordSet puts what the API answered in the state, in the spelling of the
+// earlier plan or state.
+func keepRecordSet(ctx context.Context, state *tfsdk.State, set client.RecordSet, earlier recordSetModel, diags *diag.Diagnostics) {
+	model := newRecordSetModel(ctx, set, diags)
+	model.keepSpelling(earlier)
+	diags.Append(state.Set(ctx, model)...)
 }
 
 func (r *recordSetResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

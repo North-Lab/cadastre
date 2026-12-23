@@ -17,36 +17,15 @@ import (
 // and the state have both, so that changing from one to the other, or importing,
 // plans nothing.
 
-// place returns where a model has a typed field: a *types.Set or a *types.String.
-func (m *recordSetModel) place(f typedField) any {
-	switch f.name {
-	case "a":
-		return &m.A
-	case "aaaa":
-		return &m.AAAA
-	case "caa":
-		return &m.CAA
-	case "cname":
-		return &m.CNAME
-	case "mx":
-		return &m.MX
-	case "srv":
-		return &m.SRV
-	case "txt":
-		return &m.TXT
-	}
-	panic("there is no typed field " + f.name)
-}
-
 func (m *recordSetModel) typed(f typedField) attr.Value {
-	if set, ok := m.place(f).(*types.Set); ok {
+	if set, ok := f.place(m).(*types.Set); ok {
 		return *set
 	}
-	return *m.place(f).(*types.String)
+	return *f.place(m).(*types.String)
 }
 
 func (m *recordSetModel) setTyped(f typedField, v attr.Value) {
-	switch place := m.place(f).(type) {
+	switch place := f.place(m).(type) {
 	case *types.Set:
 		*place = v.(types.Set)
 	case *types.String:
@@ -82,20 +61,26 @@ func (m *recordSetModel) field() *typedField {
 
 // written returns the type and values of a configuration, or false when they
 // are not known yet.
-func (m *recordSetModel) written(ctx context.Context) (zones.RecordSet, bool) {
-	set := zones.RecordSet{Name: ".", Type: m.Type.ValueString()}
+func (m *recordSetModel) written(ctx context.Context) (set zones.RecordSet, known bool) {
+	set.Type = m.Type.ValueString()
 	f := m.field()
 	if f != nil {
 		set.Type = f.recordType.String()
 	}
-	switch _, unknown := m.given(); {
-	case f == nil && (m.Type.IsUnknown() || len(unknown) > 0), !isKnown(ctx, m.Values):
+	if !isKnown(ctx, m.Values) {
 		return set, false
-	case !m.Values.IsNull():
+	}
+	// A typed field that is not known yet may turn out to be set, and make the type.
+	if _, unknown := m.given(); f == nil && (m.Type.IsUnknown() || len(unknown) > 0) {
+		return set, false
+	}
+	if !m.Values.IsNull() {
 		return set, !m.Values.ElementsAs(ctx, &set.Values, false).HasError()
-	case f == nil:
+	}
+	if f == nil {
 		return set, true
-	case !isKnown(ctx, m.typed(*f)):
+	}
+	if !isKnown(ctx, m.typed(*f)) {
 		return set, false
 	}
 	set.Values = f.values(m.typed(*f))
@@ -137,8 +122,10 @@ func (m *recordSetModel) checkForm(ctx context.Context, diags *diag.Diagnostics)
 
 // shows reports whether an attribute means the same as the values of a set.
 func (f typedField) shows(v attr.Value, set zones.RecordSet) bool {
-	return set.SameValues(zones.RecordSet{Name: ".", Type: f.recordType.String(), Values: f.values(v)}) ||
-		set.Type == f.recordType.String() && f.view(set.Values).Equal(v)
+	if set.Type != f.recordType.String() {
+		return false
+	}
+	return zones.SameValues(set.Type, set.Values, f.values(v)) || f.view(set.Values).Equal(v)
 }
 
 // show fills the typed fields from the type and values.
@@ -182,68 +169,94 @@ func (r *recordSetResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	isReplaced := plan.planValues(ctx, config, state, &resp.Diagnostics)
+	wanted, known := config.written(ctx)
+	keepsState := known && state != nil && config.means(ctx, wanted, *state)
+	switch {
+	case keepsState:
+		plan.planState(*state)
+	case known:
+		plan.planWritten(ctx, wanted, &resp.Diagnostics)
+	default:
+		plan.planUnknown(wanted.Type, config.Values)
+	}
+	plan.planConfigured(config, keepsState)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
-	if isReplaced {
+	// The type is empty while it is not known, and then it may be another one.
+	if state != nil && wanted.Type != state.Type.ValueString() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("type"))
 	}
 }
 
-// planValues reports whether the type is not the one in the state.
-func (m *recordSetModel) planValues(ctx context.Context, config recordSetModel, state *recordSetModel, diags *diag.Diagnostics) (isReplaced bool) {
-	set, known := config.written(ctx)
-	m.Type = types.StringValue(set.Type)
-	if set.Type == "" {
-		m.Type = types.StringUnknown()
-	}
-	switch {
-	case known && state != nil && config.means(ctx, set, *state):
-		m.Type, m.Values = state.Type, state.Values
-		for _, f := range typedFields {
-			m.setTyped(f, state.typed(f))
-		}
-	case known:
-		values, problems := types.SetValueFrom(ctx, types.StringType, set.Values)
-		diags.Append(problems...)
-		m.Values = values
-		m.show(set.Values)
-	default:
-		m.Values = config.Values
-		if config.Values.IsNull() {
-			m.Values = types.SetUnknown(types.StringType)
-		}
-		for _, f := range typedFields {
-			if m.Type.IsUnknown() || f.recordType.String() == set.Type {
-				m.setTyped(f, f.unknown())
-			} else {
-				m.setTyped(f, f.null())
-			}
-		}
-	}
-	isReplaced = state != nil && !m.Type.Equal(state.Type)
-	// OpenTofu wants what is configured, unless the state has a value for it.
-	kept := known && state != nil && m.Values.Equal(state.Values)
+// planState plans no change of the type and the values.
+func (m *recordSetModel) planState(state recordSetModel) {
+	m.Type, m.Values = state.Type, state.Values
 	for _, f := range typedFields {
-		if v := config.typed(f); !v.IsNull() && (!kept || m.typed(f).IsNull()) {
+		m.setTyped(f, state.typed(f))
+	}
+}
+
+func (m *recordSetModel) planWritten(ctx context.Context, wanted zones.RecordSet, diags *diag.Diagnostics) {
+	values, problems := types.SetValueFrom(ctx, types.StringType, wanted.Values)
+	diags.Append(problems...)
+	m.Type, m.Values = typeOrUnknown(wanted.Type), values
+	m.show(wanted.Values)
+}
+
+func typeOrUnknown(recordType string) types.String {
+	if recordType == "" {
+		return types.StringUnknown()
+	}
+	return types.StringValue(recordType)
+}
+
+// planUnknown plans values that are not known yet. The type is empty when it is
+// not known either.
+func (m *recordSetModel) planUnknown(recordType string, configured types.Set) {
+	m.Type, m.Values = typeOrUnknown(recordType), configured
+	if configured.IsNull() {
+		m.Values = types.SetUnknown(types.StringType)
+	}
+	for _, f := range typedFields {
+		if recordType == "" || f.recordType.String() == recordType {
+			m.setTyped(f, f.unknown())
+		} else {
+			m.setTyped(f, f.null())
+		}
+	}
+}
+
+// planConfigured puts back what the configuration has, because OpenTofu refuses
+// a plan with anything else. Only a value from the state may differ, so that
+// another spelling plans nothing.
+func (m *recordSetModel) planConfigured(config recordSetModel, isFromState bool) {
+	for _, f := range typedFields {
+		if v := config.typed(f); !v.IsNull() && (!isFromState || m.typed(f).IsNull()) {
 			m.setTyped(f, v)
 		}
 	}
 	if config.Type.IsUnknown() {
 		m.Type = config.Type
 	}
-	return isReplaced
 }
 
 // means reports whether the state already has the values of a configuration.
 func (m *recordSetModel) means(ctx context.Context, wanted zones.RecordSet, state recordSetModel) bool {
-	held := zones.RecordSet{Name: ".", Type: state.Type.ValueString()}
+	held := zones.RecordSet{Type: state.Type.ValueString()}
 	if state.Values.ElementsAs(ctx, &held.Values, false).HasError() {
 		return false
 	}
 	if f := m.field(); f != nil && m.Values.IsNull() {
 		return f.shows(m.typed(*f), held)
 	}
-	return wanted.SameValues(held)
+	return wanted.Type == held.Type && zones.SameValues(held.Type, wanted.Values, held.Values)
+}
+
+// reportAtField adds the errors of a refused change, at the attributes that the
+// configuration has.
+func (m *recordSetModel) reportAtField(diags *diag.Diagnostics, summary string, err error) {
+	var problems diag.Diagnostics
+	report(&problems, summary, err)
+	diags.Append(m.atField(problems)...)
 }
 
 // atField moves errors about the type or the values to the typed field that the

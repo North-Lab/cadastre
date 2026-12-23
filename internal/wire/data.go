@@ -58,8 +58,8 @@ func (d Data) record(owner Name, ttl uint32) dns.RR {
 	return rr
 }
 
-// Mailbox is the address of the person in charge of a zone, written as a name
-// whose first label is the part before the @.
+// Mailbox is an address for mail, such as that of the person in charge of a zone,
+// written as a name whose first label is the part before the @.
 type Mailbox struct{ escaped string }
 
 // ParseMailbox reads a mailbox. Unlike in any other name, a dot inside a label
@@ -67,7 +67,7 @@ type Mailbox struct{ escaped string }
 func ParseMailbox(text string) (Mailbox, error) {
 	labels, err := parseLabels(text)
 	if err == nil && slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, `\`) }) {
-		err = errors.New("it has a backslash")
+		err = errBackslashInMailbox
 	}
 	if err != nil {
 		return Mailbox{}, fmt.Errorf("%q is not a mailbox: %w", text, err)

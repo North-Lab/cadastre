@@ -80,6 +80,7 @@ func TestTofuImportsRecordSetsIntoTypedFields(t *testing.T) {
 		imports += fmt.Sprintf("import {\n  to = cadastre_record_set.%s\n  id = \"home.example %s.home.example %s\"\n}\n", name, name, set.recordType)
 	}
 	createRecordSet(t, node, zone.Id, recordSet("binary.home.example", "TXT", 60, `"\255"`))
+	createRecordSet(t, node, zone.Id, recordSet("joined.home.example", "TXT", 60, `"a" "b"`, `"ab"`))
 	createRecordSet(t, node, zone.Id, recordSet("tlsa.home.example", "TLSA", 60, "3 1 1 "+digest32))
 	before := serial(t, node, zone.Id)
 
@@ -90,7 +91,7 @@ func TestTofuImportsRecordSetsIntoTypedFields(t *testing.T) {
 	})
 	t.Run("written by tofu", func(t *testing.T) {
 		tofu := harness.NewTofu(t, node)
-		for name, recordType := range map[string]string{"binary": "TXT", "tlsa": "TLSA"} {
+		for name, recordType := range map[string]string{"binary": "TXT", "joined": "TXT", "tlsa": "TLSA"} {
 			imports += fmt.Sprintf("import {\n  to = cadastre_record_set.%s\n  id = \"home.example %s.home.example %s\"\n}\n", name, name, recordType)
 		}
 		tofu.Write(imports)
@@ -156,6 +157,80 @@ func TestTofuPlansNothingForAnotherSpellingOfAValue(t *testing.T) {
 	tofu.Apply()
 }
 
+func TestTofuSplitsLongTextsByTheirBytes(t *testing.T) {
+	t.Parallel()
+	const (
+		quotes = `"\`
+		accent = "é"
+	)
+	// The accent has bytes 255 and 256, and every byte before it but 'a' is escaped.
+	front := strings.Repeat(quotes, 100) + strings.Repeat("a", 54)
+	text := front + accent + strings.Repeat(quotes, 20)
+	first, rest := front+accent[:1], accent[1:]+strings.Repeat(quotes, 20)
+
+	escape := strings.NewReplacer(`"`, `\"`, `\`, `\\`, "\xc3", `\195`, "\xa9", `\169`)
+	typed, _ := json.Marshal([]string{text})
+	generic, _ := json.Marshal([]string{`"` + escape.Replace(front) + `\195\169` + escape.Replace(strings.Repeat(quotes, 20)) + `"`})
+	node, tofu := startWithTofu(t, homeZone+
+		block("typed", "txt = "+string(typed))+
+		block("generic", "type = \"TXT\"\n  values = "+string(generic)))
+	tofu.Apply()
+	for _, name := range []string{"typed", "generic"} {
+		answers := ask(t, node, "tcp", question{name: name + ".home.example.", recordType: dnsmessage.TypeTXT}).Answers
+		if len(answers) != 1 || !slices.Equal(answers[0].Body.(*dnsmessage.TXTResource).TXT, []string{first, rest}) {
+			t.Errorf("%s answers %q, want the strings %q and %q", name, show(answers), first, rest)
+		}
+	}
+
+	config := homeZone + "import {\n  to = cadastre_zone.home\n  id = \"home.example\"\n}\n"
+	for _, name := range []string{"typed", "generic"} {
+		config += block(name, "txt = "+string(typed)) +
+			fmt.Sprintf("import {\n  to = cadastre_record_set.%s\n  id = \"home.example %s.home.example TXT\"\n}\n", name, name)
+	}
+	importing := harness.NewTofu(t, node)
+	importing.Write(config)
+	before := serial(t, node, listZones(t, node)[0].Id)
+	importing.Apply()
+	if after := serial(t, node, listZones(t, node)[0].Id); after != before {
+		t.Errorf("importing the texts changed the zone: serial %d after %d", after, before)
+	}
+}
+
+func TestTofuPlansOnlyOtherValuesThatTheAPIWrote(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, homeZone+
+		block("mail", `mx = [{ preference = 10, exchange = "mail.home.example." }]`)+
+		block("host", `aaaa = ["2001:db8::1", "2001:db8::2"]`))
+	tofu.Apply()
+	zone := listZones(t, node)[0].Id
+	replace := func(name, recordType string, values ...string) {
+		t.Helper()
+		sets := listRecordSets(t, node, zone)
+		i := slices.IndexFunc(sets, func(s client.RecordSet) bool { return s.Type == recordType })
+		if i < 0 {
+			t.Fatalf("there is no %s record set in %+v", recordType, sets)
+		}
+		response, err := node.AdminClient().ReplaceRecordSetWithResponse(t.Context(), zone, sets[i].Id, recordSet(name, recordType, 60, values...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.JSON200 == nil || !slices.Equal(response.JSON200.Values, values) {
+			t.Fatalf("replacing answered %s: %s", response.Status(), response.Body)
+		}
+	}
+	replace("mail.home.example", "MX", "010 MAIL.home.example.")
+	replace("host.home.example", "AAAA", "2001:DB8:0::2", "2001:DB8:0::1")
+	requirePlan(t, tofu, map[string]string{})
+
+	replace("mail.home.example", "MX", "20 mail.home.example.")
+	replace("host.home.example", "AAAA", "2001:db8::3")
+	requirePlan(t, tofu, map[string]string{"cadastre_record_set.mail": "update", "cadastre_record_set.host": "update"})
+	tofu.Apply()
+	if got := show(ask(t, node, "udp", question{name: "mail.home.example.", recordType: dnsmessage.TypeMX}).Answers); len(got) != 1 || !strings.Contains(got[0], "10 mail.home.example.") {
+		t.Errorf("after the update the answer is %q", got)
+	}
+}
+
 func TestTofuReplacesARecordSetWhoseTypedFieldBecomesAnother(t *testing.T) {
 	t.Parallel()
 	node, tofu := startWithTofu(t, homeZone+block("www", `a = ["192.0.2.1"]`))
@@ -186,12 +261,24 @@ func TestTofuNamesTheTypedFieldAtFault(t *testing.T) {
 		{"a number out of range", `srv = [{ priority = 0, weight = 0, port = 70000, target = "a.example." }]`, "srv ", "a port"},
 		{"a tag", `caa = [{ flags = 0, tag = "is sue", value = "x" }]`, "caa ", "letters and digits"},
 		{"a refused type", "type = \"SOA\"\n  values = [\"x\"]", "type ", "soa settings"},
-		{"a type that cannot be there", `cname = "a.example."`, "cname ", "other record sets"},
+		{"a type that cannot be there", `cname = "a.example."`, "cname ", `"test.home.example." cannot have a CNAME, because it has other record sets: TXT`},
 	} {
 		tofu.Write(homeZone + block("test", test.settings))
 		errs := tofu.Refused("apply", "-auto-approve")
 		if len(errs) != 1 || errs[0].Address != "cadastre_record_set.test" || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), test.code) || !strings.Contains(errs[0].Detail, test.reason) {
 			t.Errorf("%s: %+v", test.name, errs)
+		}
+	}
+}
+
+func TestTofuRefusesANullInATypedField(t *testing.T) {
+	t.Parallel()
+	_, tofu := startWithTofu(t, homeZone)
+	for _, field := range []string{"a", "aaaa", "caa", "mx", "srv", "txt"} {
+		tofu.Write(homeZone + block("test", field+" = [null]"))
+		errs := tofu.Refused("plan")
+		if !slices.ContainsFunc(errs, func(e harness.Diagnostic) bool { return strings.Contains(e.Detail, `"" is not a valid`) }) {
+			t.Errorf("%s: %+v", field, errs)
 		}
 	}
 }

@@ -18,7 +18,10 @@ const (
 // the wire, without escapes, so a label never contains a dot.
 type Name string
 
-var errDotInLabel = errors.New("a dot inside a label is not supported")
+var (
+	errDotInLabel         = errors.New("a dot inside a label is not supported")
+	errBackslashInMailbox = errors.New("it has a backslash")
+)
 
 // ParseName reads a full name in zone-file syntax. The trailing dot is
 // optional, and a space needs no escape.

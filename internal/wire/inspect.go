@@ -17,7 +17,8 @@ var errMalformed = errors.New("malformed message")
 
 // checkNames refuses a raw message that has a name with a dot inside a label.
 // miekg/dns has no escapes, so it would decode such a name to the same string
-// as a different name (ADR 0001).
+// as a different name (ADR 0001). It does escape the dots of a mailbox, but not
+// the backslashes, so there a backslash is what makes two names look the same.
 func checkNames(message []byte) error {
 	if len(message) < dns.MsgHeaderSize {
 		return errMalformed
@@ -79,9 +80,11 @@ func (r *rawReader) number(size int) int {
 	return value
 }
 
-func (r *rawReader) name() { r.checkedName(false) }
+func (r *rawReader) name() { r.nameWithout('.', errDotInLabel) }
 
-func (r *rawReader) checkedName(dotsAllowed bool) {
+func (r *rawReader) mailbox() { r.nameWithout('\\', errBackslashInMailbox) }
+
+func (r *rawReader) nameWithout(refused byte, reason error) {
 	if r.err != nil {
 		return
 	}
@@ -105,8 +108,8 @@ func (r *rawReader) checkedName(dotsAllowed bool) {
 				r.fail(errMalformed)
 				return
 			}
-			if !dotsAllowed && bytes.IndexByte(r.message[position+1:end], '.') >= 0 {
-				r.fail(errDotInLabel)
+			if bytes.IndexByte(r.message[position+1:end], refused) >= 0 {
+				r.fail(reason)
 				return
 			}
 			position = end
@@ -152,15 +155,23 @@ func (r *rawReader) namesInData(recordType uint16) {
 		reportChannelOption = 18
 	)
 	switch recordType {
-	case dns.TypeNS, dns.TypeMD, dns.TypeMF, dns.TypeCNAME, dns.TypeMB, dns.TypeMG, dns.TypeMR, dns.TypePTR,
+	case dns.TypeNS, dns.TypeMD, dns.TypeMF, dns.TypeCNAME, dns.TypeMB, dns.TypePTR,
 		dns.TypeNSAPPTR, dns.TypeNXT, dns.TypeDNAME, dns.TypeNSEC, dns.TypeTKEY, dns.TypeTSIG:
 		r.name()
-	case dns.TypeMINFO, dns.TypeRP, dns.TypeTALINK:
+	case dns.TypeMG, dns.TypeMR:
+		r.mailbox()
+	case dns.TypeMINFO:
+		r.mailbox()
+		r.mailbox()
+	case dns.TypeRP:
+		r.mailbox()
+		r.name()
+	case dns.TypeTALINK:
 		r.name()
 		r.name()
 	case dns.TypeSOA:
 		r.name()
-		r.checkedName(true)
+		r.mailbox()
 	case dns.TypeMX, dns.TypeAFSDB, dns.TypeRT, dns.TypeKX, dns.TypeLP, dns.TypeSVCB, dns.TypeHTTPS:
 		r.skip(2)
 		r.name()

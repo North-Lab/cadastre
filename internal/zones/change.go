@@ -104,9 +104,13 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
 // *Problem, and any other error means that this version cannot read the change.
+//
+// Whoever wrote the change checked it, so one that fails its Check has something
+// that only another version knows, such as a new record type.
 func (s *Store) Apply(c Change) (Change, error) {
-	if err := c.checkForm(); err != nil {
-		return Change{}, err
+	if err := c.Check(); err != nil {
+		// Only the text, because wrapping a *Problem would make this a refusal.
+		return Change{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,12 +225,14 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 // checkPlace refuses a type that cannot be at a name, or beside what is there.
 func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) error {
 	atApex := len(labels) == 0
-	refuse := func(reason string) error { return &Problem{Conflict, "type", reason} }
+	refuse := func(reason string, about ...any) error {
+		return &Problem{Conflict, "type", fmt.Sprintf(reason, about...)}
+	}
 	switch {
 	case wanted == wire.TypeCNAME && atApex:
-		return refuse("a zone's own name cannot have a CNAME, because it has an SOA")
+		return refuse("%q cannot have a CNAME, because it is the zone's own name and has an SOA", name)
 	case wanted == wire.TypeDS && atApex:
-		return refuse("a zone's own name cannot have a DS, because that belongs in the zone above")
+		return refuse("%q cannot have a DS, because it is the zone's own name and a DS belongs in the zone above", name)
 	}
 	// Nothing can exist below a DNAME (RFC 6672, section 2.4).
 	for i := range labels {
@@ -242,14 +248,14 @@ func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) err
 	switch {
 	// A CNAME is the only record set of its name (RFC 2181, section 10.1).
 	case wanted == wire.TypeCNAME && len(place.sets) > 0:
-		return refuse("a name with other record sets cannot have a CNAME")
+		return refuse("%q cannot have a CNAME, because it has other record sets: %s", name, place.types())
 	case has(wire.TypeCNAME):
-		return refuse("a name with a CNAME cannot have other record sets")
+		return refuse("%q cannot have a record set of type %s, because it has a CNAME", name, wanted)
 	case wanted == wire.TypeDNAME && len(place.children) > 0:
-		return refuse("a name cannot have a DNAME while names below it have record sets")
+		return refuse("%q cannot have a DNAME while names below it have record sets", name)
 	// RFC 6672, section 2.3.
 	case !atApex && (wanted == wire.TypeDNAME && has(wire.TypeNS) || wanted == wire.TypeNS && has(wire.TypeDNAME)):
-		return refuse("a name cannot have both a DNAME and an NS record set, unless it is the zone's own name")
+		return refuse("%q cannot have both a DNAME and an NS record set, because it is not the zone's own name", name)
 	}
 	return nil
 }
@@ -347,28 +353,37 @@ func parseSet(set RecordSet) (parsedSet, error) {
 	if isWildcard(name) && (recordType == wire.TypeNS || recordType == wire.TypeDNAME) {
 		return parsedSet{}, invalid("type", fmt.Errorf("a wildcard cannot have %s records, because their meaning is not defined (RFC 4592)", recordType))
 	}
-	if len(set.Values) == 0 {
-		return parsedSet{}, invalid("values", errors.New("a record set needs at least one value"))
+	values, err := parseValues(recordType, set.Values)
+	if err != nil {
+		return parsedSet{}, err
 	}
-	if (recordType == wire.TypeCNAME || recordType == wire.TypeDNAME) && len(set.Values) > 1 {
-		return parsedSet{}, invalid("values", fmt.Errorf("a name can have only one %s", recordType))
-	}
-	parsed := parsedSet{name: name, key: name.Key(), recordType: recordType}
-	for i, text := range set.Values {
-		field := fmt.Sprintf("values[%d]", i)
-		value, err := wire.ParseData(recordType, text)
-		if err != nil {
-			return parsedSet{}, invalid(field, err)
-		}
-		if slices.ContainsFunc(parsed.values, value.Equal) {
-			return parsedSet{}, invalid(field, fmt.Errorf("%q is there more than once", text))
-		}
-		parsed.values = append(parsed.values, value)
-	}
+	parsed := parsedSet{name, name.Key(), recordType, values}
 	if !wire.FitInMessage(parsed.records(name, set.TTL)) {
 		return parsedSet{}, invalid("values", errors.New("the values do not fit in one DNS message"))
 	}
 	return parsed, nil
+}
+
+func parseValues(recordType wire.Type, texts []string) ([]wire.Data, error) {
+	if len(texts) == 0 {
+		return nil, invalid("values", errors.New("a record set needs at least one value"))
+	}
+	if (recordType == wire.TypeCNAME || recordType == wire.TypeDNAME) && len(texts) > 1 {
+		return nil, invalid("values", fmt.Errorf("a name can have only one %s", recordType))
+	}
+	var values []wire.Data
+	for i, text := range texts {
+		field := fmt.Sprintf("values[%d]", i)
+		value, err := wire.ParseData(recordType, text)
+		if err != nil {
+			return nil, invalid(field, err)
+		}
+		if slices.ContainsFunc(values, value.Equal) {
+			return nil, invalid(field, fmt.Errorf("%q is there more than once", text))
+		}
+		values = append(values, value)
+	}
+	return values, nil
 }
 
 func (p parsedSet) records(owner wire.Name, ttl uint32) []wire.Record {
@@ -379,13 +394,17 @@ func (p parsedSet) records(owner wire.Name, ttl uint32) []wire.Record {
 	return records
 }
 
-// SameValues reports whether two valid record sets have one type and mean the
-// same values, in any order and spelling.
-func (s RecordSet) SameValues(other RecordSet) bool {
-	a, errA := parseSet(s)
-	b, errB := parseSet(other)
-	if errA != nil || errB != nil || s.Type != other.Type || len(a.values) != len(b.values) {
+// SameValues reports whether two lists of valid values of one type mean the
+// same, in any order and spelling.
+func SameValues(recordType string, a, b []string) bool {
+	t, err := wire.ParseType(recordType)
+	if err != nil {
 		return false
 	}
-	return !slices.ContainsFunc(a.values, func(value wire.Data) bool { return !slices.ContainsFunc(b.values, value.Equal) })
+	valuesA, errA := parseValues(t, a)
+	valuesB, errB := parseValues(t, b)
+	if errA != nil || errB != nil || len(valuesA) != len(valuesB) {
+		return false
+	}
+	return !slices.ContainsFunc(valuesA, func(value wire.Data) bool { return !slices.ContainsFunc(valuesB, value.Equal) })
 }
