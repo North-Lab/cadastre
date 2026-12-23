@@ -1,0 +1,201 @@
+package identity
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/North-Lab/cadastre/internal/problem"
+)
+
+type Operation string
+
+const (
+	CreateProvider  Operation = "create-provider"
+	ReplaceProvider Operation = "replace-provider"
+	DeleteProvider  Operation = "delete-provider"
+	CreateSession   Operation = "create-session"
+	DeleteSession   Operation = "delete-session"
+)
+
+// Change is one change to the provider or the sessions. It is stored in the
+// Raft log, so a node must be able to read what an older version wrote.
+type Change struct {
+	Operation Operation `json:"operation"`
+	Provider  *Provider `json:"provider,omitempty"`
+	Session   *Session  `json:"session,omitempty"`
+	// At is when a session was created. Sessions that expired before it are
+	// forgotten, and the nodes must agree on which those are.
+	At time.Time `json:"at,omitzero"`
+}
+
+// Check finds the mistakes that do not depend on what the store holds.
+func (c Change) Check() error {
+	if err := c.checkForm(); err != nil {
+		return err
+	}
+	if c.Operation == CreateProvider || c.Operation == ReplaceProvider {
+		return c.Provider.Check()
+	}
+	return nil
+}
+
+func (c Change) checkForm() error {
+	switch c.Operation {
+	case CreateProvider, ReplaceProvider:
+		if c.Provider == nil {
+			return fmt.Errorf("the change %q has no provider", c.Operation)
+		}
+	case CreateSession, DeleteSession:
+		if c.Session == nil || c.Session.Hash == "" {
+			return fmt.Errorf("the change %q has no session with a hash", c.Operation)
+		}
+	case DeleteProvider:
+	default:
+		return fmt.Errorf("unknown change %q", c.Operation)
+	}
+	return nil
+}
+
+// Check finds the mistakes that do not need the provider's answer.
+func (p Provider) Check() error {
+	if err := checkIssuer(p.Issuer); err != nil {
+		return problem.New(problem.Invalid, "issuer", err.Error())
+	}
+	if err := checkText("client ID", p.ClientID); err != nil {
+		return problem.New(problem.Invalid, "client_id", err.Error())
+	}
+	if len(p.AdminGroups)+len(p.ReadOnlyGroups) == 0 {
+		return problem.New(problem.Invalid, "admin_groups", "admin_groups or read_only_groups needs a group, or nobody can log in")
+	}
+	seen := map[string]string{}
+	for _, role := range []struct {
+		field  string
+		groups []string
+	}{{"admin_groups", p.AdminGroups}, {"read_only_groups", p.ReadOnlyGroups}} {
+		for i, group := range role.groups {
+			err := checkText("group", group)
+			if other, taken := seen[group]; err == nil && taken {
+				err = fmt.Errorf("the group %q is already in %s", group, other)
+			}
+			if err != nil {
+				return problem.New(problem.Invalid, fmt.Sprintf("%s[%d]", role.field, i), err.Error())
+			}
+			seen[group] = role.field
+		}
+	}
+	return nil
+}
+
+func checkIssuer(issuer string) error {
+	parsed, err := url.Parse(issuer)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || strings.ContainsAny(issuer, "?#") {
+		return fmt.Errorf("%q is not an issuer: it must be an address such as https://id.example.com", issuer)
+	}
+	return nil
+}
+
+func checkText(what, text string) error {
+	switch {
+	case text == "":
+		return fmt.Errorf("the %s is empty", what)
+	case strings.TrimSpace(text) != text:
+		return fmt.Errorf("the %s %q starts or ends with a space", what, text)
+	case strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
+		return fmt.Errorf("the %s %q has a character that cannot be printed", what, text)
+	}
+	return nil
+}
+
+// Apply makes a change, or refuses it and changes nothing. A refusal is a
+// *problem.Problem, and any other error means that this version cannot read the
+// change.
+func (s *Store) Apply(c Change) (Change, error) {
+	if err := c.checkForm(); err != nil {
+		return Change{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	switch c.Operation {
+	case CreateProvider:
+		err = s.createProvider(*c.Provider)
+	case ReplaceProvider:
+		err = s.replaceProvider(*c.Provider)
+	case DeleteProvider:
+		err = s.deleteProvider()
+	case CreateSession:
+		err = s.createSession(*c.Session, c.At)
+	case DeleteSession:
+		err = s.deleteSession(c.Session.Hash)
+	default:
+		err = errors.New("unknown change")
+	}
+	return c, err
+}
+
+// createProvider refuses even the settings that are already there, because the
+// one provider has no ID that tells a writer whether it set them.
+func (s *Store) createProvider(wanted Provider) error {
+	if err := wanted.Check(); err != nil {
+		return err
+	}
+	if s.provider != nil {
+		return problem.New(problem.Conflict, "", "an identity provider is already set, and there can be only one")
+	}
+	s.provider = &wanted
+	return nil
+}
+
+// replaceProvider ends every session if the issuer or the client changes. The
+// same subject at another issuer is someone else.
+func (s *Store) replaceProvider(wanted Provider) error {
+	if s.provider == nil {
+		return errNoProvider()
+	}
+	if err := wanted.Check(); err != nil {
+		return err
+	}
+	if !s.provider.sameClient(wanted.Issuer, wanted.ClientID) {
+		clear(s.sessions)
+	}
+	s.provider = &wanted
+	return nil
+}
+
+func (s *Store) deleteProvider() error {
+	if s.provider == nil {
+		return errNoProvider()
+	}
+	s.provider = nil
+	clear(s.sessions)
+	return nil
+}
+
+// createSession checks the provider again, because it can change between the
+// check of someone's login and this.
+func (s *Store) createSession(wanted Session, at time.Time) error {
+	if s.provider == nil || !s.provider.sameClient(wanted.Issuer, wanted.ClientID) {
+		return problem.New(problem.Conflict, "", "the identity provider changed during the login")
+	}
+	if _, taken := s.sessions[wanted.Hash]; taken {
+		return problem.New(problem.Conflict, "", "another session has the same value")
+	}
+	wanted.Groups = slices.Clone(wanted.Groups)
+	maps.DeleteFunc(s.sessions, func(_ string, old Session) bool { return !at.Before(old.ExpiresAt) })
+	s.sessions[wanted.Hash] = wanted
+	return nil
+}
+
+func (s *Store) deleteSession(hash string) error {
+	if _, ok := s.sessions[hash]; !ok {
+		return problem.New(problem.NotFound, "", "the session has already ended")
+	}
+	delete(s.sessions, hash)
+	return nil
+}

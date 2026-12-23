@@ -86,6 +86,14 @@ _Avoid_: permission, scope
 The one local administrator, defined in the **Bootstrap file**, who can log in when the identity provider cannot be reached.
 _Avoid_: root, break-glass, superuser
 
+**Identity provider**:
+The outside system that confirms who a person is and which groups they are in, such as Pocket ID. A person is known by its stable subject.
+_Avoid_: IdP, SSO, OIDC server
+
+**Session**:
+One person's login, which carries the **Role** of their groups and ends by itself after a few hours.
+_Avoid_: login token, access token, cookie
+
 **Integration**:
 A part of Cadastre that keeps objects in step with an outside system and is their **Owner**.
 _Avoid_: plugin, connector, sync

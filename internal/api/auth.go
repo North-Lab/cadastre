@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/password"
 	"github.com/North-Lab/cadastre/internal/tokens"
 )
@@ -19,25 +21,35 @@ const (
 	emergencyAdminUser   = "admin"
 	emergencyAdminScheme = "emergencyAdmin"
 	apiTokenScheme       = "apiToken"
+	sessionScheme        = "session"
 )
 
-// publicOperations need no credentials. Each is a method and a path.
-type publicOperations map[string]bool
-
-func (p publicOperations) add(operation huma.Operation) {
-	p[operation.Method+" "+operation.Path] = true
+// exceptions are the operations open to more callers than the rule that only an
+// admin makes changes allows.
+type exceptions struct {
+	// public operations need no credentials.
+	public operations
+	// everyRole operations are changes that a read-only caller may make too.
+	everyRole operations
 }
 
-// allow treats HEAD as GET, as the router does.
-func (p publicOperations) allow(r *http.Request) bool {
+// operations holds the method and path of each.
+type operations map[string]bool
+
+func (o operations) add(operation huma.Operation) {
+	o[operation.Method+" "+operation.Path] = true
+}
+
+// include treats HEAD as GET, as the router does.
+func (o operations) include(r *http.Request) bool {
 	method := r.Method
 	if method == http.MethodHead {
 		method = http.MethodGet
 	}
-	return p[method+" "+r.URL.Path]
+	return o[method+" "+r.URL.Path]
 }
 
-// changesNothing decides what a read-only token may do, so a GET operation must
+// changesNothing decides what a read-only caller may do, so a GET operation must
 // never change anything.
 func changesNothing(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
@@ -48,7 +60,7 @@ var errUnauthorized = huma.Error401Unauthorized("valid credentials are required"
 type authenticator struct {
 	node               *cluster.Node
 	emergencyAdminHash string
-	public             publicOperations
+	access             *exceptions
 	// loginTurn is a lock that a request can stop waiting for. It guards logins,
 	// and because checking a password is slow on purpose, it also keeps
 	// strangers' guesses from taking every CPU away from DNS.
@@ -56,9 +68,9 @@ type authenticator struct {
 	logins    throttle
 }
 
-func newAuthenticator(options Options, public publicOperations) *authenticator {
+func newAuthenticator(options Options, access *exceptions) *authenticator {
 	return &authenticator{
-		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, public: public,
+		node: options.Node, emergencyAdminHash: options.EmergencyAdminHash, access: access,
 		loginTurn: make(chan struct{}, 1), logins: throttle{},
 	}
 }
@@ -67,19 +79,19 @@ func newAuthenticator(options Options, public publicOperations) *authenticator {
 // new operation cannot be left open by mistake.
 func (a *authenticator) require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.public.allow(r) {
+		if a.access.public.include(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		role, refusal := a.authenticate(r)
-		if refusal == nil && role != tokens.Admin && !changesNothing(r.Method) {
-			refusal = huma.Error403Forbidden("a read-only token cannot change anything")
+		caller, refusal := a.authenticate(r)
+		if refusal == nil && caller.role != tokens.Admin && !changesNothing(r.Method) && !a.access.everyRole.include(r) {
+			refusal = huma.Error403Forbidden("a read-only " + caller.credential + " cannot change anything")
 		}
 		if refusal != nil {
 			refuse(w, refusal)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	})
 }
 
@@ -97,23 +109,57 @@ func refuse(w http.ResponseWriter, refusal huma.StatusError) {
 	json.NewEncoder(w).Encode(refusal)
 }
 
-func (a *authenticator) authenticate(r *http.Request) (tokens.Role, huma.StatusError) {
-	if value, ok := bearerToken(r); ok {
-		store, err := a.node.Tokens()
-		if err != nil {
-			// Nobody is logged in yet, so the reason stays in the node's log.
-			return "", huma.Error503ServiceUnavailable("the node cannot check API tokens now")
-		}
-		token, ok := store.Authenticate(value, time.Now())
-		if !ok {
-			return "", errUnauthorized
-		}
-		return token.Role, nil
+// caller is whoever sent a request.
+type caller struct {
+	role tokens.Role
+	// credential is what they used, for a refusal to name.
+	credential string
+	// session is nil unless they used one.
+	session *identity.Session
+}
+
+type callerKey struct{}
+
+func (a *authenticator) authenticate(r *http.Request) (caller, huma.StatusError) {
+	value, ok := bearerToken(r)
+	switch {
+	case !ok:
+		return caller{role: tokens.Admin, credential: "password"}, a.checkEmergencyAdmin(r)
+	case identity.IsValue(value):
+		return a.checkSession(value)
+	default:
+		return a.checkToken(value)
 	}
-	if refusal := a.checkEmergencyAdmin(r); refusal != nil {
-		return "", refusal
+}
+
+func (a *authenticator) checkToken(value string) (caller, huma.StatusError) {
+	store, err := a.node.Tokens()
+	if err != nil {
+		return caller{}, errCannotCheck("API tokens")
 	}
-	return tokens.Admin, nil
+	token, ok := store.Authenticate(value, time.Now())
+	if !ok {
+		return caller{}, errUnauthorized
+	}
+	return caller{role: token.Role, credential: "token"}, nil
+}
+
+func (a *authenticator) checkSession(value string) (caller, huma.StatusError) {
+	store, err := a.node.Identity()
+	if err != nil {
+		return caller{}, errCannotCheck("sessions")
+	}
+	session, role, ok := store.Authenticate(value, time.Now())
+	if !ok {
+		return caller{}, errUnauthorized
+	}
+	return caller{role, "session", &session}, nil
+}
+
+// errCannotCheck gives no reason, because nobody is logged in yet. It stays in
+// the node's log.
+func errCannotCheck(what string) huma.StatusError {
+	return huma.Error503ServiceUnavailable("the node cannot check " + what + " now")
 }
 
 func bearerToken(r *http.Request) (string, bool) {

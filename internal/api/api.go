@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -16,7 +17,9 @@ import (
 )
 
 type Options struct {
-	Node               *cluster.Node
+	Node *cluster.Node
+	// Log can be nil.
+	Log                *slog.Logger
 	Version            string
 	EmergencyAdminHash string
 }
@@ -24,9 +27,12 @@ type Options struct {
 // New returns the API's handler. Every request needs credentials except those
 // for the operations registered as public.
 func New(options Options) http.Handler {
+	if options.Log == nil {
+		options.Log = slog.New(slog.DiscardHandler)
+	}
 	mux := http.NewServeMux()
-	_, public := register(mux, options)
-	return newAuthenticator(options, public).require(mux)
+	_, access := register(mux, options)
+	return newAuthenticator(options, access).require(mux)
 }
 
 // Document returns the OpenAPI document that describes the API, as YAML.
@@ -35,7 +41,7 @@ func Document() ([]byte, error) {
 	return api.OpenAPI().YAML()
 }
 
-func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) {
+func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	config := huma.DefaultConfig("Cadastre", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	// The default hook adds a $schema field to every body, so a read would not
@@ -44,11 +50,12 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		emergencyAdminScheme: {Type: "http", Scheme: "basic", Description: "The emergency admin, whose user name is `" + emergencyAdminUser + "`."},
 		apiTokenScheme:       {Type: "http", Scheme: "bearer", Description: "An API token. A read-only one gets 403 for any change."},
+		sessionScheme:        {Type: "http", Scheme: "bearer", Description: "The session of someone who logged in with the identity provider. A read-only one gets 403 for any change except logging out."},
 	}
 	api := humago.New(mux, config)
-	public := publicOperations{}
+	access := &exceptions{public: operations{}, everyRole: operations{}}
 
-	registerPublic(api, public, huma.Operation{
+	registerPublic(api, access, huma.Operation{
 		OperationID: "get-health",
 		Method:      http.MethodGet,
 		Path:        "/v1/health",
@@ -58,7 +65,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 		return &body[Health]{Health{Status: "ok"}}, nil
 	})
 
-	registerPublic(api, public, huma.Operation{
+	registerPublic(api, access, huma.Operation{
 		OperationID: "get-version",
 		Method:      http.MethodGet,
 		Path:        "/v1/version",
@@ -78,8 +85,9 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 
 	registerZones(api, options.Node)
 	registerTokens(api, options.Node)
+	registerIdentity(api, access, options.Node, options.Log)
 
-	return api, public
+	return api, access
 }
 
 type body[T any] struct{ Body T }
@@ -111,17 +119,27 @@ func newStatus(s cluster.Status) Status {
 }
 
 // registerPublic adds an operation that needs no credentials.
-func registerPublic[I, O any](api huma.API, public publicOperations, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	public.add(operation)
+func registerPublic[I, O any](api huma.API, access *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	access.public.add(operation)
 	huma.Register(api, operation, handler)
 }
 
 func registerProtected[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}, {apiTokenScheme: {}}}
-	operation.Errors = append(operation.Errors, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable)
 	if !changesNothing(operation.Method) {
 		operation.Errors = append(operation.Errors, http.StatusForbidden)
 	}
+	registerWithCredentials(api, operation, handler)
+}
+
+// registerForEveryRole adds a change that needs credentials, but not the admin role.
+func registerForEveryRole[I, O any](api huma.API, access *exceptions, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	access.everyRole.add(operation)
+	registerWithCredentials(api, operation, handler)
+}
+
+func registerWithCredentials[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	operation.Security = []map[string][]string{{emergencyAdminScheme: {}}, {apiTokenScheme: {}}, {sessionScheme: {}}}
+	operation.Errors = append(operation.Errors, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable)
 	huma.Register(api, operation, handler)
 }
 

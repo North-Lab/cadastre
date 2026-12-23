@@ -97,6 +97,30 @@ components:
         - role
         - expires_at
       type: object
+    CreatedSession:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the session no longer works.
+          format: date-time
+          type: string
+        role:
+          enum:
+            - admin
+            - read-only
+          type: string
+        subject:
+          description: The identity provider's stable ID for the person.
+          type: string
+        value:
+          description: The secret to send as a bearer token. No other request shows it, and Cadastre keeps only its hash.
+          type: string
+      required:
+        - value
+        - subject
+        - role
+        - expires_at
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -158,6 +182,88 @@ components:
           type: string
       required:
         - status
+      type: object
+    IdentityProvider:
+      additionalProperties: false
+      properties:
+        admin_groups:
+          description: The provider's groups whose members can do everything. This role wins for someone who has both.
+          examples:
+            - - dns_admins
+          items:
+            type: string
+          type: array
+        client_id:
+          description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."
+          minLength: 1
+          type: string
+        id:
+          description: Always the same, because there is only one.
+          enum:
+            - identity-provider
+          type: string
+        issuer:
+          description: The provider's issuer, exactly as its discovery document writes it. Another issuer ends every session.
+          examples:
+            - https://id.example.com
+          type: string
+        read_only_groups:
+          description: The provider's groups whose members can change nothing.
+          items:
+            type: string
+          type: array
+      required:
+        - id
+        - issuer
+        - client_id
+      type: object
+    IdentityProviderSettings:
+      additionalProperties: false
+      properties:
+        admin_groups:
+          description: The provider's groups whose members can do everything. This role wins for someone who has both.
+          examples:
+            - - dns_admins
+          items:
+            type: string
+          type: array
+        client_id:
+          description: "The ID of Cadastre's client at the provider: a public one that may use the device-code flow. Another client ends every session."
+          minLength: 1
+          type: string
+        issuer:
+          description: The provider's issuer, exactly as its discovery document writes it. Another issuer ends every session.
+          examples:
+            - https://id.example.com
+          type: string
+        read_only_groups:
+          description: The provider's groups whose members can change nothing.
+          items:
+            type: string
+          type: array
+      required:
+        - issuer
+        - client_id
+      type: object
+    Login:
+      additionalProperties: false
+      properties:
+        client_id:
+          type: string
+        issuer:
+          type: string
+      required:
+        - issuer
+        - client_id
+      type: object
+    NewSession:
+      additionalProperties: false
+      properties:
+        id_token:
+          description: The ID token that the identity provider gave at the end of the device-code flow.
+          type: string
+      required:
+        - id_token
       type: object
     NodeStatus:
       additionalProperties: false
@@ -310,6 +416,26 @@ components:
           minimum: 0
           type: integer
       type: object
+    Session:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: The time from which the session no longer works.
+          format: date-time
+          type: string
+        role:
+          enum:
+            - admin
+            - read-only
+          type: string
+        subject:
+          description: The identity provider's stable ID for the person.
+          type: string
+      required:
+        - subject
+        - role
+        - expires_at
+      type: object
     Status:
       additionalProperties: false
       properties:
@@ -395,6 +521,10 @@ components:
       description: The emergency admin, whose user name is `admin`.
       scheme: basic
       type: http
+    session:
+      description: The session of someone who logged in with the identity provider. A read-only one gets 403 for any change except logging out.
+      scheme: bearer
+      type: http
 info:
   title: Cadastre
   version: "1"
@@ -438,6 +568,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every API token
       tags:
         - API tokens
@@ -502,6 +633,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create an API token
       tags:
         - API tokens
@@ -563,6 +695,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Revoke an API token
       tags:
         - API tokens
@@ -620,6 +753,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One API token
       tags:
         - API tokens
@@ -696,6 +830,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace an API token's settings
       tags:
         - API tokens
@@ -717,6 +852,415 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Whether the node is working
+  /v1/identity-provider:
+    delete:
+      description: Ends every session. API tokens and the emergency admin still work.
+      operationId: delete-identity-provider
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Remove the identity provider
+      tags:
+        - Logging in
+    get:
+      operationId: get-identity-provider
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The identity provider
+      tags:
+        - Logging in
+    post:
+      description: It is a conflict if there is one already, even with the same settings. The node does not ask the provider anything until someone logs in.
+      operationId: create-identity-provider
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityProviderSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Set the identity provider, unless there is one
+      tags:
+        - Logging in
+    put:
+      description: A change of the groups applies to every session at once. Another issuer or client ends every session.
+      operationId: replace-identity-provider
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityProviderSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityProvider"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Replace the identity provider's settings
+      tags:
+        - Logging in
+  /v1/login:
+    get:
+      operationId: get-login
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Login"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: What a client needs to log someone in
+      tags:
+        - Logging in
+  /v1/session:
+    delete:
+      description: Ends the session that the request uses. It stops working at once.
+      operationId: delete-session
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: Log out
+      tags:
+        - Logging in
+    get:
+      description: The emergency admin and API tokens have none.
+      operationId: get-session
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+        - apiToken: []
+        - session: []
+      summary: The session that the request uses
+      tags:
+        - Logging in
+    post:
+      description: Checks the ID token with the identity provider. Someone in none of the mapped groups gets 403.
+      operationId: create-session
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewSession"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedSession"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Log in
+      tags:
+        - Logging in
   /v1/status:
     get:
       operationId: get-status
@@ -754,6 +1298,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: The cluster as this node sees it
   /v1/version:
     get:
@@ -809,6 +1354,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every zone
       tags:
         - Zones
@@ -879,6 +1425,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create a zone
       tags:
         - Zones
@@ -939,6 +1486,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete a zone and its record sets
       tags:
         - Zones
@@ -996,6 +1544,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One zone
       tags:
         - Zones
@@ -1065,6 +1614,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace a zone's settings
       tags:
         - Zones
@@ -1123,6 +1673,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Every record set in a zone
       tags:
         - Zones
@@ -1205,6 +1756,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Create a record set
       tags:
         - Zones
@@ -1270,6 +1822,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Delete a record set
       tags:
         - Zones
@@ -1332,6 +1885,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: One record set
       tags:
         - Zones
@@ -1406,6 +1960,7 @@ paths:
       security:
         - emergencyAdmin: []
         - apiToken: []
+        - session: []
       summary: Replace a record set's TTL and values
       tags:
         - Zones

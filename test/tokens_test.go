@@ -285,7 +285,8 @@ func TestEveryOperationChecksTheRole(t *testing.T) {
 	if err := yaml.Unmarshal(text, &document); err != nil {
 		t.Fatal(err)
 	}
-	public := map[string]bool{"get-health": true, "get-version": true}
+	public := map[string]bool{"get-health": true, "get-version": true, "get-login": true, "create-session": true}
+	everyRole := map[string]bool{"delete-session": true}
 	pathParameter := regexp.MustCompile(`\{[^}]*\}`)
 	web := node.HTTPClient()
 	ask := func(method, path, token string) int {
@@ -324,14 +325,14 @@ func TestEveryOperationChecksTheRole(t *testing.T) {
 			if withNone != http.StatusUnauthorized || refused(withAdmin) {
 				t.Errorf("%s: no token gets %d, admin %d", operation.OperationID, withNone, withAdmin)
 			}
-			isRead := method == http.MethodGet
-			if isRead && refused(withReadOnly) || !isRead && withReadOnly != http.StatusForbidden {
+			needsNoAdmin := method == http.MethodGet || everyRole[operation.OperationID]
+			if needsNoAdmin && refused(withReadOnly) || !needsNoAdmin && withReadOnly != http.StatusForbidden {
 				t.Errorf("%s: a read-only token gets %d", operation.OperationID, withReadOnly)
 			}
-			if _, documented := operation.Responses["403"]; documented == isRead {
+			if _, documented := operation.Responses["403"]; documented == needsNoAdmin {
 				t.Errorf("%s: 403 documented: %v", operation.OperationID, documented)
 			}
-			if len(operation.Security) != 2 {
+			if len(operation.Security) != 3 {
 				t.Errorf("%s: documented credentials %v", operation.OperationID, operation.Security)
 			}
 		}

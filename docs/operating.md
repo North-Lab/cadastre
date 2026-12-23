@@ -64,7 +64,7 @@ Replace the certificate and key files. New connections use them at once, with no
 
 ## Use the API
 
-`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token).
+`api/openapi.yaml` describes the API, which answers only over HTTPS. On a new node, log in as the emergency admin with HTTP basic authentication and the user name `admin`. For anything after that, [create an API token](#create-an-api-token) for each tool, and let people [log in as themselves](#log-in-as-yourself).
 
 ```sh
 curl --user admin https://dns-1.example.com:8443/v1/status
@@ -100,11 +100,47 @@ curl --oauth2-bearer "$CADASTRE_TOKEN" https://dns-1.example.com:8443/v1/status
 
 **Leaks.** Every token matches `cadastre_[A-Z2-7]{26}`, which you can give to a secret scanner.
 
+## Log in as yourself
+
+People log in with an identity provider that speaks OpenID Connect and offers the device-code flow, such as Pocket ID.
+
+1. Create a client for Cadastre at the provider. Make it a public client, which has no secret, and allow the device-code flow. It needs no callback URL for Cadastre.
+2. Tell Cadastre about it, and which of the provider's groups get which role:
+
+   ```sh
+   curl --user admin --json '{"issuer": "https://id.example.com", "client_id": "CLIENT_ID", "admin_groups": ["dns_admins"], "read_only_groups": ["family"]}' https://dns-1.example.com:8443/v1/identity-provider
+   ```
+
+3. Log in. The command prints an address and a code, and waits until you approve the login in a browser on any device:
+
+   ```sh
+   export CADASTRE_URL=https://dns-1.example.com:8443
+   cadastre login
+   cadastre status
+   ```
+
+`cadastre status` shows the node, and who you are logged in as. `cadastre logout` ends the session on the server, then deletes it from your computer. If it cannot reach the node, it keeps the session so that you can try again.
+
+| `cadastre login` flag | Environment variable | Meaning |
+|---|---|---|
+| `-url` | `CADASTRE_URL` | The address of a node's API. It must be HTTPS. |
+| `-ca-certificate-file` | `CADASTRE_CA_CERTIFICATE_FILE` | A PEM file with the only certificates to trust for the API. Without it, the command trusts what the system trusts. |
+
+**The issuer** must be written exactly as the provider's `/.well-known/openid-configuration` writes it, including any slash at the end. That address and all those the document names must be HTTPS. The node and your computer must both reach them, and trust their certificates as the system does. The node finds the provider's address with the resolver of the machine that it runs on.
+
+**Groups** come from the `groups` claim of the ID token, and must match exactly. Someone in groups of both roles is an admin. Someone in none is refused. A change of `admin_groups` or `read_only_groups` applies to every session at once, but a change of someone's groups at the provider applies only at their next login.
+
+**Sessions** last 8 hours. They are in `cadastre/session.json` in your configuration directory, `~/.config` on Linux and `~/Library/Application Support` on macOS, which only you can read. A session works as a bearer token, like an API token, and matches `cadastre_session_[A-Z2-7]{26}` for a secret scanner. A new login does not end your older sessions. To end everyone's, delete the identity provider and create it again. Another `issuer` or `client_id` ends them too.
+
+**Who you are** to Cadastre is the provider's stable subject for you, not your name or email address. `cadastre status` shows it.
+
+**When the provider is down,** nobody can log in with it. Sessions that exist, API tokens, the emergency admin and DNS do not need it.
+
 ## Failed logins
 
 The fifth wrong password in a row for the emergency admin makes its address wait 1 second before the next login, and each further one doubles the wait, up to 1 minute. During the wait even the right password answers 429, and `Retry-After` says how many seconds are left. A successful login, or 15 minutes without a wrong password, ends the count.
 
-The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens are not affected.
+The emergency admin is never locked out for good, and guesses from one address do not delay another. API tokens and logins with the identity provider are not affected.
 
 Clients behind one proxy, or behind a router that forwards with its own address, such as a Tailscale subnet router, count as one address. If one of them keeps sending a wrong password, the right one gets 429 nearly every time from that address. Stop that client, or log in from another address. If the node itself is the router, a login from it to its own LAN address shares that address too, but one over loopback does not. That needs a loopback address in `api.listen`:
 
@@ -149,7 +185,7 @@ An answer too large for the UDP size that the client gave is sent truncated, and
 
 ## Use OpenTofu
 
-The provider manages zones, record sets and API tokens. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -223,6 +259,19 @@ resource "cadastre_api_token" "dashboard" {
 
 OpenTofu keeps `value` in its state, so protect the state like the token itself. A change of the settings keeps the value. For a new value, run `tofu apply -replace=cadastre_api_token.dashboard`, which revokes the old one first. Do not let OpenTofu manage the token that it logs in with: a replacement would revoke that token and then fail.
 
+**The identity provider** takes `issuer` and `client_id`, and `admin_groups` or `read_only_groups` or both. [Log in as yourself](#log-in-as-yourself) explains them:
+
+```hcl
+resource "cadastre_identity_provider" "pocket_id" {
+  issuer           = "https://id.example.com"
+  client_id        = "CLIENT_ID"
+  admin_groups     = ["dns_admins"]
+  read_only_groups = ["family"]
+}
+```
+
+There is only one, so use one block for it. Deleting it, or changing `issuer` or `client_id`, ends every session.
+
 Another `zone_id`, name or type replaces the object. A new spelling of the same name, such as another case, changes it in place. Deleting or replacing a zone also deletes every record set in it, including those that OpenTofu does not manage. `prevent_destroy` protects a zone from that.
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
@@ -235,6 +284,7 @@ Mistakes such as an invalid value show in the plan. Others, such as a name that 
 tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_api_token.dashboard dashboard
+tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
 An ID works in place of the name of a zone or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
@@ -243,4 +293,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or are about zones or tokens. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

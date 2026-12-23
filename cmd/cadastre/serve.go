@@ -96,7 +96,7 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	defer func() { err = errors.Join(err, node.Close()) }()
 
 	server := &http.Server{
-		Handler:           api.New(api.Options{Node: node, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
+		Handler:           api.New(api.Options{Node: node, Log: log, Version: version(), EmergencyAdminHash: settings.EmergencyAdminHash}),
 		TLSConfig:         &tls.Config{GetCertificate: certificates.Get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

@@ -13,13 +13,14 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 func newState() *replicatedState {
-	return &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
+	return &replicatedState{zones: zones.NewStore(), tokens: tokens.NewStore(), identity: identity.NewStore(), log: slog.New(slog.DiscardHandler)}
 }
 
 func openReady(t *testing.T, dataDir string) *Node {
@@ -136,6 +137,10 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
 		checkStoredToken(t, from, state.tokens)
+		if got := state.identity.Snapshot(); !reflect.DeepEqual(got, want.Identity) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Identity)
+		}
+		checkStoredSession(t, from, state.identity)
 	}
 }
 
@@ -167,10 +172,28 @@ func TestSnapshotWithAFaultChangesNothing(t *testing.T) {
 	t.Parallel()
 	state := newState()
 	const zone = `{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"serial":1},"record_sets":[]}`
-	if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[` + zone + `],"api_tokens":[{"id":"t"}]}`))); err == nil {
-		t.Error("a snapshot with an invalid token was restored")
+	const token = `{"id":"t","name":"tool","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"01"}`
+	for fault, rest := range map[string]string{
+		"token":             `"api_tokens":[{"id":"t"}]`,
+		"identity provider": `"api_tokens":[` + token + `],"identity":{"provider":{"issuer":""}}`,
+	} {
+		if err := state.Restore(io.NopCloser(strings.NewReader(`{"zones":[` + zone + `],` + rest + `}`))); err == nil {
+			t.Errorf("a snapshot with an invalid %s was restored", fault)
+		}
+		if got := len(state.zones.Zones()) + len(state.tokens.Tokens()); got != 0 {
+			t.Errorf("after an invalid %s there are %d zones and tokens", fault, got)
+		}
 	}
-	if got := state.zones.Zones(); len(got) != 0 {
-		t.Errorf("there are zones: %+v", got)
+}
+
+func checkStoredSession(t *testing.T, from string, store identity.Reader) {
+	t.Helper()
+	const value = "cadastre_session_STOREDSESSIONSTOREDSESSI"
+	expiry := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+	if got, role, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || role != tokens.ReadOnly || got.Subject != "u1" {
+		t.Errorf("from the %s, the session gives %+v, %s, %v", from, got, role, ok)
+	}
+	if _, _, ok := store.Authenticate(value, expiry); ok {
+		t.Errorf("from the %s, the session works after its expiry", from)
 	}
 }

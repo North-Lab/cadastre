@@ -4,13 +4,9 @@ package provider
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -25,7 +21,6 @@ import (
 
 const (
 	emergencyAdminUser = "admin"
-	requestTimeout     = time.Minute
 
 	urlVariable         = "CADASTRE_URL"
 	tokenVariable       = "CADASTRE_TOKEN"
@@ -98,13 +93,12 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		return
 	}
 
-	// The credentials go with every request, so they must not leave without TLS.
-	if parsed, err := url.Parse(address); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	if err := client.CheckAddress(address); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("url"), "The API's address is missing or invalid",
 			fmt.Sprintf("Set url or %s to an address such as https://192.0.2.1:8443.", urlVariable))
 	}
 	login := chooseCredentials(config, credentials{token, password}, &resp.Diagnostics)
-	roots, err := trustedRoots(certificateFile)
+	roots, err := client.TrustedRoots(certificateFile)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("ca_certificate_file"), "The CA certificate cannot be used", err.Error())
 	}
@@ -112,16 +106,7 @@ func (cadastre) Configure(ctx context.Context, req provider.ConfigureRequest, re
 		return
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
-	api, err := client.NewClient(address,
-		client.WithHTTPClient(&http.Client{
-			Transport: transport,
-			Timeout:   requestTimeout,
-			// Go would send the credentials along, even to http on the same host.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}),
-		client.WithRequestEditorFn(login.authorize))
+	api, err := client.NewClient(address, client.WithHTTPClient(client.HTTPClient(roots)), client.WithRequestEditorFn(login.authorize))
 	if err != nil {
 		resp.Diagnostics.AddError("The API client cannot be made", err.Error())
 		return
@@ -163,27 +148,12 @@ func (c credentials) authorize(_ context.Context, r *http.Request) error {
 	return nil
 }
 
-// trustedRoots returns nil, which means the system's certificates, without a file.
-func trustedRoots(file string) (*x509.CertPool, error) {
-	if file == "" {
-		return nil, nil
-	}
-	pem, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("%s has no PEM certificate", file)
-	}
-	return roots, nil
-}
-
 func (cadastre) Resources(context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		func() resource.Resource { return &zoneResource{} },
 		func() resource.Resource { return &recordSetResource{} },
 		func() resource.Resource { return &tokenResource{} },
+		func() resource.Resource { return &identityProviderResource{} },
 	}
 }
 

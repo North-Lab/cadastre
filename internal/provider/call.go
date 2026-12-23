@@ -30,7 +30,8 @@ func (r *refusal) Error() string {
 // object is what the API answers with. isComplete needs a case for each.
 type object interface {
 	client.Zone | client.RecordSet | client.APIToken | client.CreatedAPIToken |
-		client.ZoneList | client.RecordSetList | client.APITokenList
+		client.ZoneList | client.RecordSetList | client.APITokenList |
+		client.IdentityProvider
 }
 
 // isComplete tells the API's objects from other JSON, which decodes too.
@@ -44,6 +45,8 @@ func isComplete[T object](result T) bool {
 		return result.Id != ""
 	case client.CreatedAPIToken:
 		return result.Id != "" && result.Value != ""
+	case client.IdentityProvider:
+		return result.Id != ""
 	case client.APITokenList:
 		return result.Tokens != nil
 	case client.ZoneList:
@@ -106,9 +109,13 @@ func read(response *http.Response, err error) ([]byte, error) {
 	return nil, refused
 }
 
-func isMissing(err error) bool {
+func isMissing(err error) bool { return isRefusal(err, http.StatusNotFound) }
+
+func isConflict(err error) bool { return isRefusal(err, http.StatusConflict) }
+
+func isRefusal(err error, status int) bool {
 	var refused *refusal
-	return errors.As(err, &refused) && refused.status == http.StatusNotFound
+	return errors.As(err, &refused) && refused.status == status
 }
 
 // report adds one error for each fault the API named, at its attribute.

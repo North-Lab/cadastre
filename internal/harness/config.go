@@ -29,7 +29,9 @@ const (
 // Config is a Bootstrap file and the files it points to, valid until a test
 // changes it.
 type Config struct {
-	Dir      string
+	Dir string
+	// Env is added to the environment of the node.
+	Env      []string
 	settings map[string]any
 }
 

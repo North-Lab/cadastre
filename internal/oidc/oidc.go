@@ -1,0 +1,150 @@
+// Package oidc talks to the identity provider: a node checks ID tokens with it,
+// and the command line logs people in with its device-code flow (ADR 0013).
+package oidc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+const requestTimeout = 10 * time.Second
+
+// ErrUnavailable means that the identity provider gave no usable answer, which
+// says nothing about the ID token.
+var ErrUnavailable = errors.New("the identity provider cannot be used now")
+
+type Person struct {
+	// Subject is the provider's stable ID for the person.
+	Subject string
+	Groups  []string
+}
+
+// Verify checks an ID token that came from the device-code flow. It asks for
+// the provider's keys every time: logins are rare, and a new key then works at
+// once.
+func Verify(ctx context.Context, issuer, clientID, idToken string) (Person, error) {
+	requests := &httpsOnly{}
+	provider, err := discover(ctx, requests, issuer)
+	if err != nil {
+		return Person{}, err
+	}
+	token, err := provider.Verifier(&oidc.Config{ClientID: clientID}).Verify(ctx, idToken)
+	// The library does not tell a key that it could not fetch from a wrong signature.
+	if failure := requests.failure.Load(); failure != nil {
+		return Person{}, fmt.Errorf("%w: %w", ErrUnavailable, *failure)
+	}
+	if ctx.Err() != nil {
+		return Person{}, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+	}
+	if err != nil {
+		return Person{}, err
+	}
+	var claims struct {
+		AuthorizedParty string   `json:"azp"`
+		Groups          []string `json:"groups"`
+	}
+	if err := token.Claims(&claims); err != nil {
+		return Person{}, fmt.Errorf("the claims cannot be read: %w", err)
+	}
+	switch {
+	case token.Subject == "":
+		return Person{}, errors.New("it has no subject")
+	case claims.AuthorizedParty != "" && claims.AuthorizedParty != clientID,
+		claims.AuthorizedParty == "" && len(token.Audience) > 1:
+		return Person{}, fmt.Errorf("it was issued to %q, not to %q", claims.AuthorizedParty, clientID)
+	case token.Nonce != "":
+		// The device-code flow has no nonce, so this one belongs to another login.
+		return Person{}, errors.New("it has a nonce, so it is not from a device-code login")
+	}
+	return Person{token.Subject, claims.Groups}, nil
+}
+
+func discover(ctx context.Context, requests *httpsOnly, issuer string) (*oidc.Provider, error) {
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, &http.Client{Transport: requests, Timeout: requestTimeout}), issuer)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return provider, nil
+}
+
+// httpsOnly refuses the plain addresses that a provider's answer can name, and
+// remembers a request that failed.
+type httpsOnly struct{ failure atomic.Pointer[error] }
+
+func (h *httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := h.send(r)
+	if err != nil {
+		h.failure.Store(&err)
+	} else if response.StatusCode >= http.StatusBadRequest {
+		refused := fmt.Errorf("%s answered %s", r.URL.Redacted(), response.Status)
+		h.failure.Store(&refused)
+	}
+	return response, err
+}
+
+func (h *httpsOnly) send(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" {
+		return nil, fmt.Errorf("%s is not https", r.URL.Redacted())
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// LogIn runs the device-code flow and returns the ID token. It calls show with
+// the address and the code, then waits until the person approves.
+func LogIn(ctx context.Context, issuer, clientID string, show func(address, code string)) (string, error) {
+	requests := &httpsOnly{}
+	provider, err := discover(ctx, requests, issuer)
+	if err != nil {
+		return "", err
+	}
+	var offered struct {
+		Scopes []string `json:"scopes_supported"`
+	}
+	if err := provider.Claims(&offered); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	flow := oauth2.Config{ClientID: clientID, Endpoint: provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID}}
+	flow.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	if flow.Endpoint.DeviceAuthURL == "" {
+		return "", errors.New("the identity provider does not offer the device-code flow")
+	}
+	// A provider without this scope can refuse a request for it.
+	if len(offered.Scopes) == 0 || slices.Contains(offered.Scopes, "groups") {
+		flow.Scopes = append(flow.Scopes, "groups")
+	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: requests, Timeout: requestTimeout})
+	device, err := flow.DeviceAuth(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the identity provider refused to start a login: %w", err)
+	}
+	show(device.VerificationURI, device.UserCode)
+	token, err := flow.DeviceAccessToken(ctx, device)
+	if err != nil {
+		return "", explain(err)
+	}
+	idToken, ok := token.Extra("id_token").(string)
+	if !ok {
+		return "", errors.New("the identity provider gave no ID token")
+	}
+	return idToken, nil
+}
+
+func explain(err error) error {
+	var refused *oauth2.RetrieveError
+	switch {
+	case errors.As(err, &refused) && refused.ErrorCode == "access_denied":
+		return errors.New("the login was denied at the identity provider")
+	case errors.As(err, &refused) && refused.ErrorCode == "expired_token", errors.Is(err, context.DeadlineExceeded):
+		return errors.New("nobody approved the login in time")
+	default:
+		return fmt.Errorf("the login failed: %w", err)
+	}
+}
