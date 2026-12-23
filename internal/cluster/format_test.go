@@ -672,6 +672,12 @@ const keptData = "../../test/testdata"
 func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
 	t.Parallel()
 	for format := max(1, formats.Newest-1); format <= formats.Newest; format++ {
+		// The next change removes the join token once that has expired, so the clock stays at
+		// the time of the data.
+		written, _, err := snapshots.Read(filepath.Join(keptData, fmt.Sprintf("format-%d", format), "state.snapshot"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		shared := map[string]nodes.Snapshot{}
 		for _, kept := range []string{"data", "compacted"} {
 			dataDir := t.TempDir()
@@ -682,8 +688,14 @@ func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
 			if kept == "compacted" {
 				requireCompacted(t, dataDir)
 			}
-			node := open(t, dataDir, 7)
-			err := node.WaitUntilReady(t.Context())
+			node, err := Open(Options{
+				DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 7), Events: events.NewStream(), Log: slog.New(slog.DiscardHandler),
+				Now: func() time.Time { return written.TakenAt },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = node.WaitUntilReady(t.Context())
 			shared[kept] = node.state.nodes.Snapshot()
 			if err := errors.Join(err, node.Close()); err != nil {
 				t.Fatalf("starting on %s: %v", from, err)
