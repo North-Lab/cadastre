@@ -87,6 +87,8 @@ type Node struct {
 	// Addresses change on a restart, because tests listen on port 0.
 	Addresses []string
 	Address   string
+	// DNSAddresses take both UDP and TCP.
+	DNSAddresses []string
 
 	t      testing.TB
 	cmd    *exec.Cmd
@@ -120,11 +122,12 @@ func (n *Node) start() {
 		n.t.Fatal(err)
 	}
 	n.exited = make(chan struct{})
-	ready := make(chan []string, 1)
+	ready := make(chan listening, 1)
 	go n.follow(stderr, ready)
 
 	select {
-	case n.Addresses = <-ready:
+	case at := <-ready:
+		n.Addresses, n.DNSAddresses = at.api, at.dns
 		n.Address = n.Addresses[0]
 	case <-n.exited:
 		n.t.Fatalf("the node exited before it was ready: %s", n.cmd.ProcessState)
@@ -133,9 +136,11 @@ func (n *Node) start() {
 	}
 }
 
-func (n *Node) follow(stderr io.Reader, ready chan<- []string) {
+type listening struct{ api, dns []string }
+
+func (n *Node) follow(stderr io.Reader, ready chan<- listening) {
 	defer close(n.exited)
-	var addresses []string
+	var at listening
 	lines := bufio.NewReader(stderr)
 	for {
 		line, err := lines.ReadBytes('\n')
@@ -144,9 +149,11 @@ func (n *Node) follow(stderr io.Reader, ready chan<- []string) {
 		if json.Unmarshal(line, &event) == nil {
 			switch event.Msg {
 			case "API listening":
-				addresses = append(addresses, event.Address)
+				at.api = append(at.api, event.Address)
+			case "DNS listening":
+				at.dns = append(at.dns, event.Address)
 			case "node ready":
-				ready <- addresses
+				ready <- at
 			}
 		}
 		if err != nil {

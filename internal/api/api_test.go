@@ -48,6 +48,14 @@ func TestNodeWithoutQuorumIsHealthyAndReportsNoLeader(t *testing.T) {
 	if status.LeaderID != "" || len(status.Nodes) != 2 {
 		t.Errorf("status %+v, want two nodes and no leader", status)
 	}
+
+	zones := httptest.NewRequest(http.MethodGet, "/v1/zones", nil)
+	zones.SetBasicAuth("admin", "password")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, zones)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Errorf("a node that has not loaded its state listed zones with %d: %s", response.Code, response.Body)
+	}
 }
 
 func createClusterOfTwo(t *testing.T, dataDir string, id, absent raft.ServerID) {

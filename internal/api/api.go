@@ -71,6 +71,8 @@ func register(mux *http.ServeMux, options Options) (huma.API, publicOperations) 
 		return &body[Status]{newStatus(options.Node.Status())}, nil
 	})
 
+	registerZones(api, options.Node)
+
 	return api, public
 }
 

@@ -1,6 +1,6 @@
 # Cadastre
 
-> **Status: early development.** A node runs and answers its API. Nothing here serves DNS yet.
+> **Status: early development.** A node answers DNS for the zones created through its API. It does not forward other names yet.
 
 Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
 

@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/bootstrap"
 	"github.com/North-Lab/cadastre/internal/certificate"
 	"github.com/North-Lab/cadastre/internal/cluster"
+	"github.com/North-Lab/cadastre/internal/wire"
 )
 
 const (
@@ -57,9 +60,13 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	}
 
 	// A start that fails here must not leave a cluster behind in data_dir.
-	var listeners []net.Listener
+	var apiListeners []net.Listener
+	var dnsListeners []*wire.Listener
 	defer func() {
-		for _, listener := range listeners {
+		for _, listener := range apiListeners {
+			listener.Close()
+		}
+		for _, listener := range dnsListeners {
 			listener.Close()
 		}
 	}()
@@ -68,12 +75,22 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		if err != nil {
 			return fmt.Errorf("api.listen: %w", err)
 		}
-		listeners = append(listeners, listener)
+		apiListeners = append(apiListeners, listener)
+	}
+	for _, address := range settings.DNS.Listen {
+		listener, err := wire.Listen(netip.MustParseAddrPort(address))
+		if err != nil {
+			return fmt.Errorf("dns.listen: %w", err)
+		}
+		dnsListeners = append(dnsListeners, listener)
 	}
 
 	node, err := cluster.Open(settings.DataDir, settings.Node.ID, log)
+	if errors.Is(err, cluster.ErrOtherNode) {
+		return fmt.Errorf("node.id: %w", err)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("data_dir: %w", err)
 	}
 	defer func() { err = errors.Join(err, node.Close()) }()
 
@@ -86,21 +103,25 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelInfo),
 	}
 	defer server.Close()
-	stopped := make(chan error, len(listeners))
-	for _, listener := range listeners {
+	stopped := make(chan error, len(apiListeners)+1)
+	for _, listener := range apiListeners {
 		log.Info("API listening", "address", listener.Addr().String())
-		go func() { stopped <- server.ServeTLS(listener, "", "") }()
+		go func() { stopped <- fmt.Errorf("the API stopped: %w", server.ServeTLS(listener, "", "")) }()
 	}
 
-	go func() {
-		if node.WaitForLeader(ctx) == nil {
-			log.Info("node ready", "node", settings.Node.ID)
+	dnsContext, stopDNS := context.WithCancel(ctx)
+	var dns sync.WaitGroup
+	defer dns.Wait()
+	defer stopDNS()
+	dns.Go(func() {
+		if err := serveDNS(dnsContext, node, settings.Node.ID, dnsListeners, log); err != nil {
+			stopped <- err
 		}
-	}()
+	})
 
 	select {
 	case err := <-stopped:
-		return fmt.Errorf("the API stopped: %w", err)
+		return err
 	case <-ctx.Done():
 	}
 	log.Info("stopping")
@@ -110,4 +131,41 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		log.Warn("closed API connections that were still busy", "error", err)
 	}
 	return nil
+}
+
+// serveDNS answers queries until the context ends. It starts when the node has
+// loaded its state. Until then queries wait, because an answer from half of
+// the zones could be wrong.
+func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, log *slog.Logger) error {
+	if node.WaitUntilReady(ctx) != nil {
+		return nil
+	}
+	zones, err := node.Zones()
+	if err != nil {
+		return err
+	}
+	answer := func(q wire.Query) wire.Response {
+		if q.Type == wire.TypeAXFR || q.Type == wire.TypeIXFR {
+			return wire.Response{Code: wire.Refused}
+		}
+		response, local := zones.Lookup(q)
+		if !local {
+			return wire.Response{Code: wire.Refused}
+		}
+		return response
+	}
+
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	stopped := make(chan error, len(listeners))
+	for _, listener := range listeners {
+		log.Info("DNS listening", "address", listener.Addr())
+		go func() { stopped <- listener.Serve(ctx, answer, log) }()
+	}
+	log.Info("node ready", "node", nodeID)
+	for range listeners {
+		err = errors.Join(err, <-stopped)
+		stop()
+	}
+	return err
 }

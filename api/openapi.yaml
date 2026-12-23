@@ -70,6 +70,149 @@ components:
       required:
         - id
       type: object
+    RecordSet:
+      additionalProperties: false
+      properties:
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard. It cannot be changed, except for its case.
+          examples:
+            - www.home.example.
+          type: string
+        ttl:
+          description: Seconds for which clients may remember the values.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        type:
+          description: It cannot be changed.
+          enum:
+            - A
+            - AAAA
+            - CNAME
+            - MX
+            - NS
+            - TXT
+          type: string
+        values:
+          description: Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
+          examples:
+            - - 192.0.2.1
+          items:
+            type: string
+          minItems: 1
+          type: array
+        zone_id:
+          type: string
+      required:
+        - id
+        - zone_id
+        - name
+        - type
+        - ttl
+        - values
+      type: object
+    RecordSetList:
+      additionalProperties: false
+      properties:
+        record_sets:
+          items:
+            $ref: "#/components/schemas/RecordSet"
+          type: array
+      required:
+        - record_sets
+      type: object
+    RecordSetSettings:
+      additionalProperties: false
+      properties:
+        name:
+          description: The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard. It cannot be changed, except for its case.
+          examples:
+            - www.home.example.
+          type: string
+        ttl:
+          description: Seconds for which clients may remember the values.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        type:
+          description: It cannot be changed.
+          enum:
+            - A
+            - AAAA
+            - CNAME
+            - MX
+            - NS
+            - TXT
+          type: string
+        values:
+          description: Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
+          examples:
+            - - 192.0.2.1
+          items:
+            type: string
+          minItems: 1
+          type: array
+      required:
+        - name
+        - type
+        - ttl
+        - values
+      type: object
+    SOA:
+      additionalProperties: false
+      properties:
+        expire:
+          default: 604800
+          description: Seconds after which a secondary server that gets no answer stops serving the zone.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        mailbox:
+          default: nobody.invalid.
+          description: "The address of the person in charge, written as a name: the first dot stands for the @, and a dot before it is written \\."
+          minLength: 1
+          type: string
+        negative_ttl:
+          default: 300
+          description: Seconds for which clients may remember that a name or type does not exist, unless ttl is shorter.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        primary_server:
+          description: The full name of the zone's primary server. The default is the name of the zone.
+          examples:
+            - ns1.home.example.
+          minLength: 1
+          type: string
+        refresh:
+          default: 3600
+          description: Seconds between checks by a secondary server.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        retry:
+          default: 1200
+          description: Seconds before a secondary server repeats a failed check.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+        ttl:
+          default: 3600
+          description: Seconds for which clients may remember the SOA record.
+          format: int32
+          maximum: 2147483647
+          minimum: 0
+          type: integer
+      type: object
     Status:
       additionalProperties: false
       properties:
@@ -97,6 +240,54 @@ components:
           type: string
       required:
         - version
+      type: object
+    Zone:
+      additionalProperties: false
+      properties:
+        id:
+          description: Never changes.
+          type: string
+        name:
+          description: The full name of the zone. The trailing dot is optional. It cannot be changed, except for its case.
+          examples:
+            - home.example.
+          type: string
+        serial:
+          description: Increases with every change to the zone or its record sets.
+          format: int32
+          minimum: 0
+          type: integer
+        soa:
+          $ref: "#/components/schemas/SOA"
+          description: The settings of the zone's SOA record.
+      required:
+        - id
+        - serial
+        - name
+      type: object
+    ZoneList:
+      additionalProperties: false
+      properties:
+        zones:
+          items:
+            $ref: "#/components/schemas/Zone"
+          type: array
+      required:
+        - zones
+      type: object
+    ZoneSettings:
+      additionalProperties: false
+      properties:
+        name:
+          description: The full name of the zone. The trailing dot is optional. It cannot be changed, except for its case.
+          examples:
+            - home.example.
+          type: string
+        soa:
+          $ref: "#/components/schemas/SOA"
+          description: The settings of the zone's SOA record.
+      required:
+        - name
       type: object
   securitySchemes:
     emergencyAdmin:
@@ -168,3 +359,522 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: The version of Cadastre the node runs
+  /v1/zones:
+    get:
+      operationId: list-zones
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Every zone
+      tags:
+        - Zones
+    post:
+      description: Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+      operationId: create-zone
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZoneSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zone"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Create a zone
+      tags:
+        - Zones
+  /v1/zones/{zone_id}:
+    delete:
+      operationId: delete-zone
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Delete a zone and its record sets
+      tags:
+        - Zones
+    get:
+      operationId: get-zone
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zone"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: One zone
+      tags:
+        - Zones
+    put:
+      operationId: replace-zone
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZoneSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zone"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Replace a zone's settings
+      tags:
+        - Zones
+  /v1/zones/{zone_id}/record-sets:
+    get:
+      operationId: list-record-sets
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSetList"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Every record set in a zone
+      tags:
+        - Zones
+    post:
+      description: Repeating the request changes nothing and returns the object that exists. A different object of the same name is a conflict.
+      operationId: create-record-set
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordSetSettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSet"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Create a record set
+      tags:
+        - Zones
+  /v1/zones/{zone_id}/record-sets/{record_set_id}:
+    delete:
+      operationId: delete-record-set
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: record_set_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Delete a record set
+      tags:
+        - Zones
+    get:
+      operationId: get-record-set
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: record_set_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSet"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: One record set
+      tags:
+        - Zones
+    put:
+      operationId: replace-record-set
+      parameters:
+        - in: path
+          name: zone_id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: record_set_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordSetSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSet"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - emergencyAdmin: []
+      summary: Replace a record set's TTL and values
+      tags:
+        - Zones

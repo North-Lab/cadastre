@@ -1,0 +1,337 @@
+package zones
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/North-Lab/cadastre/internal/wire"
+)
+
+// Kind says why a change or a read was refused.
+type Kind int
+
+const (
+	Invalid Kind = iota
+	Conflict
+	NotFound
+)
+
+// Problem is a refusal that the person who asked can act on.
+type Problem struct {
+	Kind Kind
+	// Field is the attribute at fault, such as values[0], or empty.
+	Field  string
+	Reason string
+}
+
+func (p *Problem) Error() string {
+	if p.Field == "" {
+		return p.Reason
+	}
+	return p.Field + ": " + p.Reason
+}
+
+func invalid(field string, err error) error { return &Problem{Invalid, field, err.Error()} }
+
+type Operation string
+
+const (
+	CreateZone       Operation = "create-zone"
+	ReplaceZone      Operation = "replace-zone"
+	DeleteZone       Operation = "delete-zone"
+	CreateRecordSet  Operation = "create-record-set"
+	ReplaceRecordSet Operation = "replace-record-set"
+	DeleteRecordSet  Operation = "delete-record-set"
+)
+
+// Change is one change to the zones. It is stored in the Raft log, so a node
+// must be able to read what an older version wrote. The writer chooses the ID
+// of a new object, because every node must give it the same one.
+type Change struct {
+	Operation Operation  `json:"operation"`
+	Zone      *Zone      `json:"zone,omitempty"`
+	RecordSet *RecordSet `json:"record_set,omitempty"`
+}
+
+// Check finds the mistakes that do not depend on what the store holds.
+func (c Change) Check() error {
+	switch c.Operation {
+	case CreateZone, ReplaceZone:
+		_, err := parseZone(*c.Zone)
+		return err
+	case CreateRecordSet, ReplaceRecordSet:
+		_, err := parseSet(*c.RecordSet)
+		return err
+	}
+	return nil
+}
+
+// Apply makes a change, or refuses it and changes nothing. It returns the
+// change with its object as it is now stored: a repeated creation returns the
+// object that already exists.
+func (s *Store) Apply(c Change) (Change, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case c.Zone != nil:
+		zone, err := s.applyToZone(c.Operation, *c.Zone)
+		return Change{Operation: c.Operation, Zone: &zone}, err
+	case c.RecordSet != nil:
+		set, err := s.applyToRecordSet(c.Operation, *c.RecordSet)
+		return Change{Operation: c.Operation, RecordSet: &set}, err
+	}
+	return Change{}, fmt.Errorf("the change %q has no object", c.Operation)
+}
+
+func (s *Store) applyToZone(operation Operation, z Zone) (Zone, error) {
+	switch operation {
+	case CreateZone:
+		return s.createZone(z)
+	case ReplaceZone:
+		return s.replaceZone(z)
+	case DeleteZone:
+		return Zone{}, s.deleteZone(z.ID)
+	}
+	return Zone{}, fmt.Errorf("unknown change %q to a zone", operation)
+}
+
+func (s *Store) applyToRecordSet(operation Operation, set RecordSet) (RecordSet, error) {
+	switch operation {
+	case CreateRecordSet:
+		return s.createRecordSet(set)
+	case ReplaceRecordSet:
+		return s.replaceRecordSet(set)
+	case DeleteRecordSet:
+		return RecordSet{}, s.deleteRecordSet(set.ZoneID, set.ID)
+	}
+	return RecordSet{}, fmt.Errorf("unknown change %q to a record set", operation)
+}
+
+func (s *Store) createZone(wanted Zone) (Zone, error) {
+	parsed, err := parseZone(wanted)
+	if err != nil {
+		return Zone{}, err
+	}
+	if existing, ok := s.byName[parsed.key]; ok {
+		if existing.Name == wanted.Name && existing.SOA == wanted.SOA {
+			return existing.Zone, nil
+		}
+		return Zone{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID)}
+	}
+	if _, taken := s.byID[wanted.ID]; taken {
+		return Zone{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+	}
+	wanted.Serial = 1
+	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &node{}}
+	s.byID[z.ID] = z
+	s.byName[parsed.key] = z
+	return z.Zone, nil
+}
+
+func (s *Store) replaceZone(wanted Zone) (Zone, error) {
+	z, err := s.zone(wanted.ID)
+	if err != nil {
+		return Zone{}, err
+	}
+	parsed, err := parseZone(wanted)
+	if err != nil {
+		return Zone{}, err
+	}
+	if parsed.key != z.parsed.key {
+		return Zone{}, &Problem{Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name)}
+	}
+	if z.Name == wanted.Name && z.SOA == wanted.SOA {
+		return z.Zone, nil
+	}
+	z.Name, z.SOA, z.parsed = wanted.Name, wanted.SOA, parsed
+	z.changed()
+	return z.Zone, nil
+}
+
+func (s *Store) deleteZone(id string) error {
+	z, err := s.zone(id)
+	if err != nil {
+		return err
+	}
+	delete(s.byID, id)
+	delete(s.byName, z.parsed.key)
+	return nil
+}
+
+func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
+	z, err := s.zone(wanted.ZoneID)
+	if err != nil {
+		return RecordSet{}, err
+	}
+	parsed, err := parseSet(wanted)
+	if err != nil {
+		return RecordSet{}, err
+	}
+	labels, ok := parsed.key.LabelsBelow(z.parsed.key)
+	if !ok {
+		return RecordSet{}, &Problem{Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name)}
+	}
+	place := z.apex.find(labels)
+	if place != nil {
+		if existing := place.sets[parsed.recordType]; existing != nil {
+			repeated := wanted
+			repeated.ID = existing.ID
+			if existing.equal(repeated) {
+				return existing.RecordSet, nil
+			}
+			return RecordSet{}, &Problem{Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID)}
+		}
+	}
+	if err := checkCNAME(place, len(labels) == 0, parsed.recordType); err != nil {
+		return RecordSet{}, err
+	}
+	if _, taken := z.sets[wanted.ID]; taken {
+		return RecordSet{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+	}
+	set := &recordSet{wanted, parsed}
+	z.sets[set.ID] = set
+	z.apex.add(labels, set)
+	z.changed()
+	return set.RecordSet, nil
+}
+
+// checkCNAME keeps a CNAME the only record set of its name (RFC 2181, section 10.1).
+func checkCNAME(place *node, atApex bool, wanted wire.Type) error {
+	switch {
+	case wanted == wire.TypeCNAME && atApex:
+		return &Problem{Conflict, "type", "a zone's own name cannot have a CNAME, because it has an SOA"}
+	case place == nil:
+		return nil
+	case wanted == wire.TypeCNAME && len(place.sets) > 0:
+		return &Problem{Conflict, "type", "a name with other record sets cannot have a CNAME"}
+	case place.sets[wire.TypeCNAME] != nil:
+		return &Problem{Conflict, "type", "a name with a CNAME cannot have other record sets"}
+	}
+	return nil
+}
+
+func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
+	z, err := s.zone(wanted.ZoneID)
+	if err != nil {
+		return RecordSet{}, err
+	}
+	set, err := z.set(wanted.ID)
+	if err != nil {
+		return RecordSet{}, err
+	}
+	parsed, err := parseSet(wanted)
+	if err != nil {
+		return RecordSet{}, err
+	}
+	if parsed.key != set.parsed.key {
+		return RecordSet{}, &Problem{Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name)}
+	}
+	if parsed.recordType != set.parsed.recordType {
+		return RecordSet{}, &Problem{Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type)}
+	}
+	if set.equal(wanted) {
+		return set.RecordSet, nil
+	}
+	set.RecordSet, set.parsed = wanted, parsed
+	z.changed()
+	return set.RecordSet, nil
+}
+
+func (s *Store) deleteRecordSet(zoneID, id string) error {
+	z, err := s.zone(zoneID)
+	if err != nil {
+		return err
+	}
+	set, err := z.set(id)
+	if err != nil {
+		return err
+	}
+	labels, _ := set.parsed.key.LabelsBelow(z.parsed.key)
+	delete(z.sets, id)
+	z.apex.remove(labels, set.parsed.recordType)
+	z.changed()
+	return nil
+}
+
+// changed gives the zone its next serial number. RFC 1982 numbers wrap, and
+// some servers read 0 as "none".
+func (z *zone) changed() {
+	if z.Serial++; z.Serial == 0 {
+		z.Serial = 1
+	}
+}
+
+type parsedZone struct {
+	name, key wire.Name
+	soa       wire.SOA
+}
+
+func parseZone(z Zone) (parsedZone, error) {
+	name, err := wire.ParseName(z.Name)
+	if err != nil {
+		return parsedZone{}, invalid("name", err)
+	}
+	primary, err := wire.ParseName(z.SOA.PrimaryServer)
+	if err != nil {
+		return parsedZone{}, invalid("soa.primary_server", err)
+	}
+	mailbox, err := wire.ParseMailbox(z.SOA.Mailbox)
+	if err != nil {
+		return parsedZone{}, invalid("soa.mailbox", err)
+	}
+	return parsedZone{name, name.Key(), wire.SOA{
+		PrimaryServer: primary, Mailbox: mailbox,
+		Refresh: z.SOA.Refresh, Retry: z.SOA.Retry, Expire: z.SOA.Expire, NegativeTTL: z.SOA.NegativeTTL,
+	}}, nil
+}
+
+type parsedSet struct {
+	name, key  wire.Name
+	recordType wire.Type
+	values     []wire.Data
+}
+
+func parseSet(set RecordSet) (parsedSet, error) {
+	name, err := wire.ParseName(set.Name)
+	if err != nil {
+		return parsedSet{}, invalid("name", err)
+	}
+	recordType, err := wire.ParseType(set.Type)
+	if err != nil {
+		return parsedSet{}, invalid("type", err)
+	}
+	if recordType == wire.TypeNS && isWildcard(name) {
+		return parsedSet{}, invalid("type", errors.New("a wildcard cannot have NS records, because their meaning is not defined (RFC 4592)"))
+	}
+	if len(set.Values) == 0 {
+		return parsedSet{}, invalid("values", errors.New("a record set needs at least one value"))
+	}
+	if recordType == wire.TypeCNAME && len(set.Values) > 1 {
+		return parsedSet{}, invalid("values", errors.New("a name can have only one CNAME"))
+	}
+	parsed := parsedSet{name: name, key: name.Key(), recordType: recordType}
+	for i, text := range set.Values {
+		field := fmt.Sprintf("values[%d]", i)
+		value, err := wire.ParseData(recordType, text)
+		if err != nil {
+			return parsedSet{}, invalid(field, err)
+		}
+		if slices.ContainsFunc(parsed.values, value.Equal) {
+			return parsedSet{}, invalid(field, fmt.Errorf("%q is there more than once", text))
+		}
+		parsed.values = append(parsed.values, value)
+	}
+	if !wire.FitInMessage(parsed.records(name, set.TTL)) {
+		return parsedSet{}, invalid("values", errors.New("the values do not fit in one DNS message"))
+	}
+	return parsed, nil
+}
+
+func (p parsedSet) records(owner wire.Name, ttl uint32) []wire.Record {
+	records := make([]wire.Record, len(p.values))
+	for i, value := range p.values {
+		records[i] = wire.Record{Name: owner, TTL: ttl, Data: value}
+	}
+	return records
+}
