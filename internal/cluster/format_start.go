@@ -2,10 +2,9 @@ package cluster
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +21,6 @@ import (
 )
 
 const (
-	// snapshotRetry is how long the leader waits after a snapshot before a format failed.
 	snapshotRetry = time.Minute
 	// snapshotGood is for how long a snapshot counts as one from just before the start, if
 	// that could not be written at once.
@@ -32,8 +30,6 @@ const (
 // FormatStatus is which format the cluster uses, and what the next one waits for.
 type FormatStatus struct {
 	InUse nodes.Format
-	// Newest is the newest that this node reads.
-	Newest int
 	// Waits is empty while no node can read a newer format than the one in use.
 	Waits string
 }
@@ -54,6 +50,11 @@ type formatStart struct {
 	waits string
 	// logged is the last reason in the log.
 	logged string
+}
+
+// preparation is what FollowFormats remembers from one look to the next while this node
+// leads and could start a format.
+type preparation struct {
 	// settledSince is zero unless every node works and can read the next format.
 	settledSince time.Time
 	retryAt      time.Time
@@ -64,8 +65,8 @@ type formatStart struct {
 // anything reads that.
 func (n *Node) useFormats(version string) error {
 	newest := n.state.newest
-	if n.store.needed.Number > newest {
-		return wrongFormat(n.store.needed.Check(newest))
+	if err := n.store.checkFormat(newest); err != nil {
+		return err
 	}
 	own, err := n.store.ownVersion(newest, version)
 	if err != nil {
@@ -89,6 +90,9 @@ func (n *Node) formatChanged(before *snapshot, at time.Time) {
 	isNew, err := n.store.need(inUse)
 	if err != nil {
 		n.log.Error("the node could not record that its disk needs a newer format", "format", inUse.Number, "error", err)
+		if before != nil {
+			n.logNoStateBefore(err)
+		}
 	}
 	if before == nil || !isNew {
 		return
@@ -96,7 +100,12 @@ func (n *Node) formatChanged(before *snapshot, at time.Time) {
 	select {
 	case n.starting.copies <- stateBefore{*before, at}:
 	default:
+		n.logNoStateBefore(errors.New("the one from before the last new format is not written yet"))
 	}
+}
+
+func (n *Node) logNoStateBefore(err error) {
+	n.log.Error("the state from before the new format could not be written, but the node that led has a snapshot from just before", "error", err)
 }
 
 // hearVersion makes the cluster know what a node said about its version. Only the leader
@@ -159,7 +168,7 @@ func (n *Node) countOn() error {
 }
 
 func (n *Node) formatStatus() FormatStatus {
-	status := FormatStatus{InUse: n.state.nodes.Format(), Newest: n.state.newest}
+	status := FormatStatus{InUse: n.state.nodes.Format()}
 	next := status.InUse.Number + 1
 	reason, canStart := n.whoCannotRead(next)
 	switch {
@@ -197,8 +206,9 @@ func (n *Node) whoCannotRead(format int) (reason string, everyoneCan bool) {
 func (n *Node) FollowFormats(ctx context.Context, keeper *snapshots.Keeper) {
 	ticker := time.NewTicker(n.poll)
 	defer ticker.Stop()
+	var prepared preparation
 	for {
-		n.considerStart(ctx, keeper)
+		n.considerStart(ctx, keeper, &prepared)
 		select {
 		case <-ticker.C:
 		case before := <-n.starting.copies:
@@ -213,70 +223,82 @@ func (n *Node) keepStateBefore(before stateBefore, keeper *snapshots.Keeper) {
 	if keeper.Directory == "" {
 		return
 	}
-	before.state.Nodes = nodes.Snapshot{}
-	if _, err := keeper.TakeOf(func(to io.Writer) error { return json.NewEncoder(to).Encode(before.state) }, before.at); err != nil {
-		n.log.Error("the state from before the new format could not be written, but the node that led has a snapshot from just before", "error", err)
+	if _, err := keeper.TakeOf(before.state.writeFile, before.at); err != nil {
+		n.logNoStateBefore(err)
 	}
 }
 
-func (n *Node) considerStart(ctx context.Context, keeper *snapshots.Keeper) {
-	s := &n.starting
+func (n *Node) considerStart(ctx context.Context, keeper *snapshots.Keeper, prepared *preparation) {
 	next := n.state.nodes.Format().Number + 1
 	_, everyoneCan := n.whoCannotRead(next)
 	if !everyoneCan || n.raft.State() != raft.Leader || !n.caughtUp.Load() || n.state.unreadable() != nil {
-		s.reset()
+		*prepared = preparation{}
+		n.starting.waitForNothing()
 		return
 	}
 	if missing := n.notWorking(ctx); len(missing) > 0 {
-		s.reset()
-		n.waitWith(fmt.Sprintf("format %d waits until these nodes work: %s", next, strings.Join(missing, ", ")), nil)
+		*prepared = preparation{}
+		n.waitWith(slog.LevelInfo, fmt.Sprintf("format %d waits until these nodes work: %s", next, strings.Join(missing, ", ")))
 		return
 	}
 	now := time.Now()
-	if s.settledSince.IsZero() {
-		s.settledSince = now
+	if prepared.settledSince.IsZero() {
+		prepared.settledSince = now
 	}
-	if startsAt := s.settledSince.Add(n.settle); now.Before(startsAt) {
-		n.waitWith(fmt.Sprintf("format %d starts at %s if every node goes on working until then; before that, a node can still go back to the version before", next, startsAt.UTC().Format(time.RFC3339)), nil)
+	if startsAt := prepared.settledSince.Add(n.settle); now.Before(startsAt) {
+		n.waitWith(slog.LevelInfo, fmt.Sprintf("format %d starts at %s if every node goes on working until then; before that, a node can still go back to the version before", next, startsAt.UTC().Format(time.RFC3339)))
 		return
 	}
-	if keeper.Directory == "" {
-		n.waitWith(fmt.Sprintf("format %d waits for a snapshot from before it, because the bootstrap file of this node, which leads, has no snapshots.directory", next), snapshots.ErrNoDirectory)
-		return
+	if n.takeSnapshotBefore(next, keeper, prepared) {
+		n.start(next, prepared)
 	}
-	if now.Before(s.retryAt) {
-		return
+}
+
+// takeSnapshotBefore reports whether there is a snapshot from just before the start.
+func (n *Node) takeSnapshotBefore(next int, keeper *snapshots.Keeper, prepared *preparation) bool {
+	now := time.Now()
+	switch {
+	case keeper.Directory == "":
+		n.waitWith(slog.LevelWarn, fmt.Sprintf("format %d waits for a snapshot from before it, because the bootstrap file of this node, which leads, has no snapshots.directory", next))
+		return false
+	case now.Before(prepared.retryAt):
+		return false
+	case prepared.taken.Name != "" && now.Sub(prepared.taken.TakenAt) <= snapshotGood:
+		return true
 	}
-	if s.taken.Name == "" || now.Sub(s.taken.TakenAt) > snapshotGood {
-		taken, err := keeper.Take()
-		if err != nil {
-			s.retryAt = now.Add(snapshotRetry)
-			n.waitWith(fmt.Sprintf("format %d waits because the snapshot before it failed: %v", next, err), err)
-			return
-		}
-		s.taken = taken
+	taken, err := keeper.Take()
+	if err != nil {
+		prepared.retryAt = now.Add(n.retry)
+		n.waitWith(slog.LevelWarn, fmt.Sprintf("format %d waits because the snapshot before it failed: %v", next, err))
+		return false
 	}
-	change := nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: next, Snapshot: s.taken.Name, NodeID: string(n.id)}}
+	prepared.taken = taken
+	return true
+}
+
+func (n *Node) start(next int, prepared *preparation) {
+	change := nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: next, Snapshot: prepared.taken.Name, NodeID: string(n.id)}}
 	_, err := n.commitWith(logEntry{Origin: n.ownOrigin(string(n.id)), Nodes: &change}, n.proposeAsLeader)
 	switch {
 	case err == nil:
-		s.reset()
+		*prepared = preparation{}
+		n.starting.waitForNothing()
 	case errors.As(err, new(*problem.Problem)):
-		s.reset()
-		n.waitWith(fmt.Sprintf("format %d did not start: %v", next, err), err)
+		*prepared = preparation{}
+		n.waitWith(slog.LevelWarn, fmt.Sprintf("format %d did not start: %v", next, err))
 	default:
-		n.waitWith(fmt.Sprintf("format %d could not start yet: %v", next, err), err)
+		n.waitWith(slog.LevelWarn, fmt.Sprintf("format %d could not start yet: %v", next, err))
 	}
 }
 
-func (s *formatStart) reset() {
+func (s *formatStart) waitForNothing() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.waits, s.settledSince, s.retryAt, s.taken = "", time.Time{}, time.Time{}, snapshots.Snapshot{}
+	s.waits = ""
 }
 
 // waitWith logs each reason once.
-func (n *Node) waitWith(reason string, err error) {
+func (n *Node) waitWith(level slog.Level, reason string) {
 	s := &n.starting
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,11 +307,7 @@ func (n *Node) waitWith(reason string, err error) {
 		return
 	}
 	s.logged = reason
-	if err != nil {
-		n.log.Warn("a new format waits", "reason", reason)
-		return
-	}
-	n.log.Info("a new format waits", "reason", reason)
+	n.log.Log(context.Background(), level, "a new format waits", "reason", reason)
 }
 
 // notWorking returns the nodes on the roster that cannot be reached, have no room, or have
@@ -307,9 +325,7 @@ func (n *Node) notWorking(ctx context.Context) (ids []string) {
 		}
 		pings.Go(func() {
 			if i := slices.IndexFunc(servers, func(s raft.Server) bool { return string(s.ID) == node.ID }); i >= 0 {
-				ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-				defer cancel()
-				if answer, err := post[pong](ctx, n.requester, string(servers[i].Address), pingPath, struct{}{}); err == nil && answer.CaughtUp {
+				if answer, err := n.ping(ctx, string(servers[i].Address)); err == nil && answer.CaughtUp {
 					return
 				}
 			}

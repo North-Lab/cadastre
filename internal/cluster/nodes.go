@@ -370,9 +370,7 @@ func (n *Node) reachOthers(ctx context.Context, id string) (reached, voters int)
 		voters++
 		pings.Go(func() {
 			if server.ID != n.id {
-				ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-				defer cancel()
-				if _, err := post[pong](ctx, n.requester, string(server.Address), pingPath, struct{}{}); err != nil {
+				if _, err := n.ping(ctx, string(server.Address)); err != nil {
 					return
 				}
 			}
@@ -383,6 +381,13 @@ func (n *Node) reachOthers(ctx context.Context, id string) (reached, voters int)
 	}
 	pings.Wait()
 	return reached, voters
+}
+
+// ping fails if the node cannot be reached or has no room on its disk.
+func (n *Node) ping(ctx context.Context, address string) (pong, error) {
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	return post[pong](ctx, n.requester, address, pingPath, struct{}{})
 }
 
 func (n *Node) hasServer(id string) bool {
@@ -500,9 +505,7 @@ func (n *Node) watch(ctx context.Context) {
 
 func (n *Node) askWhetherRemoved(ctx context.Context) {
 	for _, address := range n.addresses() {
-		ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-		_, err := post[struct{}](ctx, n.requester, address, pingPath, struct{}{})
-		cancel()
+		_, err := n.ping(ctx, address)
 		if errors.Is(err, ErrRemoved) {
 			n.markRemoved()
 			return

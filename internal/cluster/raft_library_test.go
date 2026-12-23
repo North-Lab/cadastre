@@ -174,19 +174,14 @@ func TestRaftSendsARemovalAlsoToTheRemovedNode(t *testing.T) {
 	all := startPlainCluster(t, &wires, "a", "b", "c")
 	leader := all[0]
 	eventually(t, "c has all of the log", func() bool { return all[2].LastIndex() == leader.LastIndex() })
-	sent := make(chan struct{})
-	var once sync.Once
-	wires.use(func(_, to raft.ServerID, request *raft.AppendEntriesRequest, deliver func() error) error {
-		if to == "c" && leavesOut(request, "c") {
-			once.Do(func() { close(sent) })
-		}
-		return deliver()
-	})
+	last := newLastWord("a", "c")
+	wires.use(last.send)
+	last.begin(t)
 	if err := leader.RemoveServer("c", 0, applyTimeout).Error(); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-sent:
+	case <-last.tried:
 	case <-time.After(applyTimeout):
 		t.Error("the removed node is not sent the entry, so the guard has nothing to do there any more")
 	}

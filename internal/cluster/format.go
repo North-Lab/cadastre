@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,15 +20,26 @@ var (
 	versionKey = []byte("cadastre-version")
 )
 
-// ErrWrongFormat means that this version is too old or too new for the cluster or for the
-// data directory.
-var ErrWrongFormat = errors.New("this version of Cadastre cannot take part")
+var (
+	// ErrWrongFormat means that this version is too old or too new for the cluster or for the
+	// data directory.
+	ErrWrongFormat = errors.New("this version of Cadastre cannot take part")
+	// ErrTooOld is the ErrWrongFormat of a version that is too old. It stays so, while one
+	// that is too new can take part later (ADR 0022).
+	ErrTooOld = fmt.Errorf("%w", ErrWrongFormat)
+)
 
 // wrongFormat turns a refusal into the error at which a node stops, and is nil for any
 // other error.
 func wrongFormat(err error) error {
 	var refusal *problem.Problem
-	if errors.As(err, &refusal) && refusal.Type == problem.WrongFormat {
+	if !errors.As(err, &refusal) {
+		return nil
+	}
+	switch refusal.Type {
+	case problem.VersionTooOld:
+		return fmt.Errorf("%w: %s", ErrTooOld, refusal.Reason)
+	case problem.VersionTooNew:
 		return fmt.Errorf("%w: %s", ErrWrongFormat, refusal.Reason)
 	}
 	return nil
@@ -150,6 +162,59 @@ func (s *store) needFormatOf(entries []*raft.Log) error {
 	}
 	_, err := s.need(nodes.Format{Number: highest})
 	return err
+}
+
+// checkFormat refuses a version that is too old for this disk, and names the snapshot from
+// before the format started. If the node stopped before it applied the start, only the log
+// has that name.
+func (s *store) checkFormat(newest int) error {
+	needed := s.needed
+	if needed.Number <= newest {
+		return nil
+	}
+	if needed.Snapshot == "" {
+		started, err := s.startOf(needed.Number)
+		if err != nil {
+			return err
+		}
+		needed = started
+	}
+	return wrongFormat(needed.Check(newest))
+}
+
+// startOf finds the entry in the log that started a format, for the name of its snapshot.
+func (s *store) startOf(format int) (nodes.Format, error) {
+	first, err := s.FirstIndex()
+	if err != nil {
+		return nodes.Format{}, err
+	}
+	last, err := s.LastIndex()
+	if err != nil {
+		return nodes.Format{}, err
+	}
+	for index := last; index >= first && index > 0; index-- {
+		var entry raft.Log
+		if err := s.GetLog(index, &entry); errors.Is(err, raft.ErrLogNotFound) {
+			break
+		} else if err != nil {
+			return nodes.Format{}, err
+		}
+		if started, ok := startIn(&entry, format); ok {
+			return started, nil
+		}
+	}
+	return nodes.Format{Number: format}, nil
+}
+
+func startIn(entry *raft.Log, format int) (started nodes.Format, ok bool) {
+	if entry.Type != raft.LogCommand || !bytes.Contains(entry.Data, []byte(nodes.StartFormat)) {
+		return nodes.Format{}, false
+	}
+	var found logEntry
+	if decode(bytes.NewReader(entry.Data), &found) != nil || found.Nodes == nil || found.Nodes.Operation != nodes.StartFormat || found.Nodes.Format == nil {
+		return nodes.Format{}, false
+	}
+	return *found.Nodes.Format, found.Nodes.Format.Number == format
 }
 
 // ownVersion returns what this node says about its version, with a new count if it had

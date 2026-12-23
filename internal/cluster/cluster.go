@@ -104,9 +104,10 @@ type Node struct {
 	// has heard its version. ready can come earlier, without a quorum.
 	caughtUp atomic.Bool
 	// stuck is whether this node leads with a full disk, and no other can take over.
-	stuck        atomic.Bool
-	starting     formatStart
-	settle, poll time.Duration
+	stuck    atomic.Bool
+	starting formatStart
+	// settle, poll and retry are formats.Settle, formats.Poll and snapshotRetry except in tests.
+	settle, poll, retry time.Duration
 
 	// wrapTransport and between are nil except in tests. between is called where another
 	// leader can come between two steps of taking a node in or out.
@@ -141,9 +142,10 @@ type Options struct {
 	// Version is what the other nodes show for this one.
 	Version string
 
-	// newest, settle and poll replace those of the package formats unless they are 0.
-	newest       int
-	settle, poll time.Duration
+	// newest, settle and poll replace those of the package formats unless they are 0, and
+	// retry replaces snapshotRetry.
+	newest              int
+	settle, poll, retry time.Duration
 	// free replaces how the free space of the disk is found out, unless it is nil.
 	free          func(dir string) (uint64, error)
 	wrapTransport func(raftTransport) raftTransport
@@ -158,7 +160,7 @@ func Open(options Options) (node *Node, err error) {
 		state: newReplicatedState(options.Events, options.Log), removed: make(chan struct{}), refused: make(chan error, 1), now: options.Now,
 		wrapTransport: options.wrapTransport,
 		starting:      formatStart{copies: make(chan stateBefore, 1)},
-		settle:        cmp.Or(options.settle, formats.Settle), poll: cmp.Or(options.poll, formats.Poll),
+		settle:        cmp.Or(options.settle, formats.Settle), poll: cmp.Or(options.poll, formats.Poll), retry: cmp.Or(options.retry, snapshotRetry),
 	}
 	n.state.newest = cmp.Or(options.newest, formats.Newest)
 	if n.now == nil {

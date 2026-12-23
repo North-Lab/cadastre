@@ -147,7 +147,11 @@ func TestNodesAreUpgradedOneAtATime(t *testing.T) {
 				t.Errorf("after %d upgrades, the format is %+v", i+1, got)
 			}
 			for j, listed := range listNodes(t, rest[0]) {
-				if isNext := deref(listed.Version) == "v-next"; isNext != (j <= i) || int(deref(listed.ReadsFormat)) != formats.Newest+map[bool]int{true: 1}[isNext] {
+				isNext, wantFormat := false, formats.Newest
+				if j <= i {
+					isNext, wantFormat = true, next
+				}
+				if (deref(listed.Version) == "v-next") != isNext || int(deref(listed.ReadsFormat)) != wantFormat {
 					t.Errorf("after %d upgrades, %s has the version %q and reads format %d", i+1, listed.Id, deref(listed.Version), deref(listed.ReadsFormat))
 				}
 			}
@@ -158,6 +162,12 @@ func TestNodesAreUpgradedOneAtATime(t *testing.T) {
 		}
 		answers.requireNoFailure(t, "during the upgrade of "+status(t, node).NodeId)
 		acknowledged = append(acknowledged, changes.end()...)
+		// A change that is on its way to a leader when that stops may have been made or not, and
+		// its node says so. Each node makes one at a time here, and the leader changes once,
+		// or twice on a busy machine. All others wait for the next leader.
+		if most := 2 * len(rest); len(changes.refused) > most {
+			t.Errorf("during upgrade %d, %d changes failed, want %d at most: %q", i+1, len(changes.refused), most, changes.refused)
+		}
 	}
 	requireSameState(t, nodes, zone.Id)
 	for _, node := range nodes {
@@ -177,6 +187,9 @@ func TestNodesAreUpgradedOneAtATime(t *testing.T) {
 		requireAddress(t, "after a restart", node, "www.home.example", "192.0.2.1")
 	}
 }
+
+// versionTooOld is the exit code that keeps a service manager from starting the node again.
+const versionTooOld = 5
 
 func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 	t.Parallel()
@@ -221,7 +234,7 @@ func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 			}
 		}
 	}
-	if result.Code != 1 || file == "" {
+	if result.Code != versionTooOld || file == "" {
 		t.Fatalf("after the start, the version before exited with %d and names no snapshot that exists: %s", result.Code, result.Stderr)
 	}
 	config := harness.NewConfig(t)
@@ -243,7 +256,10 @@ func TestVersionThatStartsWithoutTheOthersStopsOnceTheyRefuseIt(t *testing.T) {
 	nodes[1].StartAgain()
 	requireAddress(t, "without the others", nodes[1], "www.home.example", "192.0.2.1")
 	nodes[0].StartAgain()
-	nodes[1].RequireExit()
+	// One that is too new can be started again, because it can take part later.
+	if code := nodes[1].RequireExit(); code != 1 {
+		t.Errorf("the node exited with %d", code)
+	}
 }
 
 func TestVersionThatIsTooNewIsRefused(t *testing.T) {
@@ -309,7 +325,10 @@ func makeWritable(t *testing.T, dir string) {
 
 func writeFormatData(t *testing.T, to string) {
 	t.Helper()
-	node := harness.Start(t, withSnapshots(harness.NewClusterConfig(t, "node-1")))
+	provider := harness.NewIdentityProvider(t)
+	config := withSnapshots(harness.NewClusterConfig(t, "node-1"))
+	config.Env = provider.Trust()
+	node := harness.Start(t, config)
 	// The history has to be there for as long as this data is.
 	if response, err := node.AdminClient().CreateAuditRetentionWithResponse(t.Context(), client.AuditRetentionSettings{MaxAgeDays: 3650, MaxSizeMib: 32}); err != nil || response.StatusCode() != http.StatusCreated {
 		t.Fatalf("setting the audit retention: %v, %s", err, response.Body)
@@ -326,6 +345,12 @@ func writeFormatData(t *testing.T, to string) {
 	other := harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), node)
 	requireStatus(t, "removing a node", http.StatusNoContent, "")(node.AdminClient().RemoveNodeWithResponse(t.Context(), "node-2"))
 	other.RequireExit()
+	setEverythingElse(t, node, provider)
+	ctx, admin := t.Context(), node.AdminClient()
+	requireStatus(t, "creating a network", http.StatusCreated, "")(admin.CreateNetworkWithResponse(ctx, client.NetworkSettings{Name: "lan", AddressRange: "192.0.2.0/24"}))
+	requireStatus(t, "setting the schedule", http.StatusCreated, "")(admin.CreateSnapshotScheduleWithResponse(ctx, client.SnapshotScheduleSettings{IntervalHours: 0, Keep: 3}))
+	mustStartSession(t, node, provider.Token(claims{"sub": "joe", "groups": []string{"dns_admins"}}))
+	node.NewJoinToken()
 	file := takeSnapshot(t, node)
 	node.Stop()
 	if err := os.CopyFS(filepath.Join(to, "data"), os.DirFS(node.Config.Path("data"))); err != nil {
@@ -342,17 +367,47 @@ func writeFormatData(t *testing.T, to string) {
 
 func requireFormatData(t *testing.T, node *harness.Node) {
 	t.Helper()
-	requireAddress(t, "from kept data", node, "www.home.example", "192.0.2.1")
-	requireAddress(t, "from kept data", node, "updated.home.example", "192.0.2.7")
-	pointers := show(ask(t, node, "udp", question{name: "1.2.0.192.in-addr.arpa.", recordType: dnsmessage.TypePTR}).Answers)
-	if len(pointers) != 1 || !strings.Contains(pointers[0], "www.home.example.") {
-		t.Errorf("the reverse name has %q", pointers)
+	for _, test := range []struct {
+		name       string
+		recordType dnsmessage.Type
+		want       string
+	}{
+		{"www.home.example.", dnsmessage.TypeA, "192.0.2.1"},
+		{"updated.home.example.", dnsmessage.TypeA, "192.0.2.7"},
+		{"1.2.0.192.in-addr.arpa.", dnsmessage.TypePTR, "www.home.example."},
+	} {
+		if got := show(askNode(t, node, clientQuery{name: test.name, recordType: test.recordType}).Answers); len(got) != 1 || !strings.Contains(got[0], test.want) {
+			t.Errorf("%s has the answer %q, want %s", test.name, got, test.want)
+		}
 	}
-	if keys, _ := listUpdateKeys(t, node); len(keys) != 1 {
-		t.Errorf("the update keys are %+v", keys)
+	zones := listZones(t, node)
+	home := slices.IndexFunc(zones, func(z client.Zone) bool { return z.Name == "home.example" })
+	if home < 0 {
+		t.Fatalf("the zones are %+v", zones)
 	}
-	if tokens, _ := listTokens(t, node); len(tokens) != 1 {
-		t.Errorf("the tokens are %+v", tokens)
+	shown := everything(t, node, createToken(t, node, "checker", "read-only", inAnHour()).Value, zones[home].Id)
+	for path, want := range map[string]string{
+		"zones/" + zones[home].Id + "/record-sets": "10 mail.home.example.",
+		"upstreams":                "192.0.2.53",
+		"forwarding-rules":         "corp.example",
+		"stale-answers":            `"max_age":60`,
+		"client-access":            "192.0.2.0/24",
+		"audit-retention":          `"max_age_days":3650`,
+		"query-log":                `"enabled":true`,
+		"snapshot-schedule":        `"keep":3`,
+		"networks":                 "192.0.2.0/24",
+		"client-groups":            "192.0.2.7/32",
+		"filtering-policies":       "ads.example",
+		"default-filtering-policy": `"filtering_policy_id":"`,
+		"blocklists":               "https://lists.invalid/ads",
+		"api-tokens":               `"reader"`,
+		"update-keys":              `"tool"`,
+		"identity-provider":        "dns_admins",
+		"virtual-ips":              "192.0.2.54",
+	} {
+		if !strings.Contains(shown[path], want) {
+			t.Errorf("%s has no %s: %s", path, want, shown[path])
+		}
 	}
 	if history := auditHistory(t, node, client.ListAuditHistoryParams{}); len(history.Entries) < 10 {
 		t.Errorf("the audit history has %d entries", len(history.Entries))

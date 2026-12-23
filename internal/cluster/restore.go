@@ -29,8 +29,13 @@ func (n *Node) WriteSnapshot(to io.Writer) error {
 	n.state.changing.Lock()
 	state := n.state.current()
 	n.state.changing.Unlock()
-	state.Nodes = nodes.Snapshot{}
-	return json.NewEncoder(to).Encode(state)
+	return state.writeFile(to)
+}
+
+// writeFile writes what a snapshot file has of the state.
+func (s snapshot) writeFile(to io.Writer) error {
+	s.Nodes = nodes.Snapshot{}
+	return json.NewEncoder(to).Encode(s)
 }
 
 // RestoreOptions say which node the new cluster starts with.

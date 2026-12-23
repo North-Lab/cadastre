@@ -52,6 +52,7 @@ const (
 	// These exit codes tell a service manager not to start the node again by itself.
 	notInACluster      = 3
 	removedFromCluster = 4
+	versionTooOld      = 5
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -84,6 +85,9 @@ func serveCommand(args []string, stderr io.Writer) int {
 	case errors.Is(err, cluster.ErrRemoved):
 		log.Error("the node cannot run", "error", err)
 		return removedFromCluster
+	case errors.Is(err, cluster.ErrTooOld):
+		log.Error("the node cannot run", "error", err)
+		return versionTooOld
 	default:
 		log.Error("the node cannot run", "error", err)
 		return 1

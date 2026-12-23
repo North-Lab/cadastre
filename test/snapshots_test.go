@@ -92,7 +92,7 @@ func everything(t *testing.T, node *harness.Node, token, zoneID string) map[stri
 	for _, path := range []string{
 		"zones", "zones/" + zoneID + "/record-sets", "upstreams", "forwarding-rules", "stale-answers", "client-access", "audit-retention", "query-log",
 		"snapshot-schedule", "networks", "client-groups", "filtering-policies", "default-filtering-policy", "blocklists", "api-tokens", "update-keys", "identity-provider",
-		"audit-history?limit=1000",
+		"virtual-ips", "audit-history?limit=1000",
 	} {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, node.URL()+"/v1/"+path, nil)
 		if err != nil {
@@ -128,6 +128,7 @@ func setEverythingElse(t *testing.T, node *harness.Node, provider *harness.Ident
 	requireStatus(t, "setting client access", http.StatusCreated, "")(admin.CreateClientAccessWithResponse(ctx, client.ClientAccessSettings{AllowedRanges: []string{"127.0.0.0/8", "192.0.2.0/24"}}))
 	requireStatus(t, "setting the query log", http.StatusCreated, "")(admin.CreateQueryLogWithResponse(ctx, client.QueryLogSettings{Enabled: true}))
 	requireStatus(t, "setting the identity provider", http.StatusCreated, "")(admin.CreateIdentityProviderWithResponse(ctx, mapping(provider)))
+	requireStatus(t, "creating a virtual IP", http.StatusCreated, "")(admin.CreateVirtualIpWithResponse(ctx, client.VirtualIPSettings{Name: "lan", Address: "192.0.2.54", VirtualRouterId: 53}))
 }
 
 func TestRestoredClusterHasEverythingAndKeepsTheOldNodesOut(t *testing.T) {

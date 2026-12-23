@@ -36,20 +36,23 @@ var First = Format{Number: 1}
 // Check refuses a version that reads formats up to the newest one, unless it can take part
 // in a cluster that uses this format. It writes only its newest and the one before.
 func (f Format) Check(newest int) error {
+	var tooOldOrNew problem.Type
 	var reason string
 	switch {
 	case newest < f.Number:
+		tooOldOrNew = problem.VersionTooOld
 		reason = fmt.Sprintf("the cluster uses format %d, and this version of Cadastre reads only formats up to %d; use a newer version", f.Number, newest)
 		if f.Snapshot != "" {
 			reason += fmt.Sprintf(". To go back to this version, restore the snapshot %s, which %s took before format %d started, with an empty data_dir", f.Snapshot, f.NodeID, f.Number)
 		}
 	case newest > f.Number+1:
+		tooOldOrNew = problem.VersionTooNew
 		reason = fmt.Sprintf("the cluster uses format %d, and this version of Cadastre takes part only in one that uses %d or %d; first run a version on every node that reads formats up to %d, and wait until that one has started. "+
 			"If every node has such a version already, the usual cause is that the leader has no snapshots.directory: format in /v1/status says why it waits", f.Number, newest-1, newest, f.Number+1)
 	default:
 		return nil
 	}
-	return &problem.Problem{Kind: problem.Conflict, Type: problem.WrongFormat, Reason: reason}
+	return &problem.Problem{Kind: problem.Conflict, Type: tooOldOrNew, Reason: reason}
 }
 
 // Format returns the one that the cluster uses.

@@ -246,14 +246,14 @@ With two nodes, neither takes changes while the other one is stopped. DNS goes o
 
 **Go back** before the new format starts by doing the same with the previous version. Nothing is lost.
 
-**After it started,** the previous version refuses to start, and names the snapshot and the node that has it. To go back, [restore](#restore-a-snapshot) that file with the previous version. Changes since then are lost. The other nodes with a `snapshots.directory` also have a file from that moment. It ends in `-requested.snapshot`, and can have a few changes more, up to the very start. The schedule deletes none of them, so delete them yourself once you are sure of the new version.
+**After it started,** the previous version refuses to start, ends with exit code 5, and names the snapshot and the node that has it. To go back, [restore](#restore-a-snapshot) that file with the previous version. Changes since then are lost. The other nodes with a `snapshots.directory` also have a file from that moment. It ends in `-requested.snapshot`, and can have a few changes more, up to the very start. The schedule deletes none of them, so delete them yourself once you are sure of the new version.
 
 ### Versions that can take part
 
 A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A node that starts while it cannot reach the others answers from its last known state at first, and stops once they refuse it. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
 
-- **Too old:** use a newer version.
-- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`.
+- **Too old:** use a newer version. `cadastre serve` ends with exit code 5. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones.
+- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. `cadastre serve` ends with exit code 1, and may be started again: the version can take part once the format in between is `in_use`.
 
 So give every node a `snapshots.directory`. Without one on the leader, no format starts, and a later upgrade is refused.
 

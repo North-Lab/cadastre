@@ -35,10 +35,12 @@ type upgradable struct {
 	stopped bool
 	// full is whether its disk looks full.
 	full atomic.Bool
+	// settle is how long the next start of the node lets every node work before a format starts.
+	settle time.Duration
 }
 
 func newUpgradable(t *testing.T, id string) *upgradable {
-	return &upgradable{t: t, id: id, dataDir: t.TempDir(), address: "127.0.0.1:0", logged: &safeBuffer{}}
+	return &upgradable{t: t, id: id, dataDir: t.TempDir(), address: "127.0.0.1:0", logged: &safeBuffer{}, settle: 300 * time.Millisecond}
 }
 
 // tryStart opens the node with a version that reads formats up to the newest one.
@@ -52,7 +54,7 @@ func (u *upgradable) tryStart(newest int, snapshotDir string) error {
 	log := slog.New(slog.NewTextHandler(u.logged, nil))
 	node, err := Open(Options{
 		DataDir: u.dataDir, ID: u.id, Secrets: newSecrets(u.t, 1), Events: events.NewStream(), Log: log, Listener: listener,
-		newest: newest, settle: 300 * time.Millisecond, poll: 50 * time.Millisecond,
+		newest: newest, settle: u.settle, poll: 50 * time.Millisecond, retry: 200 * time.Millisecond,
 		free: func(string) (uint64, error) {
 			if u.full.Load() {
 				return 0, nil
@@ -169,8 +171,8 @@ func TestFormatStartsOnceEveryNodeIsUpgraded(t *testing.T) {
 			}
 		}
 	}
-	if _, err := filepath.Glob(filepath.Join(directories[started.NodeID], started.Snapshot)); err != nil || started.Snapshot == "" {
-		t.Errorf("the start names the snapshot %q of %s", started.Snapshot, started.NodeID)
+	if file, err := os.Stat(filepath.Join(directories[started.NodeID], started.Snapshot)); err != nil || file.IsDir() {
+		t.Errorf("the start names the snapshot %q of %s: %v", started.Snapshot, started.NodeID, err)
 	}
 	entries, _, err := first.AuditHistory(audit.Query{Object: "format", Limit: 10})
 	if err != nil || len(entries) != 1 || entries[0].Route != audit.Cluster {
@@ -181,7 +183,7 @@ func TestFormatStartsOnceEveryNodeIsUpgraded(t *testing.T) {
 	for _, node := range []*upgradable{first, second} {
 		node.stop()
 		err := node.tryStart(1, "")
-		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), started.Snapshot) || !strings.Contains(err.Error(), started.NodeID) {
+		if !errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), started.Snapshot) || !strings.Contains(err.Error(), started.NodeID) {
 			t.Errorf("after the start, %s starts with the version before with the error %v", node.id, err)
 		}
 	}
@@ -217,6 +219,147 @@ func TestFormatWaitsForASnapshotDirectory(t *testing.T) {
 	node.stop()
 	node.start(2, t.TempDir())
 	eventually(t, "the format starts", node.uses(2))
+}
+
+func TestFormatWaitsUntilTheSnapshotBeforeItWorks(t *testing.T) {
+	t.Parallel()
+	node := newUpgradable(t, "node-1")
+	node.start(1, "")
+	node.stop()
+	inTheWay := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(inTheWay, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(inTheWay, "snapshots")
+	node.start(2, directory)
+	eventually(t, "the format waits and says why", func() bool {
+		waits := node.Status().Format.Waits
+		return strings.Contains(waits, "the snapshot before it failed") && strings.Contains(waits, "not a directory")
+	})
+	time.Sleep(2 * node.retry)
+	if !node.uses(1)() {
+		t.Fatal("the format has started without a snapshot")
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the format starts", node.uses(2))
+	if _, err := os.Stat(filepath.Join(directory, node.state.nodes.Format().Snapshot)); err != nil {
+		t.Error(err)
+	}
+}
+
+func leaderAmong(t *testing.T, all ...*upgradable) (leader *upgradable, others []*upgradable) {
+	t.Helper()
+	eventually(t, "one of the nodes leads", func() bool {
+		leader, others = nil, nil
+		for _, node := range all {
+			if node.raft.State() == raft.Leader {
+				leader = node
+			} else {
+				others = append(others, node)
+			}
+		}
+		return leader != nil
+	})
+	return leader, others
+}
+
+func TestNodeCanGoBackWhileAFormatWaitsForEveryNodeToWork(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	createHome(t, first.Node)
+	third := newUpgradable(t, "node-3")
+	if err := third.join(first, 1); err != nil {
+		t.Fatal(err)
+	}
+	third.start(1, "")
+	for _, node := range []*upgradable{first, second, third} {
+		node.settle = time.Hour
+		node.stop()
+		node.start(2, t.TempDir())
+	}
+	leader, others := leaderAmong(t, first, second, third)
+	other := others[0]
+	startsAt := func(after time.Time) (at time.Time) {
+		t.Helper()
+		eventually(t, "the format has a later time to start at", func() bool {
+			_, rest, _ := strings.Cut(leader.Status().Format.Waits, "format 2 starts at ")
+			text, _, _ := strings.Cut(rest, " ")
+			at, _ = time.Parse(time.RFC3339, text)
+			return at.After(after)
+		})
+		return at
+	}
+	before := startsAt(time.Time{})
+	other.stop()
+	eventually(t, "the format waits for the node that is off", func() bool {
+		return strings.Contains(leader.Status().Format.Waits, "until these nodes work: "+other.id)
+	})
+	// The reason has whole seconds.
+	time.Sleep(1100 * time.Millisecond)
+	other.start(2, t.TempDir())
+	startsAt(before)
+
+	other.stop()
+	other.start(1, "")
+	eventually(t, "the format waits for the node that went back", func() bool {
+		return strings.Contains(leader.Status().Format.Waits, "cannot read format 2 yet: "+other.id)
+	})
+	if _, err := other.ChangeZones(origin, address("1", "www.home.example", "192.0.2.1")); err != nil {
+		t.Errorf("a change through the node that went back gives %v", err)
+	}
+	if !leader.uses(1)() || !other.uses(1)() {
+		t.Error("the format has started")
+	}
+}
+
+func TestLeaderWithAFullDiskCountsTheNodesThatCouldTakeOver(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	third := newUpgradable(t, "node-3")
+	if err := third.join(first, 1); err != nil {
+		t.Fatal(err)
+	}
+	third.start(1, "")
+	leader, others := leaderAmong(t, first, second, third)
+	leader.full.Store(true)
+	time.Sleep(2 * roomPoll)
+	if !leader.Status().HasQuorum {
+		t.Error("the leader has no quorum, although one of two others can take over")
+	}
+	others[0].full.Store(true)
+	eventually(t, "the leader has no quorum", func() bool { return !leader.Status().HasQuorum })
+	if leader.raft.State() != raft.Leader {
+		t.Error("the node does not lead any more")
+	}
+	others[0].full.Store(false)
+	eventually(t, "the leader has a quorum again", func() bool { return leader.Status().HasQuorum })
+}
+
+func TestNodeSaysThatItHasNoStateFromBeforeAFormat(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	if err := openReady(t, dataDir).Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logged safeBuffer
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil)), newest: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	if err := node.WaitUntilReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	node.starting.copies <- stateBefore{}
+	change := nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}}
+	if _, err := node.commitWith(logEntry{Origin: node.ownOrigin("node-1"), Nodes: &change}, node.proposeAsLeader); err != nil {
+		t.Fatal(err)
+	}
+	if text := logged.String(); !strings.Contains(text, "the state from before the new format could not be written") {
+		t.Errorf("the log has nothing about it: %s", text)
+	}
 }
 
 func TestNodeThatIsOffHoldsUpAFormat(t *testing.T) {
@@ -265,14 +408,14 @@ func TestVersionThatCannotTakePartIsRefused(t *testing.T) {
 	}
 	// Its disk does not say yet that it needs format 2.
 	for newest, want := range map[int]string{1: "newer version", 4: "takes part only"} {
-		if err := node.tryStart(newest, ""); !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), want) {
+		if err := node.tryStart(newest, ""); !errors.Is(err, ErrWrongFormat) || errors.Is(err, ErrTooOld) != (newest == 1) || !strings.Contains(err.Error(), want) {
 			t.Errorf("starting with a version that reads formats up to %d gives %v", newest, err)
 		}
 	}
 	node.start(3, "")
 	leader.stop()
 	node.stop()
-	if err := leader.tryStart(1, ""); !errors.Is(err, ErrWrongFormat) {
+	if err := leader.tryStart(1, ""); !errors.Is(err, ErrTooOld) {
 		t.Errorf("the version before starts on a disk with format 2: %v", err)
 	}
 }
@@ -314,6 +457,24 @@ func TestEntryInANewerFormatIsKnownBeforeItIsStored(t *testing.T) {
 	}
 	if got := openTestStore(t, dataDir).needed; got != (nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}) {
 		t.Errorf("after a restart, the disk needs %+v", got)
+	}
+}
+
+// The node stops after it has stored the first entry in the new format, and before it has
+// applied the start.
+func TestOlderVersionNamesTheSnapshotOfAStartThatWasNotApplied(t *testing.T) {
+	t.Parallel()
+	node := newUpgradable(t, "node-1")
+	s := openTestStore(t, node.dataDir)
+	log := entries(1, 1, 2, 3, 4)
+	log[1].Data = []byte(`{"time":"2027-01-01T00:00:00Z","nodes":{"operation":"start-format","format":{"number":2,"snapshot":"before.snapshot","node_id":"node-7"}}}`)
+	log[3].Extensions = extensionsFor(2)
+	if err := errors.Join(s.StoreLogs(log), s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	err := node.tryStart(1, "")
+	if !errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), "before.snapshot") || !strings.Contains(err.Error(), "node-7") {
+		t.Errorf("the version before is refused with %v", err)
 	}
 }
 
@@ -433,7 +594,7 @@ func TestVersionThatStartedWithoutALeaderIsRefusedLater(t *testing.T) {
 	go func() { ready <- first.tryStart(1, "") }()
 	select {
 	case err := <-second.Refused():
-		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "takes part only") {
+		if !errors.Is(err, ErrWrongFormat) || errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), "takes part only") {
 			t.Errorf("the node is refused with %v", err)
 		}
 	case <-time.After(20 * time.Second):

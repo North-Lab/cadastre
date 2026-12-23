@@ -110,7 +110,7 @@ They leave out two. `Replicate` still sends to a node the entry that drops it, s
 | Step | In ADR 0022 | In the code |
 |---|---|---|
 | `Announce` | A node says what it can read, with its number, also late | `attend` and `hearVersion`, or `sayVersion` for the leader itself, and `hear` in `nodes.Store.Apply`. The code also counts a version that reads the same formats, which changes nothing here |
-| `StartFormat` | The entry that starts format 2, decided at its place in the log | `considerStart`, and `startFormat` in `nodes.Store.Apply` |
+| `StartFormat` | The entry that starts format 2, decided at its place in the log | `considerStart` and `start`, and `startFormat` in `nodes.Store.Apply` |
 | `Write` | The first entry in the new format, which any node can make | `newProposal`, and `extensionsFor` |
 | `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs | `UseFormats` in `internal/link`, and `need` in the store, which comes before the entry. The model has both in one step |
 | `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader | `useFormats`, and `attend` |
@@ -142,7 +142,7 @@ Both models take the log and the election as given. A leader sends its whole log
 | What a leader waits for fails when it loses its place, and can still be committed later. What it has not handed to Raft yet does not notice: the calls work again if the same node leads again. Nothing in the API is tied to a term. | `runLeader`, `ApplyLog`, `requestConfigChange` |
 | A node that believes it leads without being the leader can commit nothing, and gives up when it does not reach more than half of the voters. So a second leader needs no step of its own. | `checkLeaderLease`, `appendEntries` |
 | More than half of the voters in a node's own latest list elect it. They refuse a node that is not in theirs or has no vote there, and one with an older log. A node with an empty list votes for anyone. One without a vote in its own list does not stand for election. | `electSelf`, `requestVote`, `runFollower` |
-| A leader that removes a node also tries to send it the entry that does so. Without `CutFirst`, that node can be the only other one that gets it. ✓ | `startStopReplication`, `replicateTo` |
+| A leader that removes a node also tries once to send it the entry that does so, but not if the node answers another request just then. Without `CutFirst`, that node can be the only other one that gets it. ✓ | `startStopReplication`, `replicateTo` |
 | A new leader first commits an empty entry. What `Barrier`, `Apply` or a change of the servers returned after is applied here. ✓ | `runLeader`, `runFSM` |
 | A node that cannot store entries refuses them without `NoRetryBackoff`, and one that lacks earlier ones refuses with it. ✓ | `appendEntries` |
 | After a refusal, Raft reads no more answers of a pipeline, which then blocks for ever if two more requests are under way. `guard` ends the pipeline at a refusal, so a node whose disk was full gets the log again. ✓ | `pipelineDecode`, `netPipeline` |

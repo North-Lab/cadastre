@@ -171,3 +171,31 @@ func TestRestoringRaisesSerialNumbersByTheAgeOfTheSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoredClusterKeepsTheFormatIfTheVersionStillWritesIt(t *testing.T) {
+	t.Parallel()
+	old := newUpgradable(t, "node-1")
+	old.start(1, "")
+	createHome(t, old.Node)
+	var written bytes.Buffer
+	if err := old.WriteSnapshot(&written); err != nil {
+		t.Fatal(err)
+	}
+	for newest, want := range map[int]int{1: 1, 2: 1, 3: 2} {
+		t.Run(fmt.Sprintf("with a version that reads format %d", newest), func(t *testing.T) {
+			t.Parallel()
+			node := newUpgradable(t, "node-1")
+			if err := Restore(RestoreOptions{DataDir: node.dataDir, ID: node.id, Secrets: newSecrets(t, 1), TakenAt: time.Now(), newest: newest}, bytes.NewReader(written.Bytes())); err != nil {
+				t.Fatal(err)
+			}
+			// Without a directory for snapshots, no other format starts.
+			node.start(newest, "")
+			if got := node.state.nodes.Format().Number; got != want {
+				t.Errorf("the restored cluster uses format %d, want %d", got, want)
+			}
+			if store, err := node.Zones(); err != nil || len(store.Zones()) != 1 {
+				t.Errorf("the zones are gone: %v", err)
+			}
+		})
+	}
+}
