@@ -13,6 +13,7 @@ const (
 	TypeA     = Type(dns.TypeA)
 	TypeNS    = Type(dns.TypeNS)
 	TypeCNAME = Type(dns.TypeCNAME)
+	TypePTR   = Type(dns.TypePTR)
 	TypeSOA   = Type(dns.TypeSOA)
 	TypeMX    = Type(dns.TypeMX)
 	TypeTXT   = Type(dns.TypeTXT)
@@ -99,7 +100,7 @@ var storedTypes = map[Type]valueHelp{
 	TypeNS:                   oneName,
 	Type(dns.TypeNSAPPTR):    oneName,
 	Type(dns.TypeOPENPGPKEY): {"a key in base64", "AQID"},
-	Type(dns.TypePTR):        oneName,
+	TypePTR:                  oneName,
 	Type(dns.TypePX):         {"a preference and two full names with their trailing dots", "10 example.com. px.example.com."},
 	Type(dns.TypeRESINFO):    strs,
 	Type(dns.TypeRKEY):       {"flags, a protocol, an algorithm and a key in base64", "0 3 13 AQID"},

@@ -97,6 +97,7 @@ func register(mux *http.ServeMux, options Options) (huma.API, *exceptions) {
 	registerBlocklists(api, options.Node, options.Blocklists)
 	registerTokens(api, options.Node)
 	registerIdentity(api, exempt, options)
+	registerAudit(api, options.Node)
 
 	return api, exempt
 }

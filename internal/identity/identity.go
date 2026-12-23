@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +80,9 @@ type Reader interface {
 	Authenticate(value string, now time.Time) (Session, access.Role, bool)
 }
 
+// ProviderID is the ID of the only identity provider there is.
+const ProviderID = "identity-provider"
+
 // Store is safe for concurrent use.
 type Store struct {
 	mu       sync.RWMutex
@@ -115,6 +119,30 @@ func (s *Store) Authenticate(value string, now time.Time) (Session, access.Role,
 	return found, role, true
 }
 
+// Session finds a session by its ID, also after it has expired.
+func (s *Store) Session(id string) (Session, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, session := range s.sessions {
+		if session.ID == id {
+			return session, nil
+		}
+	}
+	return Session{}, problem.New(problem.NotFound, "", fmt.Sprintf("there is no session with the ID %q", id))
+}
+
+// Sessions returns every session, including those that have expired, in the
+// order of their IDs.
+func (s *Store) Sessions() []Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sorted()
+}
+
+func (s *Store) sorted() []Session {
+	return slices.SortedFunc(maps.Values(s.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) })
+}
+
 type Snapshot struct {
 	Provider *Provider `json:"provider,omitempty"`
 	Sessions []Session `json:"sessions,omitempty"`
@@ -123,12 +151,7 @@ type Snapshot struct {
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	snapshot := Snapshot{Provider: s.provider}
-	for _, session := range s.sessions {
-		snapshot.Sessions = append(snapshot.Sessions, session)
-	}
-	slices.SortFunc(snapshot.Sessions, func(a, b Session) int { return cmp.Compare(a.ID, b.ID) })
-	return snapshot
+	return Snapshot{s.provider, s.sorted()}
 }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns

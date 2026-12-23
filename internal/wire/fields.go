@@ -2,7 +2,6 @@ package wire
 
 import (
 	"fmt"
-	"net/netip"
 	"strings"
 
 	"codeberg.org/miekg/dns"
@@ -47,8 +46,13 @@ func FormatName(text string) string {
 	if err != nil || !strings.HasSuffix(text, ".") {
 		return text
 	}
+	return name.ZoneFileText()
+}
+
+// ZoneFileText writes the name as one word in zone-file syntax.
+func (n Name) ZoneFileText() string {
 	var b strings.Builder
-	for _, c := range []byte(name) {
+	for _, c := range []byte(n) {
 		if c <= ' ' || c > '~' || strings.IndexByte(`"\();@$`, c) >= 0 {
 			fmt.Fprintf(&b, `\%03d`, c)
 		} else {
@@ -79,16 +83,4 @@ func (d Data) SRV() (priority, weight, port uint16, target Name) {
 func (d Data) CAA() (flags uint8, tag, value string) {
 	rr := d.rr.(*dns.CAA)
 	return rr.Flag, rr.Tag, rr.Value
-}
-
-// Address returns the address of an A or AAAA record.
-func (d Data) Address() (address netip.Addr, ok bool) {
-	switch rr := d.rr.(type) {
-	case *dns.A:
-		return rr.Addr, true
-	case *dns.AAAA:
-		return rr.Addr, true
-	default:
-		return netip.Addr{}, false
-	}
 }

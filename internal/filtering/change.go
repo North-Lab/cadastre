@@ -215,6 +215,12 @@ func (s *state) checkBlocklistUnused(id string) error {
 	return nil
 }
 
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) (policies []Policy, lists []Blocklist, ownsDefault bool) {
+	held := s.read()
+	return held.policies.OwnedBy(owner), held.blocklists.OwnedBy(owner), held.fallback != nil && held.fallback.Owner == owner
+}
+
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

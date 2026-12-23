@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -125,8 +124,8 @@ func (r *defaultFilteringPolicyResource) takeOver(ctx context.Context) request {
 
 func (r *defaultFilteringPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	const summary = "The default filtering policy was not imported"
-	if req.ID != defaultFilteringPolicyID {
-		resp.Diagnostics.AddError(summary, fmt.Sprintf("there is only one, with the ID %s, not %q", defaultFilteringPolicyID, req.ID))
+	if err := checkSettingID(defaultFilteringPolicyID, req.ID); err != nil {
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	policy, err := call[client.DefaultFilteringPolicy](r.api.GetDefaultFilteringPolicy(ctx))

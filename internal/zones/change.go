@@ -1,6 +1,7 @@
 package zones
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -85,24 +86,54 @@ func (c Change) checkForm() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a writer's change, or refuses it and changes nothing. It returns the
-// change with its object as it is now stored: a repeated creation returns the
-// object that already exists. A deletion returns no object. A refusal is a
+// Applied has the object of a change as readers now see it.
+type Applied struct {
+	Zone      *Zone
+	RecordSet *ShownRecordSet
+}
+
+// Apply makes a writer's change, or refuses it and changes nothing. It returns
+// the object as it now is: a repeated creation returns the one that already
+// exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the change.
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new record type.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(writer owners.Owner, c Change) (Applied, error) {
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
-		return Change{}, errors.New(err.Error())
+		return Applied{}, errors.New(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ofZone := func(z Zone, err error) (Change, error) { return Change{Operation: c.Operation, Zone: &z}, err }
-	ofSet := func(set RecordSet, err error) (Change, error) {
-		return Change{Operation: c.Operation, RecordSet: &set}, err
+	if err := s.checkNotGenerated(c); err != nil {
+		return Applied{}, err
 	}
+	names := s.reverseNamesOf(c)
+	lifted := s.lift(names)
+	z, set, err := s.change(writer, c)
+	s.settle(names, lifted)
+	if err != nil {
+		return Applied{}, err
+	}
+	var applied Applied
+	// Generating records can raise a serial number after the change itself.
+	if z != nil {
+		zone := z.Zone
+		applied.Zone = &zone
+	}
+	if set != nil {
+		shown := s.shown(set)
+		applied.RecordSet = &shown
+	}
+	return applied, nil
+}
+
+// change returns the zone or the record set that the change was about, or
+// neither after a deletion.
+func (s *Store) change(writer owners.Owner, c Change) (*zone, *recordSet, error) {
+	ofZone := func(z *zone, err error) (*zone, *recordSet, error) { return z, nil, err }
+	ofSet := func(set *recordSet, err error) (*zone, *recordSet, error) { return nil, set, err }
 	switch c.Operation {
 	case CreateZone:
 		return ofZone(s.createZone(c.Zone.ownedBy(writer)))
@@ -117,11 +148,11 @@ func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
 	case TakeOverRecordSet:
 		return ofSet(s.takeOverRecordSet(writer, c.RecordSet.ZoneID, c.RecordSet.ID))
 	case DeleteZone:
-		return Change{Operation: c.Operation}, s.deleteZone(writer, c.Zone.ID, c.Force)
+		return nil, nil, s.deleteZone(writer, c.Zone.ID, c.Force)
 	case DeleteRecordSet:
-		return Change{Operation: c.Operation}, s.deleteRecordSet(writer, c.RecordSet.ZoneID, c.RecordSet.ID)
+		return nil, nil, s.deleteRecordSet(writer, c.RecordSet.ZoneID, c.RecordSet.ID)
 	default:
-		return Change{}, unknownChange(c.Operation)
+		return nil, nil, unknownChange(c.Operation)
 	}
 }
 
@@ -135,62 +166,62 @@ func (s RecordSet) ownedBy(owner owners.Owner) RecordSet {
 	return s
 }
 
-func (s *Store) createZone(wanted Zone) (Zone, error) {
+func (s *Store) createZone(wanted Zone) (*zone, error) {
 	parsed, err := parseZone(wanted)
 	if err != nil {
-		return Zone{}, err
+		return nil, err
 	}
 	if existing, ok := s.byName[parsed.key]; ok {
 		if existing.Owner != wanted.Owner {
-			return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with the ID %q, and belongs to %s", existing.ID, existing.Owner))
+			return nil, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with the ID %q, and belongs to %s", existing.ID, existing.Owner))
 		}
 		if existing.sameSettings(wanted) {
-			return existing.Zone, nil
+			return existing, nil
 		}
-		return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
+		return nil, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
 	}
 	if _, taken := s.byID[wanted.ID]; taken {
-		return Zone{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
+		return nil, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	wanted.Serial = 1
 	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &heldName{}}
 	s.byID[z.ID] = z
 	s.byName[parsed.key] = z
-	return z.Zone, nil
+	return z, nil
 }
 
-func (s *Store) replaceZone(writer owners.Owner, wanted Zone) (Zone, error) {
+func (s *Store) replaceZone(writer owners.Owner, wanted Zone) (*zone, error) {
 	z, err := s.zone(wanted.ID)
 	if err != nil {
-		return Zone{}, err
+		return nil, err
 	}
 	if err := z.checkWriter(writer); err != nil {
-		return Zone{}, err
+		return nil, err
 	}
 	parsed, err := parseZone(wanted)
 	if err != nil {
-		return Zone{}, err
+		return nil, err
 	}
 	if parsed.key != z.parsed.key {
-		return Zone{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
+		return nil, problem.New(problem.Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
 	}
 	if z.sameSettings(wanted) {
-		return z.Zone, nil
+		return z, nil
 	}
 	z.Name, z.Overlay, z.SOA, z.parsed = wanted.Name, wanted.Overlay, wanted.SOA, parsed
 	z.changed()
-	return z.Zone, nil
+	return z, nil
 }
 
 func (z *zone) checkWriter(writer owners.Owner) error { return z.Owner.Check("the zone", writer) }
 
-func (s *Store) takeOverZone(writer owners.Owner, id string) (Zone, error) {
+func (s *Store) takeOverZone(writer owners.Owner, id string) (*zone, error) {
 	z, err := s.zone(id)
 	if err != nil {
-		return Zone{}, err
+		return nil, err
 	}
 	z.Owner = writer
-	return z.Zone, nil
+	return z, nil
 }
 
 func (s *Store) deleteZone(writer owners.Owner, id string, force bool) error {
@@ -206,65 +237,74 @@ func (s *Store) deleteZone(writer owners.Owner, id string, force bool) error {
 			return err
 		}
 	}
+	for _, set := range z.sets {
+		s.reverse.unwant(set)
+	}
 	delete(s.byID, id)
 	delete(s.byName, z.parsed.key)
 	return nil
 }
 
 func (z *zone) checkHoldsNoOthers() error {
-	var names []string
+	var others []owners.Owner
 	for _, set := range z.sets {
 		if set.Owner != z.Owner {
-			names = append(names, set.Owner.String())
+			others = append(others, set.Owner)
 		}
 	}
-	if len(names) == 0 {
+	if len(others) == 0 {
 		return nil
 	}
-	others := len(names)
-	slices.Sort(names)
-	return &problem.Problem{
-		Kind: problem.Conflict, Type: problem.ZoneHoldsOthers,
-		Reason: fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", others, strings.Join(slices.Compact(names), ", ")),
+	sets := len(others)
+	slices.SortFunc(others, func(a, b owners.Owner) int {
+		return cmp.Or(strings.Compare(string(a.Kind), string(b.Kind)), strings.Compare(a.Name, b.Name))
+	})
+	others = slices.Compact(others)
+	names := make([]string, len(others))
+	for i, owner := range others {
+		names[i] = owner.String()
 	}
+	return owners.Refuse(owners.Refusal{Type: problem.ZoneHoldsOthers, Owners: others},
+		fmt.Sprintf("the zone has %d record sets of others: %s; force=true deletes them too", sets, strings.Join(names, ", ")))
 }
 
-func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
+func (s *Store) createRecordSet(wanted RecordSet) (*recordSet, error) {
 	z, err := s.zone(wanted.ZoneID)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	parsed, err := parseSet(wanted)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	labels, ok := parsed.key.LabelsBelow(z.parsed.key)
 	if !ok {
-		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name))
+		return nil, problem.New(problem.Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name))
 	}
 	place := z.apex.find(labels)
 	if place != nil {
 		if existing := place.sets[parsed.recordType]; existing != nil {
 			if existing.Owner != wanted.Owner {
-				return RecordSet{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q, and it belongs to %s", wanted.Type, wanted.Name, existing.ID, existing.Owner))
+				return nil, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q, and it belongs to %s", wanted.Type, wanted.Name, existing.ID, existing.Owner))
 			}
 			if existing.sameSettings(wanted) {
-				return existing.RecordSet, nil
+				return existing, nil
 			}
-			return RecordSet{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID))
+			return nil, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID))
 		}
 	}
 	if err := z.checkPlace(parsed.name, labels, parsed.recordType); err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	if _, taken := z.sets[wanted.ID]; taken {
-		return RecordSet{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
+		return nil, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
-	set := &recordSet{wanted, parsed}
+	set := &recordSet{RecordSet: wanted, parsed: parsed}
 	z.sets[set.ID] = set
 	z.apex.add(labels, set)
+	s.reverse.want(set)
 	z.changed()
-	return set.RecordSet, nil
+	return set, nil
 }
 
 // checkPlace refuses a type that cannot be at a name, or beside what is there.
@@ -305,51 +345,69 @@ func (z *zone) checkPlace(name wire.Name, labels []string, wanted wire.Type) err
 	return nil
 }
 
-func (s *Store) replaceRecordSet(writer owners.Owner, wanted RecordSet) (RecordSet, error) {
+func (s *Store) replaceRecordSet(writer owners.Owner, wanted RecordSet) (*recordSet, error) {
 	z, err := s.zone(wanted.ZoneID)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	set, err := z.set(wanted.ID)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	if err := set.checkWriter(writer); err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	parsed, err := parseSet(wanted)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	if parsed.key != set.parsed.key {
-		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name))
+		return nil, problem.New(problem.Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name))
 	}
 	if parsed.recordType != set.parsed.recordType {
-		return RecordSet{}, problem.New(problem.Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type))
+		return nil, problem.New(problem.Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type))
 	}
 	if set.sameSettings(wanted) {
-		return set.RecordSet, nil
+		return set, nil
 	}
+	s.reverse.unwant(set)
 	set.RecordSet, set.parsed = wanted.ownedBy(set.Owner), parsed
+	s.reverse.want(set)
 	z.changed()
-	return set.RecordSet, nil
+	return set, nil
 }
 
 func (s *recordSet) checkWriter(writer owners.Owner) error {
 	return s.Owner.Check("the record set", writer)
 }
 
-func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (RecordSet, error) {
+func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (*recordSet, error) {
 	z, err := s.zone(zoneID)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	set, err := z.set(id)
 	if err != nil {
-		return RecordSet{}, err
+		return nil, err
 	}
 	set.Owner = writer
-	return set.RecordSet, nil
+	return set, nil
+}
+
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) (zones []Zone, sets []RecordSet) {
+	for _, zone := range s.Zones() {
+		if zone.Owner == owner {
+			zones = append(zones, zone)
+		}
+		held, _ := s.RecordSets(zone.ID)
+		for _, set := range held {
+			if set.Owner == owner {
+				sets = append(sets, set.RecordSet)
+			}
+		}
+	}
+	return zones, sets
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
@@ -382,6 +440,7 @@ func (s *Store) deleteRecordSet(writer owners.Owner, zoneID, id string) error {
 	labels, _ := set.parsed.key.LabelsBelow(z.parsed.key)
 	delete(z.sets, id)
 	z.apex.remove(labels, set.parsed.recordType)
+	s.reverse.unwant(set)
 	z.changed()
 	return nil
 }
@@ -419,9 +478,10 @@ func parseZone(z Zone) (parsedZone, error) {
 }
 
 type parsedSet struct {
-	name, key  wire.Name
-	recordType wire.Type
-	values     []wire.Data
+	name, key    wire.Name
+	recordType   wire.Type
+	values       []wire.Data
+	wantsReverse bool
 }
 
 func parseSet(set RecordSet) (parsedSet, error) {
@@ -436,11 +496,14 @@ func parseSet(set RecordSet) (parsedSet, error) {
 	if isWildcard(name) && (recordType == wire.TypeNS || recordType == wire.TypeDNAME) {
 		return parsedSet{}, invalid("type", fmt.Errorf("a wildcard cannot have %s records, because their meaning is not defined (RFC 4592)", recordType))
 	}
+	if err := checkReverseRecords(set.ReverseRecords, name, recordType); err != nil {
+		return parsedSet{}, err
+	}
 	values, err := parseValues(recordType, set.Values)
 	if err != nil {
 		return parsedSet{}, err
 	}
-	parsed := parsedSet{name, name.Key(), recordType, values}
+	parsed := parsedSet{name, name.Key(), recordType, values, set.ReverseRecords}
 	if !wire.FitInMessage(parsed.records(name, set.TTL)) {
 		return parsedSet{}, invalid("values", errors.New("the values do not fit in one DNS message"))
 	}

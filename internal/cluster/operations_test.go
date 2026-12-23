@@ -1,0 +1,337 @@
+package cluster
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/raft"
+
+	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
+	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/settings"
+	"github.com/North-Lab/cadastre/internal/tokens"
+	"github.com/North-Lab/cadastre/internal/zones"
+)
+
+// operationsIn reads the operations from a package's source, so that a new one
+// cannot be left out of the tests.
+func operationsIn(t *testing.T, dir string) (operations []string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(source, func(n ast.Node) bool {
+			spec, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			if kind, ok := spec.Type.(*ast.Ident); !ok || kind.Name != "Operation" {
+				return true
+			}
+			for _, value := range spec.Values {
+				operation, err := strconv.Unquote(value.(*ast.BasicLit).Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				operations = append(operations, operation)
+			}
+			return true
+		})
+	}
+	if len(operations) == 0 {
+		t.Fatalf("%s has no operations", dir)
+	}
+	return operations
+}
+
+func TestEveryOperationHasAnEntry(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	other := origin
+	other.Writer.Name = "other"
+	soa := zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}
+	zone := func(operation zones.Operation, refresh uint32) logEntry {
+		soa.Refresh = refresh
+		return logEntry{Zones: &zones.Change{Operation: operation, Zone: &zones.Zone{ID: "z", Name: "home.example", SOA: soa}}}
+	}
+	set := func(operation zones.Operation, ttl uint32) logEntry {
+		return logEntry{Zones: &zones.Change{Operation: operation, RecordSet: &zones.RecordSet{
+			ID: "r", ZoneID: "z", Name: "www.home.example", Type: "A", TTL: ttl, Values: []string{"192.0.2.1"},
+		}}}
+	}
+	upstream := func(operation settings.Operation, address string) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: address}}}
+	}
+	clientAccess := func(operation settings.Operation, ranges string) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}}
+	}
+	retention := func(operation settings.Operation, days int) logEntry {
+		return logEntry{Settings: &settings.Change{Operation: operation, AuditRetention: &settings.AuditRetention{MaxAgeDays: days, MaxSizeMiB: 1}}}
+	}
+	network := func(operation networks.Operation, addressRange string) logEntry {
+		return logEntry{Networks: &networks.Change{Operation: operation, Network: &networks.Network{ID: "n", Name: "n", AddressRange: addressRange}}}
+	}
+	group := func(operation networks.Operation, ranges string) logEntry {
+		return logEntry{Networks: &networks.Change{Operation: operation, ClientGroup: &networks.ClientGroup{ID: "g", Name: "g", AddressRanges: []string{ranges}}}}
+	}
+	policy := func(operation filtering.Operation, id, block string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, Policy: &filtering.Policy{
+			ID: id, Name: id, Block: []string{block}, BlockedAnswer: filtering.NXDOMAIN,
+		}}}
+	}
+	defaultPolicy := func(operation filtering.Operation, id string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, DefaultPolicy: &filtering.DefaultPolicy{PolicyID: id}}}
+	}
+	list := func(operation filtering.Operation, url string) logEntry {
+		return logEntry{Filtering: &filtering.Change{Operation: operation, Blocklist: &filtering.Blocklist{ID: "l", Name: "l", URL: url}}}
+	}
+	apiToken := func(operation tokens.Operation, role access.Role) logEntry {
+		return logEntry{Tokens: &tokens.Change{Operation: operation, Token: &tokens.Token{
+			ID: "t", Name: "t", Role: role, ExpiresAt: "2999-01-01T00:00:00Z", Hash: "1",
+		}}}
+	}
+	provider := func(operation identity.Operation, group string) logEntry {
+		return logEntry{Identity: &identity.Change{Operation: operation, Provider: &identity.Provider{
+			Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{group},
+		}}}
+	}
+	session := func(operation identity.Operation) logEntry {
+		change := newSession("s", "u", at.Add(time.Hour))
+		change.Operation = operation
+		return logEntry{Identity: &change}
+	}
+	covered := map[string]bool{}
+	for _, step := range []struct {
+		from  audit.Origin
+		entry logEntry
+		kind  audit.Kind
+	}{
+		{origin, zone(zones.CreateZone, 1), audit.Zone},
+		{origin, zone(zones.ReplaceZone, 2), audit.Zone},
+		{origin, set(zones.CreateRecordSet, 1), audit.RecordSet},
+		{origin, set(zones.ReplaceRecordSet, 2), audit.RecordSet},
+		{other, set(zones.TakeOverRecordSet, 2), audit.RecordSet},
+		{other, set(zones.DeleteRecordSet, 2), audit.RecordSet},
+		{other, zone(zones.TakeOverZone, 2), audit.Zone},
+		{other, zone(zones.DeleteZone, 2), audit.Zone},
+		{origin, upstream(settings.CreateUpstream, "192.0.2.1"), audit.Upstream},
+		{origin, upstream(settings.ReplaceUpstream, "192.0.2.2"), audit.Upstream},
+		{other, upstream(settings.TakeOverUpstream, "192.0.2.2"), audit.Upstream},
+		{other, upstream(settings.DeleteUpstream, "192.0.2.2"), audit.Upstream},
+		{origin, clientAccess(settings.CreateClientAccess, "192.0.2.0/24"), audit.ClientAccess},
+		{origin, clientAccess(settings.ReplaceClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{other, clientAccess(settings.TakeOverClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{other, clientAccess(settings.ResetClientAccess, "198.51.100.0/24"), audit.ClientAccess},
+		{origin, retention(settings.CreateAuditRetention, 1), audit.AuditRetention},
+		{origin, retention(settings.ReplaceAuditRetention, 2), audit.AuditRetention},
+		{other, retention(settings.TakeOverAuditRetention, 2), audit.AuditRetention},
+		{other, retention(settings.ResetAuditRetention, 2), audit.AuditRetention},
+		{origin, network(networks.CreateNetwork, "192.0.2.0/24"), audit.Network},
+		{origin, network(networks.ReplaceNetwork, "198.51.100.0/24"), audit.Network},
+		{other, network(networks.TakeOverNetwork, "198.51.100.0/24"), audit.Network},
+		{other, network(networks.DeleteNetwork, "198.51.100.0/24"), audit.Network},
+		{origin, group(networks.CreateClientGroup, "192.0.2.0/24"), audit.ClientGroup},
+		{origin, group(networks.ReplaceClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{other, group(networks.TakeOverClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{other, group(networks.DeleteClientGroup, "198.51.100.0/24"), audit.ClientGroup},
+		{origin, policy(filtering.CreatePolicy, "p", "a.example"), audit.FilteringPolicy},
+		{origin, policy(filtering.ReplacePolicy, "p", "b.example"), audit.FilteringPolicy},
+		{origin, policy(filtering.CreatePolicy, "q", "a.example"), audit.FilteringPolicy},
+		{origin, defaultPolicy(filtering.CreateDefaultPolicy, "p"), audit.DefaultFilteringPolicy},
+		{origin, defaultPolicy(filtering.ReplaceDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, defaultPolicy(filtering.TakeOverDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, defaultPolicy(filtering.ResetDefaultPolicy, "q"), audit.DefaultFilteringPolicy},
+		{other, policy(filtering.TakeOverPolicy, "p", "b.example"), audit.FilteringPolicy},
+		{other, policy(filtering.DeletePolicy, "p", "b.example"), audit.FilteringPolicy},
+		{origin, list(filtering.CreateBlocklist, "https://lists.example/a"), audit.Blocklist},
+		{origin, list(filtering.ReplaceBlocklist, "https://lists.example/b"), audit.Blocklist},
+		{other, list(filtering.TakeOverBlocklist, ""), audit.Blocklist},
+		{other, list(filtering.DeleteBlocklist, ""), audit.Blocklist},
+		{origin, apiToken(tokens.CreateToken, access.Admin), audit.APIToken},
+		{origin, apiToken(tokens.ReplaceToken, access.ReadOnly), audit.APIToken},
+		{other, apiToken(tokens.TakeOverToken, access.ReadOnly), audit.APIToken},
+		{other, apiToken(tokens.DeleteToken, access.ReadOnly), audit.APIToken},
+		{origin, provider(identity.CreateProvider, "a"), audit.IdentityProvider},
+		{origin, provider(identity.ReplaceProvider, "b"), audit.IdentityProvider},
+		{origin, session(identity.CreateSession), audit.Session},
+		{origin, session(identity.DeleteSession), audit.Session},
+		{other, provider(identity.TakeOverProvider, "b"), audit.IdentityProvider},
+		{other, provider(identity.DeleteProvider, "b"), audit.IdentityProvider},
+	} {
+		action := step.entry.action()
+		covered[action] = true
+		step.entry.Origin, step.entry.Time = step.from, at
+		before := state.audit.Snapshot().LastID
+		if err := applyEntry(t, state, step.entry); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		entries := state.audit.Snapshot().Entries
+		if len(entries) == 0 || entries[len(entries)-1].ID != before+1 {
+			t.Fatalf("%s made no entry", action)
+		}
+		if last := entries[len(entries)-1]; last.Action != action || last.Object.Kind != step.kind || last.Refused != nil || last.Before == nil && last.After == nil {
+			t.Errorf("%s made the entry %+v", action, last)
+		}
+	}
+	for _, operation := range slices.Concat(operationsIn(t, "../zones"), operationsIn(t, "../settings"), operationsIn(t, "../networks"), operationsIn(t, "../filtering"), operationsIn(t, "../tokens"), operationsIn(t, "../identity")) {
+		if !covered[operation] {
+			t.Errorf("this test does not run %s", operation)
+		}
+	}
+}
+
+func newSession(id, subject string, expiresAt time.Time) identity.Change {
+	return identity.Change{Operation: identity.CreateSession, Session: &identity.Session{
+		ID: id, Issuer: "https://id.example.com", Subject: subject, ClientID: "cadastre", Groups: []string{"a"}, ExpiresAt: expiresAt, Hash: "hash-of-" + id,
+	}}
+}
+
+func TestSessionThatAnotherChangeEndsHasAnEntry(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	apply := func(change identity.Change) (ended []string) {
+		t.Helper()
+		before := state.audit.Snapshot().LastID
+		if change.Operation == identity.CreateSession {
+			change.At = now
+		}
+		if err := applyEntry(t, state, logEntry{Origin: origin, Time: now, Identity: &change}); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range state.audit.Snapshot().Entries {
+			if entry.ID > before && entry.Object.Kind == audit.Session && entry.After == nil {
+				ended = append(ended, entry.Object.ID)
+			}
+		}
+		return ended
+	}
+	require := func(what string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s ended the sessions %q, want %q", what, got, want)
+		}
+	}
+	provider := func(operation identity.Operation, client, group string) identity.Change {
+		return identity.Change{Operation: operation, Provider: &identity.Provider{Issuer: "https://id.example.com", ClientID: client, AdminGroups: []string{group}}}
+	}
+	require("a new provider", apply(provider(identity.CreateProvider, "cadastre", "a")))
+	require("someone's login", apply(newSession("other", "other", now.Add(24*time.Hour))))
+	require("a login", apply(newSession("brief", "u", now.Add(time.Minute))))
+	for i := range 9 {
+		require("a login", apply(newSession("s"+strconv.Itoa(i), "u", now.Add(time.Hour+time.Duration(i)*time.Minute))))
+	}
+	now = now.Add(2 * time.Minute)
+	require("a login after one has expired", apply(newSession("s9", "u", now.Add(2*time.Hour))))
+	require("a login after 10 others", apply(newSession("t", "u", now.Add(3*time.Hour))), "s0")
+	require("another group", apply(provider(identity.ReplaceProvider, "cadastre", "b")))
+	now = now.Add(4 * time.Hour)
+	require("another client", apply(provider(identity.ReplaceProvider, "other", "b")), "other")
+
+	encoded, err := json.Marshal(state.audit.Snapshot())
+	if err != nil || strings.Contains(string(encoded), "hash-of-") {
+		t.Errorf("the history has the hash of a session: %s, %v", encoded, err)
+	}
+}
+
+func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]string{
+		"zone operation":         `"zones":{"operation":"rename-zone","zone":{"id":"z"}}`,
+		"setting operation":      `"settings":{"operation":"set-colour"}`,
+		"operation on a token":   `"api_tokens":{"operation":"rename-token","token":{"id":"t"}}`,
+		"operation on a session": `"identity":{"operation":"rename-session","session":{"id":"s","hash":"1"}}`,
+		"session":                `"identity":{"operation":"create-session"}`,
+		"operation on a network": `"networks":{"operation":"rename-network","network":{"id":"n"}}`,
+		"operation on a policy":  `"filtering":{"operation":"rename-policy","filtering_policy":{"id":"p"}}`,
+		"network":                `"networks":{"operation":"delete-network"}`,
+		"client group":           `"networks":{"operation":"create-client-group"}`,
+		"filtering policy":       `"filtering":{"operation":"delete-filtering-policy"}`,
+		"blocklist":              `"filtering":{"operation":"delete-blocklist"}`,
+		"kind of change":         `"route":"api"`,
+		"zone":                   `"zones":{"operation":"create-zone"}`,
+		"record set":             `"zones":{"operation":"create-record-set"}`,
+		"upstream":               `"settings":{"operation":"delete-upstream"}`,
+		"token":                  `"api_tokens":{"operation":"delete-token"}`,
+	} {
+		state := newState()
+		data := []byte(`{"time":"2027-01-01T00:00:00Z",` + change + `}`)
+		var entry logEntry
+		if err := json.Unmarshal(data, &entry); err != nil {
+			t.Fatal(err)
+		}
+		if touched, err := state.touchedBy(entry); err == nil {
+			t.Errorf("without a known %s, the change touches %+v and gives no error", name, touched)
+		}
+		state.Apply(&raft.Log{Index: 1, Data: data})
+		if state.unreadable() == nil {
+			t.Errorf("without a known %s, the state goes on", name)
+		}
+		if got := state.audit.Snapshot(); got.LastID != 0 {
+			t.Errorf("without a known %s, the history is %+v", name, got)
+		}
+	}
+	if _, err := newState().held(audit.Object{Kind: "lease", ID: "l"}); err == nil {
+		t.Error("an unknown kind of object has a value")
+	}
+}
+
+func TestOnlyAMissingObjectCountsAsNone(t *testing.T) {
+	t.Parallel()
+	if err := unlessNotFound(problem.New(problem.NotFound, "", "there is none")); err != nil {
+		t.Errorf("a missing object gives %v", err)
+	}
+	for _, failed := range []error{errors.New("broken"), problem.New(problem.Conflict, "", "broken")} {
+		if err := unlessNotFound(failed); err == nil || errors.As(err, new(*problem.Problem)) {
+			t.Errorf("the failed lookup %#v gives %#v, want an error that is no refusal", failed, err)
+		}
+	}
+}
+
+func TestNodeWarnsWhenItsClockIsBehindTheHistory(t *testing.T) {
+	t.Parallel()
+	const warning = "the clock of this node is behind, or that of the node that made an earlier change was ahead"
+	for _, test := range []struct {
+		ahead time.Duration
+		warns bool
+	}{{30 * time.Second, false}, {2 * time.Minute, true}} {
+		node := openReady(t, t.TempDir())
+		defer node.Close()
+		var logged bytes.Buffer
+		node.log = slog.New(slog.NewTextHandler(&logged, nil))
+		node.state.audit.Record(audit.Entry{Time: time.Now().Add(test.ahead)})
+		if _, err := node.ChangeSettings(origin, settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{
+			ID: "u", Name: "u", Address: "192.0.2.1",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(logged.String(), "level=WARN") && strings.Contains(logged.String(), warning); got != test.warns {
+			t.Errorf("with an entry %s ahead, the log is %q; want a warning: %v", test.ahead, logged.String(), test.warns)
+		}
+	}
+}

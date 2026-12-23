@@ -215,17 +215,35 @@ func TestOnlyTheOwnerChangesSettingsUntilATakeover(t *testing.T) {
 	refused("replacing client access")(other.ReplaceClientAccessWithResponse(ctx, access))
 	refused("resetting client access")(other.ResetClientAccessWithResponse(ctx))
 
+	limits := client.AuditRetentionSettings{MaxAgeDays: 30, MaxSizeMib: 8}
+	requireOwner(t, "the default audit retention", auditRetention(t, node).Owner, nil)
+	requireStatus(t, "taking the default limits over", http.StatusNotFound, "defaults")(owner.TakeOverAuditRetentionWithResponse(ctx))
+	requireStatus(t, "replacing the default limits", http.StatusOK, "")(owner.ReplaceAuditRetentionWithResponse(ctx, limits))
+	requireOwner(t, "audit retention", auditRetention(t, node).Owner, tokenOwner("opentofu"))
+	lower := client.AuditRetentionSettings{MaxAgeDays: 1, MaxSizeMib: 1}
+	refused("creating audit retention")(other.CreateAuditRetentionWithResponse(ctx, lower))
+	refused("replacing audit retention")(other.ReplaceAuditRetentionWithResponse(ctx, lower))
+	refused("resetting audit retention")(other.ResetAuditRetentionWithResponse(ctx))
+	if got := auditRetention(t, node); got.MaxAgeDays != 30 || got.MaxSizeMib != 8 {
+		t.Errorf("after refused changes audit retention is %s", describe(got))
+	}
+
 	requireStatus(t, "taking the upstream over", http.StatusOK, `"script"`)(other.TakeOverUpstreamWithResponse(ctx, upstream))
 	requireStatus(t, "taking client access over", http.StatusOK, `"script"`)(other.TakeOverClientAccessWithResponse(ctx))
+	requireStatus(t, "taking audit retention over", http.StatusOK, `"script"`)(other.TakeOverAuditRetentionWithResponse(ctx))
 	requireStatus(t, "renaming the token", http.StatusOK, "")(node.AdminClient().ReplaceApiTokenWithResponse(ctx, otherToken.Id,
 		client.APITokenSettings{Name: "renamed", Role: "admin", ExpiresAt: inAnHour()}))
 	requireOwner(t, "the upstream after a rename", listUpstreams(t, node)[0].Owner, tokenOwner("renamed"))
 	requireOwner(t, "client access after a rename", readAccess(), tokenOwner("renamed"))
+	requireOwner(t, "audit retention after a rename", auditRetention(t, node).Owner, tokenOwner("renamed"))
 
 	requireStatus(t, "replacing the upstream after that", http.StatusOK, `"renamed"`)(other.ReplaceUpstreamWithResponse(ctx, upstream, quad9))
 	requireStatus(t, "deleting the upstream after that", http.StatusNoContent, "")(other.DeleteUpstreamWithResponse(ctx, upstream))
 	requireStatus(t, "resetting client access after that", http.StatusNoContent, "")(other.ResetClientAccessWithResponse(ctx))
 	requireOwner(t, "client access after a reset", readAccess(), nil)
+	requireStatus(t, "replacing audit retention after that", http.StatusOK, `"renamed"`)(other.ReplaceAuditRetentionWithResponse(ctx, lower))
+	requireStatus(t, "resetting audit retention after that", http.StatusNoContent, "")(other.ResetAuditRetentionWithResponse(ctx))
+	requireOwner(t, "audit retention after a reset", auditRetention(t, node).Owner, nil)
 	requireStatus(t, "taking no upstream over", http.StatusNotFound, "")(other.TakeOverUpstreamWithResponse(ctx, "none"))
 }
 

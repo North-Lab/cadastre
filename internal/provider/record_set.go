@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -28,6 +30,8 @@ type recordSetModel struct {
 	TTL    types.Int32  `tfsdk:"ttl"`
 	Values types.Set    `tfsdk:"values"`
 
+	ReverseRecords types.Bool `tfsdk:"reverse_records"`
+
 	// Each typed field is another view of Values.
 	A     types.Set    `tfsdk:"a"`
 	AAAA  types.Set    `tfsdk:"aaaa"`
@@ -45,16 +49,19 @@ type recordSetResourceModel struct {
 
 type recordSetDataModel struct {
 	recordSetModel
-	Owner types.Object `tfsdk:"owner"`
+	Owner            types.Object `tfsdk:"owner"`
+	Generated        types.Bool   `tfsdk:"generated"`
+	ReverseConflicts types.List   `tfsdk:"reverse_conflicts"`
 }
 
 const (
-	recordSetIDText = "The record set's ID in Cadastre, which never changes."
-	recordZoneText  = "The ID of the zone that holds the record set."
-	recordNameText  = "The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard."
-	recordTypeText  = "The record type, such as A."
-	recordTTLText   = "Seconds for which clients may remember the values."
-	valuesText      = "Each value in zone-file syntax, such as \"10 mail.home.example.\" for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes. Their order has no meaning."
+	recordSetIDText    = "The record set's ID in Cadastre, which never changes."
+	recordZoneText     = "The ID of the zone that holds the record set."
+	recordNameText     = "The full name, in the zone. The trailing dot is optional. A first label of * makes a wildcard."
+	recordTypeText     = "The record type, such as A."
+	recordTTLText      = "Seconds for which clients may remember the values."
+	valuesText         = "Each value in zone-file syntax, such as \"10 mail.home.example.\" for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes. Their order has no meaning."
+	reverseRecordsText = "Whether Cadastre generates a PTR record for each address, as long as a zone for it exists. Only for A and AAAA, and not for a wildcard."
 )
 
 func (r *recordSetResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -66,13 +73,14 @@ func (r *recordSetResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "All the values of one name and record type in one zone.",
 		Attributes: map[string]schema.Attribute{
-			"id":       idAttribute(recordSetIDText),
-			"zone_id":  schema.StringAttribute{Required: true, Description: recordZoneText, PlanModifiers: replace},
-			"name":     schema.StringAttribute{Required: true, Description: recordNameText, PlanModifiers: []planmodifier.String{replaceIfOtherName()}},
-			"type":     schema.StringAttribute{Optional: true, Computed: true, Description: recordTypeText + " Needed with values. Another type replaces the record set."},
-			"ttl":      schema.Int32Attribute{Required: true, Description: recordTTLText},
-			"values":   schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, Description: valuesText + " Use this for types that have no field of their own."},
-			"takeover": takeoverAttribute(),
+			"id":              idAttribute(recordSetIDText),
+			"zone_id":         schema.StringAttribute{Required: true, Description: recordZoneText, PlanModifiers: replace},
+			"name":            schema.StringAttribute{Required: true, Description: recordNameText, PlanModifiers: []planmodifier.String{replaceIfOtherName()}},
+			"type":            schema.StringAttribute{Optional: true, Computed: true, Description: recordTypeText + " Needed with values. Another type replaces the record set."},
+			"ttl":             schema.Int32Attribute{Required: true, Description: recordTTLText},
+			"values":          schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, Description: valuesText + " Use this for types that have no field of their own."},
+			"reverse_records": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: reverseRecordsText + " The default is false."},
+			"takeover":        takeoverAttribute(),
 		},
 	}
 	for _, f := range typedFields {
@@ -100,6 +108,7 @@ func (r *recordSetResource) ValidateConfig(ctx context.Context, req resource.Val
 	var problems diag.Diagnostics
 	wanted.Name = config.Name.ValueString()
 	wanted.TTL = checkSeconds(&problems, "ttl", config.TTL)
+	wanted.ReverseRecords = config.ReverseRecords.ValueBool()
 	reportInvalid(&problems, wanted.Check())
 	resp.Diagnostics.Append(config.atField(problems)...)
 }
@@ -170,6 +179,7 @@ func keepRecordSet(ctx context.Context, state *tfsdk.State, set client.RecordSet
 	model := newRecordSetModel(ctx, set, diags)
 	model.keepSpelling(earlier.recordSetModel)
 	diags.Append(state.Set(ctx, recordSetResourceModel{model, earlier.Takeover})...)
+	warnOfConflicts(set, diags)
 }
 
 func (r *recordSetResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -194,9 +204,10 @@ func (r *recordSetResource) takeOver(ctx context.Context, m recordSetResourceMod
 
 func (m recordSetModel) settings(ctx context.Context, diags *diag.Diagnostics) client.RecordSetSettings {
 	settings := client.RecordSetSettings{
-		Name: m.Name.ValueString(),
-		Type: m.Type.ValueString(),
-		Ttl:  m.TTL.ValueInt32(),
+		Name:           m.Name.ValueString(),
+		Type:           m.Type.ValueString(),
+		Ttl:            m.TTL.ValueInt32(),
+		ReverseRecords: m.ReverseRecords.ValueBoolPointer(),
 	}
 	diags.Append(m.Values.ElementsAs(ctx, &settings.Values, false)...)
 	return settings
@@ -206,12 +217,13 @@ func newRecordSetModel(ctx context.Context, set client.RecordSet, diags *diag.Di
 	values, problems := types.SetValueFrom(ctx, types.StringType, set.Values)
 	diags.Append(problems...)
 	model := recordSetModel{
-		ID:     types.StringValue(set.Id),
-		ZoneID: types.StringValue(set.ZoneId),
-		Name:   types.StringValue(set.Name),
-		Type:   types.StringValue(set.Type),
-		TTL:    types.Int32Value(set.Ttl),
-		Values: values,
+		ID:             types.StringValue(set.Id),
+		ZoneID:         types.StringValue(set.ZoneId),
+		Name:           types.StringValue(set.Name),
+		Type:           types.StringValue(set.Type),
+		TTL:            types.Int32Value(set.Ttl),
+		Values:         values,
+		ReverseRecords: types.BoolValue(isSet(set.ReverseRecords)),
 	}
 	model.show(set.Values)
 	return model
@@ -223,6 +235,10 @@ func (r *recordSetResource) ImportState(ctx context.Context, req resource.Import
 	set, err := r.findImport(ctx, strings.Fields(req.ID))
 	if err != nil {
 		report(&resp.Diagnostics, "The record set was not imported", err)
+		return
+	}
+	if isSet(set.Generated) {
+		resp.Diagnostics.AddError("The record set was not imported", "Cadastre generates it, so OpenTofu cannot manage it. Manage the record sets with reverse_records = true instead.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, recordSetResourceModel{recordSetModel: newRecordSetModel(ctx, set, &resp.Diagnostics)})...)
@@ -240,4 +256,17 @@ func (r *recordSetResource) findImport(ctx context.Context, parts []string) (cli
 		return call[client.RecordSet](r.api.GetRecordSet(ctx, zone.Id, parts[1]))
 	}
 	return findRecordSet(ctx, r.api, zone.Id, parts[1], parts[2])
+}
+
+func isSet(flag *bool) bool { return flag != nil && *flag }
+
+// warnOfConflicts tells about missing reverse records. An attribute for them
+// would plan changes that OpenTofu cannot make.
+func warnOfConflicts(set client.RecordSet, diags *diag.Diagnostics) {
+	if set.ReverseConflicts == nil {
+		return
+	}
+	for _, conflict := range *set.ReverseConflicts {
+		diags.AddAttributeWarning(path.Root("reverse_records"), fmt.Sprintf("%s has no generated reverse record", conflict.Address), conflict.Reason)
+	}
 }

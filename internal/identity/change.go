@@ -215,6 +215,14 @@ func (s *Store) checkProviderWriter(writer owners.Owner) error {
 	return s.provider.Owner.Check("the identity provider", writer)
 }
 
+// OwnedBy reports whether RenameOwner would change the provider, which is all
+// that has an owner here.
+func (s *Store) OwnedBy(owner owners.Owner) (provider bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.provider != nil && s.provider.Owner == owner
+}
+
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

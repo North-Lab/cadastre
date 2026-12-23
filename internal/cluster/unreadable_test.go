@@ -35,6 +35,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown address":         `{"settings":{"operation":"replace-upstream","upstream":{"id":"u","name":"u","address":"https://dns.example/"}}}`,
 		"unknown range":           `{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["home"]}}}`,
 		"no ranges":               `{"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":[]}}}`,
+		"missing retention":       `{"settings":{"operation":"create-audit-retention"}}`,
+		"unknown retention":       `{"settings":{"operation":"replace-audit-retention","audit_retention":{"max_age_days":0,"max_size_mib":1}}}`,
 		"unknown token operation": `{"api_tokens":{"operation":"rename-token","token":{"id":"t"}}}`,
 		"missing token":           `{"api_tokens":{"operation":"delete-token"}}`,
 		"unknown role":            `{"api_tokens":{"operation":"create-token","token":{"id":"t","name":"t","role":"auditor","expires_at":"2027-01-31T00:00:00Z","hash":"h"}}}`,
@@ -55,6 +57,8 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in a setting":      `{"settings":{"future":true,"operation":"reset-client-access"}}`,
 		"unknown field in an upstream":    `{"settings":{"operation":"create-upstream","upstream":{"future":true,"id":"u","name":"u","address":"192.0.2.1"}}}`,
 		"unknown field in client access":  `{"settings":{"operation":"replace-client-access","client_access":{"future":true,"allowed_ranges":["192.0.2.0/24"]}}}`,
+		"unknown field in retention":      `{"settings":{"operation":"replace-audit-retention","audit_retention":{"future":true,"max_age_days":1,"max_size_mib":1}}}`,
+		"unknown field in a login":        `{"login":{"future":true}}`,
 		"unknown field in a token change": `{"api_tokens":{"future":true,"operation":"create-token","token":{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		"unknown field in a token":        `{"api_tokens":{"operation":"create-token","token":{"future":true,"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		"unknown field in a login change": `{"identity":{"future":true,"operation":"delete-provider"}}`,
@@ -99,7 +103,9 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 	const known = `{"zones":[{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"owner":{"name":"of-zone","kind":"api-token"}},` +
 		`"record_sets":[{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"name":"of-set","kind":"api-token"}}]}],` +
 		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1","owner":{"name":"of-upstream","kind":"api-token"}}],` +
-		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}}},` +
+		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}},` +
+		`"audit_retention":{"max_age_days":1,"max_size_mib":1,"owner":{"name":"of-retention","kind":"api-token"}}},` +
+		`"audit_history":{"last_id":1,"entries":[{"id":1,"time":"2027-01-01T00:00:00Z","writer":{"name":"of-entry","kind":"api-token"},"action":"a","object":{"kind":"zone"}}]},` +
 		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}],` +
 		`"identity":{"provider":{"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"],"owner":{"name":"of-provider","kind":"api-token"}},` +
 		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}}`
@@ -116,6 +122,12 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"an upstream":                `{"id":"u"`,
 		"client access":              `{"allowed_ranges":`,
 		"an API token":               `{"id":"t"`,
+		"audit retention":            `{"max_age_days":`,
+		"the owner of retention":     `{"name":"of-retention"`,
+		"the audit history":          `{"last_id":`,
+		"an audit entry":             `{"id":1`,
+		"an audit entry's writer":    `{"name":"of-entry"`,
+		"an audit entry's object":    `{"kind":"zone"`,
 		"a zone's owner":             `{"name":"of-zone"`,
 		"a record set's owner":       `{"name":"of-set"`,
 		"an upstream's owner":        `{"name":"of-upstream"`,
@@ -168,11 +180,11 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.networks.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot()}
+	held := snapshot{state.zones.Snapshot(), state.settings.Snapshot(), state.networks.Snapshot(), state.filtering.Snapshot(), state.tokens.Snapshot(), state.identity.Snapshot(), state.audit.Snapshot()}
 	if err := json.NewEncoder(&written).Encode(held); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "identity", "networks", "filtering"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "identity", "networks", "filtering", "time", "route", "client", "login", "audit_retention", "audit_history"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)
@@ -216,7 +228,7 @@ func TestNodeWithAnUnreadableChangeOnDiskIsNeverReady(t *testing.T) {
 		t.Errorf("reading the zones gave %v", err)
 	}
 	before := node.raft.LastIndex()
-	if _, err := node.ChangeZones(writer, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
+	if _, err := node.ChangeZones(origin, address("1", "a.home.example", "192.0.2.1")); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("changing the zones gave %v", err)
 	}
 	if after := node.raft.LastIndex(); after != before {

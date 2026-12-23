@@ -140,6 +140,12 @@ func (s *state) checkNetworkUnused(id string) error {
 	return nil
 }
 
+// OwnedBy lists what RenameOwner would change.
+func (s *Store) OwnedBy(owner owners.Owner) ([]Network, []ClientGroup) {
+	held := s.read()
+	return held.networks.OwnedBy(owner), held.groups.OwnedBy(owner)
+}
+
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.changing.Lock()
 	defer s.changing.Unlock()

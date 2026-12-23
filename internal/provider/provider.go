@@ -152,6 +152,7 @@ func (cadastre) Resources(context.Context) []func() resource.Resource {
 		func() resource.Resource { return &recordSetResource{} },
 		newUpstreamResource,
 		func() resource.Resource { return &clientAccessResource{} },
+		func() resource.Resource { return &auditRetentionResource{} },
 		newNetworkResource,
 		newClientGroupResource,
 		newFilteringPolicyResource,

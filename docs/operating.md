@@ -218,6 +218,28 @@ A type must have a name that Cadastre knows. The generic syntax of RFC 3597, `TY
 
 An answer too large for the UDP size that the client gave is sent truncated, and the client asks again over TCP.
 
+## Create reverse records
+
+Set `reverse_records` on an A or AAAA record set, and Cadastre generates a PTR record for each of its addresses:
+
+```sh
+curl --user admin --json '{"name": "2.0.192.in-addr.arpa"}' $api/zones
+curl --user admin --json '{"name": "nas.home.example", "type": "A", "ttl": 300, "values": ["192.0.2.20"], "reverse_records": true}' $api/zones/ZONE_ID/record-sets
+dig @192.0.2.1 -x 192.0.2.20
+```
+
+The PTR records change with their addresses, in the same change, and disappear with them. A wildcard cannot have the setting, because it has no name of its own. `PUT` without the setting turns it off.
+
+**The reverse zone** can be at any label, such as `10.in-addr.arpa`, `2.0.192.in-addr.arpa` or `8.b.d.0.1.0.0.2.ip6.arpa`. The most specific one that you have gets the records. It can come later: the PTR records that waited for it appear when you create it.
+
+**Several names for one address** all get a PTR record, in alphabetical order, with the lowest of their TTLs. Programs that want one name usually take the first. Set `reverse_records` on only one of the record sets if that matters. After 100 names, the rest get none.
+
+**Records of your own win.** Cadastre never replaces a PTR record set that someone wrote. The address record set then shows the address and the reason in `reverse_conflicts`. The same happens when the reverse name has a CNAME, is below a DNAME, or is delegated by an NS record set, as in RFC 2317, and when a more specific zone answers for the name of the address record set. Once you delete what is in the way, the generated record appears. The other way round, creating a PTR record set replaces a generated one.
+
+**A wildcard PTR** is no conflict: the generated record beats it for its own address. As RFC 4592 says, any specific name also takes others out of the wildcard. With `*.10.in-addr.arpa`, a record for `10.0.0.5` leaves the rest of `10.0.0.0/16` without an answer. Put the wildcard in the last label, such as `*.0.0.10.in-addr.arpa`, to avoid that.
+
+**Generated record sets** are in the list of the reverse zone with `generated` set to true and without an owner. They cannot be changed, deleted or taken over: change the address record set instead. They do not stop you from deleting the reverse zone.
+
 ## Override part of a public domain
 
 A zone is authoritative unless you say otherwise: a name that it does not hold does not exist. An overlay zone asks the upstreams for such a name instead, so you can hold some names of a public domain at home and still reach the rest. It needs [an upstream](#forward-other-names); without one, the node refuses those names.
@@ -261,11 +283,52 @@ curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
-**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it.
+**[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it. The same holds for the [limits of the audit history](#see-who-changed-what), at `/v1/audit-retention/takeover`.
 
 **The [default filtering policy](#filter-by-client-group)** works the same way, with its takeover at `/v1/default-filtering-policy/takeover`. While there is none, anyone with the admin role can set it.
 
-**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it.
+**Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it. [Generated record sets](#create-reverse-records) have none either, and cannot be taken over.
+
+## See who changed what
+
+The audit history has an entry for every change: who made it, when, from which address, and the object before and after. Any token can read it, also a read-only one. To find out why a name stopped working:
+
+```sh
+curl --user admin "$api/audit-history?object=www.home.example"
+```
+
+The latest entry comes first. These filters can be combined:
+
+| Filter | Chooses |
+|---|---|
+| `object` | An object by its ID or name. A DNS name can have any spelling, and finds the record sets of every type. Use the ID to follow an object through a new name. |
+| `writer`, `writer_kind` | A writer by the name and `kind` of an [owner](#owners). |
+| `since`, `until` | Times in RFC 3339 form, such as `2027-01-31T00:00:00Z`. An entry from exactly `since` is included, one from exactly `until` is not. |
+| `limit` | The most entries in one answer: 100, or up to 1000 if you ask. |
+| `before` | The next page: send the `next` of the previous answer. The last page has no `next`. |
+
+`action` is what the request asked for, which can be about another object than the entry's. Deleting a zone also makes a `delete-zone` entry for each record set in it. Renaming a token also makes a `replace-token` entry for each object it owns, because their owner has another name. A request that changes nothing makes no entry. The `serial` of a zone is in no entry.
+
+These have entries too:
+
+- **Takeovers.** `before` and `after` show both owners.
+- **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
+- **Logins of the emergency admin**, as `log-in`. Every request with the password is a login, so each node records the first one from an address and then at most one an hour. Wrong passwords have no entry. If a node cannot record a login, for example without a leader, it lets the emergency admin in and logs a warning.
+- **Logins of people**, as `create-session`, and their logouts, as `delete-session`. A session that a change of the identity provider or an 11th login ends has an entry with that action. One that expires has none.
+
+Secrets are in no entry. `secret_changed` says that an object got a new one. A `before` or `after` larger than 384 KiB, which only a very long filtering policy or padded values reach, is left out, and `omitted` says so.
+
+**Limits.** An entry is removed after 90 days, or earlier when all entries together take more than 32 MiB, the oldest first. Every node holds them in memory. To choose other limits, from 1 to 3650 days and from 1 to 256 MiB:
+
+```sh
+curl --user admin -X PUT --json '{"max_age_days": 365, "max_size_mib": 64}' $api/audit-retention
+```
+
+A lower limit removes entries at once and for good. `DELETE` on the same address brings the first limits back. Like client access, the limits [belong](#owners) to whoever sets them.
+
+Keep the clocks of the nodes right. A node gives each change the time of its own clock. If that is far ahead, older entries look too old and are removed. If it is more than the 90 days behind, the entry itself looks too old and is not shown. The node logs `the clock of this node is behind, or that of the node that made an earlier change was ahead` when its time is more than a minute before the latest entry's.
+
+The history starts with the version of Cadastre that brought it. Earlier changes have no entries.
 
 ## Forward other names
 
@@ -376,7 +439,7 @@ curl --user admin $api/blocklist-status
 
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access, audit retention, networks, client groups, filtering policies, blocklists, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -459,6 +522,18 @@ For any other type, set `type` and `values`, as in the API. Strings then need th
 
 A field is null when it cannot show the values, such as a TXT that is not UTF-8. `values` always has everything.
 
+**[Reverse records](#create-reverse-records)** come with `reverse_records = true` on an A or AAAA record set. OpenTofu does not manage the PTR records themselves: they are in no plan and cannot be imported. If something else is in the way of one, each plan and apply warns with the reason.
+
+```hcl
+resource "cadastre_record_set" "nas" {
+  zone_id         = cadastre_zone.home.id
+  name            = "nas.home.example"
+  ttl             = 300
+  a               = ["192.0.2.20"]
+  reverse_records = true
+}
+```
+
 **Upstreams** take `name` and `address`, and optionally `protocol`, `tls_name`, `path` and `mix_with_encrypted`. **Client access** takes `allowed_ranges`, whose order has no meaning:
 
 ```hcl
@@ -475,6 +550,15 @@ resource "cadastre_client_access" "lab" {
 ```
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
+
+**Audit retention** takes `max_age_days` and `max_size_mib`, both required. There is only one of it too, and deleting its block brings the [first limits](#see-who-changed-what) back:
+
+```hcl
+resource "cadastre_audit_retention" "lab" {
+  max_age_days = 365
+  max_size_mib = 64
+}
+```
 
 **[Filtering](#filter-by-client-group)** has five resources. The order of `network_ids`, `address_ranges`, `block`, `allow` and `blocklist_ids` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
 
@@ -565,7 +649,7 @@ You need it once after importing what someone else made, after OpenTofu starts t
 
 Mistakes such as an invalid value show in the plan. Others, such as a name that is taken, show only when the node refuses the change, and by then a replacement has deleted the old object. With `create_before_destroy` the old one stays until the new one exists. That does not work between a CNAME and another type of the same name, which cannot exist together.
 
-**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one.
+**Data sources** read what something else manages: `cadastre_zone` by `name`, and `cadastre_record_set` by `zone_id`, `name` and `type`. Both show the [owner](#owners) in `owner.kind` and `owner.name`, and `owner` is null for an object without one. For a record set there are also `generated`, `reverse_records` and `reverse_conflicts`.
 
 **Import** what already exists by its names. Write a space in a record set's name or zone as `\032`, because spaces separate the parts:
 
@@ -574,6 +658,7 @@ tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_upstream.quad9 1-quad9
 tofu import cadastre_client_access.lab client-access
+tofu import cadastre_audit_retention.lab audit-retention
 tofu import cadastre_network.lan lan
 tofu import cadastre_client_group.everyone everyone
 tofu import cadastre_filtering_policy.family family
@@ -589,4 +674,4 @@ The provider never adopts an object that exists: creating it again is refused un
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones and blocklists. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens, logins or the audit history. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `a blocklist has a new version` and `a blocklist could not be updated` name the [blocklist](#subscribe-to-blocklists), and the second one the reason. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

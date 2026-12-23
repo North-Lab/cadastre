@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	identityProviderID = "identity-provider"
-	identityTag        = "Logging in"
-	sessionLifetime    = 8 * time.Hour
-	verifyTimeout      = 15 * time.Second
+	identityTag     = "Logging in"
+	sessionLifetime = 8 * time.Hour
+	verifyTimeout   = 15 * time.Second
 )
 
 type IdentityProviderSettings struct {
@@ -95,7 +94,7 @@ func registerIdentity(api huma.API, exempt *exceptions, options Options) {
 	registerProtected(api, operation("delete-identity-provider", http.MethodDelete, providerURL, "Remove the identity provider",
 		"Ends every session. API tokens and the emergency admin still work.", http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			_, err := node.ChangeIdentity(writerOf(ctx), identity.Change{Operation: identity.DeleteProvider})
+			_, err := node.ChangeIdentity(originOf(ctx), identity.Change{Operation: identity.DeleteProvider})
 			return nil, toHTTP(err)
 		})
 
@@ -139,7 +138,7 @@ func registerIdentity(api huma.API, exempt *exceptions, options Options) {
 			if err != nil {
 				return nil, err
 			}
-			_, err = node.ChangeIdentity(writerOf(ctx), identity.Change{Operation: identity.DeleteSession, Session: used.session})
+			_, err = node.ChangeIdentity(originOf(ctx), identity.Change{Operation: identity.DeleteSession, Session: used.session})
 			return nil, toHTTP(err)
 		})
 }
@@ -173,7 +172,7 @@ func changeProvider(ctx context.Context, node *cluster.Node, operation identity.
 }
 
 func applyToProvider(ctx context.Context, node *cluster.Node, change identity.Change) (*body[IdentityProvider], error) {
-	applied, err := node.ChangeIdentity(writerOf(ctx), change)
+	applied, err := node.ChangeIdentity(originOf(ctx), change)
 	if err != nil {
 		return nil, toHTTP(err)
 	}
@@ -182,7 +181,7 @@ func applyToProvider(ctx context.Context, node *cluster.Node, change identity.Ch
 
 func fromProvider(p identity.Provider) IdentityProvider {
 	list := func(groups []string) []string { return append([]string{}, groups...) }
-	return IdentityProvider{identityProviderID, IdentityProviderSettings{p.Issuer, p.ClientID, list(p.AdminGroups), list(p.ReadOnlyGroups)}, fromOwner(p.Owner)}
+	return IdentityProvider{identity.ProviderID, IdentityProviderSettings{p.Issuer, p.ClientID, list(p.AdminGroups), list(p.ReadOnlyGroups)}, fromOwner(p.Owner)}
 }
 
 func fromSession(s identity.Session, role access.Role) Session {
@@ -236,7 +235,7 @@ func (l *logins) create(ctx context.Context, in *loginRequest) (*body[CreatedSes
 		ID: newID(), Issuer: provider.Issuer, Subject: person.Subject, ClientID: provider.ClientID,
 		Groups: person.Groups, ExpiresAt: now.Add(sessionLifetime), Hash: access.Hash(value),
 	}
-	_, err = l.node.ChangeIdentity(session.Identity(), identity.Change{Operation: identity.CreateSession, Session: &session, At: now})
+	_, err = l.node.ChangeIdentity(newOrigin(session.Identity(), in.from), identity.Change{Operation: identity.CreateSession, Session: &session, At: now})
 	if err != nil {
 		l.log.Warn("a session could not be stored", "error", err)
 		return nil, loginError(err)
