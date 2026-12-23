@@ -100,6 +100,59 @@ func TestClosingTwiceFreesOnePlace(t *testing.T) {
 	}
 }
 
+// One machine can use every address of an IPv6 network.
+func TestConnectionsOfOneIPv6NetworkAreLimited(t *testing.T) {
+	t.Parallel()
+	clients := make(fakeListener, 2*maxOfOneNetwork)
+	listener := NewListener(clients, slog.New(slog.DiscardHandler))
+	address := func(network, host byte) net.IP { return net.IP{0x20, 1, 0xd, 0xb8, 0, 0, 0, network, 15: host} }
+	for i := range maxOfOneNetwork + 10 {
+		clients.connect(address(1, byte(i)))
+	}
+	clients.connect(address(2, 1))
+	clients.connect(net.IPv4(192, 0, 2, 1))
+	close(clients)
+	accepted := map[string]int{}
+	var last net.Conn
+	for {
+		c, err := listener.Accept()
+		if err != nil {
+			break
+		}
+		last = c
+		accepted[c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap().String()[:3]]++
+	}
+	if accepted["200"] != maxOfOneNetwork+1 || accepted["192"] != 1 {
+		t.Errorf("accepted %v, want %d of the full network and one of each other", accepted, maxOfOneNetwork)
+	}
+	last.Close()
+}
+
+func TestSoonerWriteDeadlineStays(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		clients := make(fakeListener, 1)
+		clients.connect(net.IPv4(192, 0, 2, 1))
+		connection, err := WithWriteTimeout(clients, time.Minute).Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, set := range map[string]func(time.Time) error{"SetWriteDeadline": connection.SetWriteDeadline, "SetDeadline": connection.SetDeadline} {
+			for deadline, want := range map[time.Duration]time.Duration{time.Second: time.Second, time.Hour: time.Minute, 0: time.Minute} {
+				at := time.Time{}
+				if deadline > 0 {
+					at = time.Now().Add(deadline)
+				}
+				set(at)
+				start := time.Now()
+				if _, err := connection.Write([]byte{1}); !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) != want {
+					t.Errorf("%s in %s: %v after %s, want %s", name, deadline, err, time.Since(start), want)
+				}
+			}
+		}
+	})
+}
+
 func TestClientThatStopsReadingLosesItsConnection(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

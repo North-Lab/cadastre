@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// replyTimeout is longer than any answer takes, and than any wait between two
-	// messages of a zone transfer.
+	// replyTimeout is how long a message without a handler counts as one that may still
+	// get a reply.
 	replyTimeout = 5 * time.Second
 	// replyWriteTimeout is for a client that does not read what it asked for.
 	replyWriteTimeout = 4 * time.Second
@@ -55,8 +55,10 @@ type halfCloseConn struct {
 	// transferring lets a client have one zone transfer at a time.
 	transferring turns
 
-	mu        sync.Mutex
-	replies   int
+	mu      sync.Mutex
+	replies int
+	// serving is how many messages have a handler at work, which will reply.
+	serving   int
 	transfers int
 }
 
@@ -119,8 +121,20 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// waitForPlace counts the queries that have waited longer than any answer takes as
-// answered, because some messages, such as responses, never get a reply.
+// serve says that a message will get its reply, however long that takes, until the
+// caller ends it.
+func (c *halfCloseConn) serve() (end func()) {
+	count := func(n int) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.serving += n
+	}
+	count(1)
+	return func() { count(-1) }
+}
+
+// waitForPlace forgets the messages that never get a reply, such as responses. The
+// library drops them without a word, but no message waits long for its handler.
 func (c *halfCloseConn) waitForPlace() {
 	if c.unanswered() < maxUnanswered {
 		return
@@ -129,9 +143,7 @@ func (c *halfCloseConn) waitForPlace() {
 		select {
 		case <-c.replied:
 		case <-time.After(replyTimeout):
-			if !c.isTransferring() {
-				c.forgetUnanswered()
-			}
+			c.forgetUnserved()
 		}
 	}
 	// The library set the deadline before the wait.
@@ -143,22 +155,22 @@ func (c *halfCloseConn) waitForReplies() {
 		select {
 		case <-c.replied:
 		case <-time.After(replyTimeout):
-			return
+			c.forgetUnserved()
 		}
 	}
 }
 
-// unanswered is for the goroutine that reads, as is forgetUnanswered.
+// unanswered is for the goroutine that reads, as is forgetUnserved.
 func (c *halfCloseConn) unanswered() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.queries.complete - c.replies
 }
 
-func (c *halfCloseConn) forgetUnanswered() {
+func (c *halfCloseConn) forgetUnserved() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.replies = max(c.replies, c.queries.complete)
+	c.replies = max(c.replies, c.queries.complete-c.serving)
 }
 
 // expectAnotherReply says that the next reply is not the last one to its query.

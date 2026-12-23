@@ -245,6 +245,9 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
 		}
 	}()
+	if stream, ok := w.Conn().(*halfCloseConn); ok {
+		defer stream.serve()()
+	}
 	if err := m.Unpack(); err != nil {
 		m.UDPSize = ednsSize(m)
 		m.Security = false
@@ -268,7 +271,7 @@ func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg)
 	}
 	// Only the question counts. The rest can take many times the message's own size
 	// while the answer waits for an upstream.
-	m.Answer, m.Ns, m.Extra = nil, nil, nil
+	m.Answer, m.Ns, m.Extra, m.Pseudo = nil, nil, nil, nil
 	s.reply(w, m, s.answer(w, m), limit)
 }
 
@@ -315,17 +318,17 @@ func becomeResponse(m *dns.Msg) {
 	m.Truncated = false
 	m.Zero = false
 	m.CompactAnswers, m.Delegation, m.Flags, m.Version = false, false, 0, 0
-	m.Pseudo = nil
+	m.Answer, m.Ns, m.Extra, m.Pseudo = nil, nil, nil, nil
 }
 
 func (s *server) reply(w dns.ResponseWriter, m *dns.Msg, response Response, limit int) {
+	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
+	becomeResponse(m)
 	// A client that does not read costs one packed reply, and not one for each query.
 	if stream, ok := w.Conn().(*halfCloseConn); ok {
 		stream.replying.take()
 		defer stream.replying.leave()
 	}
-	knowsDNSSEC := m.Security || m.AuthenticatedData // RFC 6840, section 5.8.
-	becomeResponse(m)
 	response.AuthenticatedData = response.AuthenticatedData && knowsDNSSEC
 	fill(m, response)
 	err := m.Pack()

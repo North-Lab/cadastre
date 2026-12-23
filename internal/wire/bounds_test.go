@@ -1,10 +1,12 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,6 +18,11 @@ import (
 func serveOverPipe(t *testing.T, handlers Handlers) net.Conn {
 	t.Helper()
 	client, server := net.Pipe()
+	return serveConnection(t, client, server, handlers)
+}
+
+func serveConnection(t *testing.T, client, server net.Conn, handlers Handlers) net.Conn {
+	t.Helper()
 	listener := NewOneConnection(server)
 	served := make(chan error, 1)
 	go func() {
@@ -28,7 +35,7 @@ func serveOverPipe(t *testing.T, handlers Handlers) net.Conn {
 			t.Error(err)
 		}
 		// The server does not wait for a connection that still waits for replies.
-		time.Sleep(2 * replyTimeout)
+		time.Sleep(4 * replyTimeout)
 	})
 	return client
 }
@@ -76,6 +83,95 @@ func TestQueriesInProgressOnOneConnectionAreLimited(t *testing.T) {
 			t.Errorf("%d of %d queries were answered", len(seen), queries)
 		}
 	})
+}
+
+// A DNS update can take longer than any other answer, when the cluster has no leader.
+func TestSlowAnswersKeepTheirPlaces(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var inProgress, most atomic.Int32
+		connection := serveOverPipe(t, Handlers{Query: func(Query) Response {
+			most.Store(max(most.Load(), inProgress.Add(1)))
+			defer inProgress.Add(-1)
+			time.Sleep(3 * replyTimeout)
+			return Response{}
+		}})
+		const queries = 4 * maxUnanswered
+		go func() {
+			for id := range uint16(queries) {
+				connection.Write(framed(queryWithID(id)))
+			}
+		}()
+		for i := range queries {
+			if _, err := readReply(connection); err != nil {
+				t.Fatalf("after %d answers: %v", i, err)
+			}
+		}
+		if n := most.Load(); n != maxUnanswered {
+			t.Errorf("%d queries were in progress at once, want %d", n, maxUnanswered)
+		}
+	})
+}
+
+// sentAndEnded is a connection on which the client has sent all that it wanted to.
+type sentAndEnded struct {
+	net.Conn
+	sent io.Reader
+}
+
+func (c sentAndEnded) Read(p []byte) (int, error) { return c.sent.Read(p) }
+
+func TestSlowAnswerArrivesAfterTheClientHasEndedItsSide(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		connection := serveConnection(t, near, sentAndEnded{far, bytes.NewReader(framed(queryWithID(7)))}, Handlers{Query: func(Query) Response {
+			time.Sleep(3 * replyTimeout)
+			return Response{}
+		}})
+		if m, err := readReply(connection); err != nil || m.ID != 7 {
+			t.Errorf("the answer is %v, %v", m, err)
+		}
+	})
+}
+
+// Records and options take many times their size in the message once they are decoded.
+func TestWaitingMessagesHoldLittleMemory(t *testing.T) {
+	const size = 60_000
+	www := append(raw("www", "example"), 0, 1, 0, 1)
+	option := append([]byte{0, 0, 41, 4, 208, 0, 0, 0, 0, (size + 4) >> 8, (size + 4) & 0xFF, 0xFD, 0xE9, size >> 8, size & 0xFF}, make([]byte, size)...)
+	withOption := append(message(1, 0, www), option...)
+	withOption[11] = 1
+	smallRecord := []byte{0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4}
+	const count = size / 15
+	broken := append(append(message(1, 0, www), bytes.Repeat(smallRecord, count)...), 'x')
+	broken[6], broken[7] = count>>8, count&0xFF
+
+	for name, packet := range map[string][]byte{"an EDNS option": withOption, "a mistake after many records": broken} {
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			connection := serveOverPipe(t, Handlers{Query: func(Query) Response { <-release; return Response{} }})
+			heap := func() int {
+				var stats runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&stats)
+				return int(stats.HeapAlloc)
+			}
+			frame := framed(packet)
+			before := heap()
+			for range maxUnanswered {
+				connection.Write(frame)
+			}
+			// The replies to broken messages wait too, because nobody reads them.
+			synctest.Wait()
+			if perMessage := (heap() - before) / maxUnanswered; perMessage > 2*len(packet) {
+				t.Errorf("%s: a message of %d bytes holds %d", name, len(packet), perMessage)
+			}
+			go io.Copy(io.Discard, connection)
+			close(release)
+			synctest.Wait()
+		})
+	}
 }
 
 // Without the limit on the time for a whole message, each byte would buy more of it.
