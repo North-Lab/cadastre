@@ -125,10 +125,11 @@ func (n *Node) changeNodes(origin audit.Origin, change nodes.Change) (nodes.Chan
 	return apply[nodes.Change](n, logEntry{Origin: origin, Nodes: &change})
 }
 
-// step is a place between two steps of taking a node in or out.
+// step is a place between two steps of taking a node in or out, where a test can act.
 type step string
 
 const (
+	beforeHearing  step = "before hearing"
 	beforeAdding   step = "before adding"
 	beforeDropping step = "before dropping"
 	beforeStriking step = "before striking"
@@ -177,6 +178,7 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 // has it. Without a leader, that is as far as this node has heard.
 func (n *Node) numberOf(ctx context.Context, id string) uint64 {
 	before, _ := n.state.nodes.Roster().Named(id)
+	n.comeTo(beforeHearing)
 	if n.isCutOff() || n.hearOfAll(ctx) != nil {
 		return before.Number
 	}
@@ -186,16 +188,28 @@ func (n *Node) numberOf(ctx context.Context, id string) uint64 {
 
 // hearOfAll returns once this node has every change that is committed now.
 func (n *Node) hearOfAll(ctx context.Context) error {
-	if n.raft.State() == raft.Leader {
-		return n.await(n.raft.Barrier(applyTimeout))
-	}
-	if n.link == nil {
-		return errNoLeader
+	_, err := n.committedAsLeader()
+	if !errors.Is(err, errNotLeader) || n.link == nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, hearTimeout)
 	defer cancel()
-	_, err := n.attendAndWait(ctx, false)
-	return err
+	found, err := askLeader[committed](ctx, n, committedPath, struct{}{})
+	if err != nil {
+		return err
+	}
+	return n.waitForLog(ctx, found.Index)
+}
+
+// committedAsLeader returns how far the log is committed. Unlike attend, it takes nobody in.
+func (n *Node) committedAsLeader() (committed, error) {
+	if err := n.leadOrHandOver(); err != nil {
+		return committed{}, err
+	}
+	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
+		return committed{}, err
+	}
+	return committed{n.raft.AppliedIndex()}, nil
 }
 
 func (n *Node) removeOnce(ctx context.Context, asked removal) (index uint64, err error) {
@@ -225,27 +239,39 @@ func (n *Node) removeAsLeader(ctx context.Context, asked removal) (index uint64,
 	if err := n.await(n.raft.Barrier(applyTimeout)); err != nil {
 		return 0, err
 	}
+	if _, err := n.checkRemoval(asked); err != nil {
+		return 0, err
+	}
+	if asked.NodeID == string(n.id) {
+		return 0, n.handOverToLeave(ctx)
+	}
+	return n.removeOther(ctx, asked, term)
+}
+
+// handOverToLeave lets another node lead, which can then remove this one. It never
+// returns nil. It needs n.taking.
+func (n *Node) handOverToLeave(ctx context.Context) error {
+	if err := n.checkQuorumWithout(ctx, string(n.id)); err != nil {
+		return err
+	}
+	if err := n.raft.LeadershipTransfer().Error(); err != nil && !isNotLeader(err) {
+		return err
+	}
+	return &leaderElsewhere{}
+}
+
+// removeOther needs n.taking. The removal counts only in the term, in which this node led
+// before its first check.
+func (n *Node) removeOther(ctx context.Context, asked removal, term uint64) (index uint64, err error) {
+	fence, err := n.fence()
+	if err != nil {
+		return 0, err
+	}
 	listed, err := n.checkRemoval(asked)
 	if err != nil {
 		return 0, err
 	}
 	id := asked.NodeID
-	if id == string(n.id) {
-		if err := n.checkQuorumWithout(ctx, id); err != nil {
-			return 0, err
-		}
-		if err := n.raft.LeadershipTransfer().Error(); err != nil && !isNotLeader(err) {
-			return 0, err
-		}
-		return 0, &leaderElsewhere{}
-	}
-	fence, err := n.fence()
-	if err != nil {
-		return 0, err
-	}
-	if listed, err = n.checkRemoval(asked); err != nil {
-		return 0, err
-	}
 	if err := n.checkQuorumWithout(ctx, id); err != nil {
 		return 0, err
 	}
@@ -347,7 +373,7 @@ func (n *Node) checkQuorumWithout(ctx context.Context, id string) error {
 }
 
 func (n *Node) hasServer(id string) bool {
-	return slices.ContainsFunc(n.servers(), func(s raft.Server) bool { return string(s.ID) == id })
+	return hasServer(n.servers(), raft.ServerID(id))
 }
 
 func (n *Node) dropServer(id raft.ServerID, fence uint64) error {

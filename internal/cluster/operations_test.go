@@ -295,7 +295,7 @@ func TestEveryKindOfChangeIsKnown(t *testing.T) {
 		if _, _, err := entry.kind(); err != nil {
 			t.Errorf("kind does not know %s: %v", field.Name, err)
 		}
-		if _, err := newState().applyChange(entry); errors.Is(err, errUnknownChange) {
+		if _, err := newState().applyChange(entry, 1); errors.Is(err, errUnknownChange) {
 			t.Errorf("applyChange does not know %s", field.Name)
 		}
 		if _, err := newState().touchedBy(entry); errors.Is(err, errUnknownChange) && entry.Update == nil {

@@ -172,15 +172,10 @@ func (s *replicatedState) apply(log *raft.Log) (any, error) {
 	if err := decode(bytes.NewReader(log.Data), &entry); err != nil {
 		return nil, err
 	}
-	if entry.Nodes != nil {
-		if err := entry.Nodes.CheckTerm(log.Term); err != nil {
-			return nil, err
-		}
-	}
-	return s.applyAndRecord(entry, log.Index)
+	return s.applyAndRecord(entry, log.Index, log.Term)
 }
 
-func (s *replicatedState) applyChange(entry logEntry) (any, error) {
+func (s *replicatedState) applyChange(entry logEntry, term uint64) (any, error) {
 	switch {
 	case entry.Zones != nil:
 		return s.zones.Apply(entry.Writer, *entry.Zones)
@@ -201,7 +196,7 @@ func (s *replicatedState) applyChange(entry logEntry) (any, error) {
 		return s.identity.Apply(entry.Writer, *entry.Identity)
 	case entry.Nodes != nil:
 		defer s.reportNodes()
-		return s.nodes.Apply(*entry.Nodes, entry.Time)
+		return s.nodes.Apply(*entry.Nodes, term, entry.Time)
 	case entry.VirtualIPs != nil:
 		return s.virtualIPs.Apply(entry.Writer, *entry.VirtualIPs)
 	case entry.Login != nil:

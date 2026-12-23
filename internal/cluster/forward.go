@@ -94,9 +94,10 @@ func (n *Node) leadOrHandOver() error {
 // no longer that of the latest one. Raft has no value for it.
 const serversChanged = "configuration changed since "
 
-// await returns what became of an entry: errNotLeader if nothing did, because this node
-// does not lead or no longer knows all changes of the servers, and errOutcomeUnknown if it stopped leading before it could know. It
-// does not wait longer than applyTimeout.
+// await returns what became of an entry. It gives errNotLeader if nothing did, because
+// this node does not lead or no longer knows all changes of the servers. It gives
+// errOutcomeUnknown if the node stopped leading before it could know, or after
+// applyTimeout.
 // Raft only limits how long an entry waits for its turn, and keeps its leader while
 // the others answer, even if they have no room for the entry.
 func (n *Node) await(entry raft.Future) error {

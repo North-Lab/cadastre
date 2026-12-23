@@ -73,9 +73,9 @@ A **machine** is one data directory. Two machines can have the same node ID, whi
 | `CheckAttend` | `takeIn`: the second look at the roster (`partOf`), after the `fence` |
 | `Add` | `takeIn`: `AddNonvoter`, or `AddVoter` for a node that has caught up |
 | `Want`, `WantOrphan`, `Gone` | Someone asks for a removal until the API no longer lists the node |
-| `Remove` | `removeAsLeader` up to the `fence`, with the `Barrier` and `checkRemoval` |
-| `CheckRemove` | `removeAsLeader` from there up to the second look at the term, with `checkRemoval` and `checkQuorumWithout` |
-| `HandOver` | `removeAsLeader` for the leader itself: the `Barrier`, `checkQuorumWithout` and `LeadershipTransfer` |
+| `Remove` | `removeAsLeader`, and `removeOther` up to the `fence`, with the `Barrier` and `checkRemoval` |
+| `CheckRemove` | `removeOther` from there up to the second look at the term, with `checkRemoval` and `checkQuorumWithout` |
+| `HandOver` | `removeAsLeader` and `handOverToLeave`, for the leader itself: the `Barrier`, `checkQuorumWithout` and `LeadershipTransfer` |
 | `Drop` | `dropServer` |
 | `Strike` | `RemoveNode`, with `commitWith` and `proposeAsLeader` |
 | `GiveUp` | Any of these when the node does not lead any more |

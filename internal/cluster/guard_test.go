@@ -76,8 +76,8 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 		"that c is removed, to one that stays": {latest: voters("a", "b"), before: three, b: takes, to: "b"},
 	} {
 		transport := answering{answers: map[raft.ServerID]func(*raft.AppendEntriesResponse) error{"b": takes, "c": takes}}
-		guard := newGuard(transport, "a", func() (latestServers, error) {
-			return latestServers{index: index, latest: test.latest, before: test.before}, nil
+		guard := newGuard(transport, "a", func() (serverLists, error) {
+			return serverLists{index: index, latest: test.latest, before: test.before}, nil
 		})
 		send := func(to raft.ServerID, entries ...*raft.Log) error {
 			return guard.AppendEntries(to, "", &raft.AppendEntriesRequest{Term: 3, LeaderCommitIndex: test.committed, Entries: entries}, &raft.AppendEntriesResponse{Term: 3})
@@ -117,8 +117,8 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 func TestGuardGivesTheOthersTimeBeforeItTakesThemForGone(t *testing.T) {
 	t.Parallel()
 	transport := answering{answers: map[raft.ServerID]func(*raft.AppendEntriesResponse) error{"b": isGone, "c": takes}}
-	guard := newGuard(transport, "a", func() (latestServers, error) {
-		return latestServers{index: 7, latest: voters("a", "b", "c"), before: withLearner(voters("a", "b"), "c")}, nil
+	guard := newGuard(transport, "a", func() (serverLists, error) {
+		return serverLists{index: 7, latest: voters("a", "b", "c"), before: withLearner(voters("a", "b"), "c")}, nil
 	})
 	now := time.Now()
 	guard.now = func() time.Time { return now }
@@ -178,7 +178,7 @@ func TestPipelineEndsAfterARefusal(t *testing.T) {
 			}
 		}
 	}()
-	guard := newGuard(from, "a", func() (latestServers, error) { return latestServers{}, nil })
+	guard := newGuard(from, "a", func() (serverLists, error) { return serverLists{}, nil })
 	pipeline, err := guard.AppendEntriesPipeline("b", to.LocalAddr())
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestPipelineEndsAfterARefusal(t *testing.T) {
 	}
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
-	if guard.takesEntries("b") {
+	if guard.peers["b"].takesEntries(guard.now(), guard.began) {
 		t.Error("a node that refused entries counts as one that takes them")
 	}
 }

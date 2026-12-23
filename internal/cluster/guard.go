@@ -38,7 +38,7 @@ type raftTransport interface {
 type guard struct {
 	raftTransport
 	self    raft.ServerID
-	servers func() (latestServers, error)
+	servers func() (serverLists, error)
 
 	now func() time.Time
 
@@ -47,19 +47,41 @@ type guard struct {
 	// in it.
 	term  uint64
 	began time.Time
-	// answered is when each node last answered.
-	answered map[raft.ServerID]time.Time
-	// storing is since when a node was sent entries in this term without storing any.
-	storing map[raft.ServerID]time.Time
-	// refused has the nodes that could not store entries in this term, as with a full disk.
-	refused map[raft.ServerID]bool
+	peers map[raft.ServerID]peer
 }
 
-func newGuard(transport raftTransport, self raft.ServerID, servers func() (latestServers, error)) *guard {
-	return &guard{raftTransport: transport, self: self, servers: servers, now: time.Now, answered: map[raft.ServerID]time.Time{}}
+// peer is what the leader has seen of another node.
+type peer struct {
+	// answered is when it last answered, also in an earlier term.
+	answered time.Time
+	inTerm   storage
+}
+
+// storage is what became of the entries that a node was sent in this term.
+type storage struct {
+	// waitingSince is zero unless the node was sent entries and has not stored any since.
+	waitingSince time.Time
+	// refused is whether it could not store the last ones, as with a full disk.
+	refused bool
+}
+
+// takesEntries counts a node that had no time to answer yet, or a leader that was just
+// elected would take every other node for one that is gone.
+func (p peer) takesEntries(now, termBegan time.Time) bool {
+	heard := p.answered
+	if heard.Before(termBegan) {
+		heard = termBegan
+	}
+	hangs := !p.inTerm.waitingSince.IsZero() && now.Sub(p.inTerm.waitingSince) >= storesWithin
+	return !p.inTerm.refused && !hangs && now.Sub(heard) < reachedFor
+}
+
+func newGuard(transport raftTransport, self raft.ServerID, servers func() (serverLists, error)) *guard {
+	return &guard{raftTransport: transport, self: self, servers: servers, now: time.Now, peers: map[raft.ServerID]peer{}}
 }
 
 func (g *guard) AppendEntries(id raft.ServerID, address raft.ServerAddress, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) error {
+	g.noteTerm(request.Term)
 	if err := g.check(id, request); err != nil {
 		return err
 	}
@@ -93,6 +115,7 @@ type guardedPipeline struct {
 }
 
 func (p *guardedPipeline) AppendEntries(request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) (raft.AppendFuture, error) {
+	p.guard.noteTerm(request.Term)
 	if err := p.guard.check(p.id, request); err != nil {
 		return nil, err
 	}
@@ -132,7 +155,6 @@ func (p *guardedPipeline) follow() {
 }
 
 func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) error {
-	g.follow(request.Term)
 	if !slices.ContainsFunc(request.Entries, isServers) {
 		return nil
 	}
@@ -143,7 +165,7 @@ func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) erro
 	if !slices.ContainsFunc(request.Entries, func(entry *raft.Log) bool { return entry.Index == found.index }) {
 		return nil
 	}
-	if !slices.ContainsFunc(found.latest, func(s raft.Server) bool { return s.ID == id }) {
+	if !hasServer(found.latest, id) {
 		return errHeldBack
 	}
 	getsVote := hasVote(found.latest, id) && !hasVote(found.before, id)
@@ -155,16 +177,23 @@ func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) erro
 
 func isServers(entry *raft.Log) bool { return entry.Type == raft.LogConfiguration }
 
+func hasServer(servers []raft.Server, id raft.ServerID) bool {
+	return slices.ContainsFunc(servers, func(s raft.Server) bool { return s.ID == id })
+}
+
 func hasVote(servers []raft.Server, id raft.ServerID) bool {
 	return slices.ContainsFunc(servers, func(s raft.Server) bool { return s.ID == id && s.Suffrage == raft.Voter })
 }
 
-func (g *guard) follow(term uint64) {
+func (g *guard) noteTerm(term uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if term > g.term {
 		g.term, g.began = term, g.now()
-		g.storing, g.refused = map[raft.ServerID]time.Time{}, map[raft.ServerID]bool{}
+		for id, p := range g.peers {
+			p.inTerm = storage{}
+			g.peers[id] = p
+		}
 	}
 }
 
@@ -179,42 +208,35 @@ func (g *guard) enoughWithout(id raft.ServerID, servers []raft.Server) bool {
 			continue
 		}
 		voters++
-		if server.ID != id && (server.ID == g.self || g.takesEntries(server.ID)) {
+		if server.ID != id && (server.ID == g.self || g.peers[server.ID].takesEntries(g.now(), g.began)) {
 			reached++
 		}
 	}
 	return reached > voters/2
 }
 
-// takesEntries needs g.mu. A node that had no time to answer yet counts, or a leader that
-// was just elected would take every other node for one that is gone.
-func (g *guard) takesEntries(id raft.ServerID) bool {
-	heard := g.answered[id]
-	if heard.Before(g.began) {
-		heard = g.began
-	}
-	since, storing := g.storing[id]
-	return !g.refused[id] && g.now().Sub(heard) < reachedFor && (!storing || g.now().Sub(since) < storesWithin)
-}
-
 func (g *guard) noteRequest(id raft.ServerID, request *raft.AppendEntriesRequest) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, storing := g.storing[id]; !storing && len(request.Entries) > 0 && request.Term == g.term {
-		g.storing[id] = g.now()
+	p := g.peers[id]
+	if len(request.Entries) == 0 || request.Term != g.term || !p.inTerm.waitingSince.IsZero() {
+		return
 	}
+	p.inTerm.waitingSince = g.now()
+	g.peers[id] = p
 }
 
 func (g *guard) noteAnswer(id raft.ServerID, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.answered[id] = g.now()
-	if len(request.Entries) == 0 || request.Term != g.term || response.Term > request.Term {
-		return
+	p := g.peers[id]
+	p.answered = g.now()
+	if len(request.Entries) > 0 && request.Term == g.term && response.Term <= request.Term {
+		// With NoRetryBackoff, it only lacks earlier entries.
+		p.inTerm.refused = !response.Success && !response.NoRetryBackoff
+		if !p.inTerm.refused {
+			p.inTerm.waitingSince = time.Time{}
+		}
 	}
-	// With NoRetryBackoff, it only lacks earlier entries.
-	g.refused[id] = !response.Success && !response.NoRetryBackoff
-	if !g.refused[id] {
-		delete(g.storing, id)
-	}
+	g.peers[id] = p
 }

@@ -230,7 +230,7 @@ func (n *Node) transport(log hclog.Logger, snapshots raft.SnapshotStore) (raft.S
 	network := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
 		Stream: raftStream{n.link.Raft(), n.link}, MaxPool: 3, Timeout: transportTimeout, Logger: log, MsgpackUseNewTimeFormat: true,
 	})
-	var guarded raftTransport = newGuard(network, n.id, func() (latestServers, error) { return n.store.latestServers(snapshots) })
+	var guarded raftTransport = newGuard(network, n.id, func() (serverLists, error) { return n.store.latestServers(snapshots) })
 	if n.wrapTransport != nil {
 		guarded = n.wrapTransport(guarded)
 	}

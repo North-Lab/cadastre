@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -76,7 +77,7 @@ func givesVote(request *raft.AppendEntriesRequest, id raft.ServerID) bool {
 
 func leavesOut(request *raft.AppendEntriesRequest, id raft.ServerID) bool {
 	servers := serversIn(request)
-	return servers != nil && !slices.ContainsFunc(servers, func(s raft.Server) bool { return s.ID == id })
+	return servers != nil && !hasServer(servers, id)
 }
 
 func openRelayed(t *testing.T, dataDir, id string, relay *relay) *Node {
@@ -158,6 +159,24 @@ func makeLead(t *testing.T, from, to *Node) {
 	})
 }
 
+// waitFor fails at once if the removal ends before the test has seen what it waits for.
+func waitFor(t *testing.T, what string, happened <-chan struct{}, removed <-chan error) {
+	t.Helper()
+	select {
+	case <-happened:
+	case err := <-removed:
+		t.Fatalf("the removal ends with %v before this happens: %s", err, what)
+	case <-time.After(15 * time.Second):
+		t.Fatalf("this does not happen: %s", what)
+	}
+}
+
+func startRemoval(t *testing.T, through *Node, id raft.ServerID) <-chan error {
+	removed := make(chan error, 1)
+	go func() { removed <- through.RemoveNode(t.Context(), origin, string(id)) }()
+	return removed
+}
+
 func requireALeader(t *testing.T, among ...*Node) {
 	t.Helper()
 	eventually(t, "one of the nodes leads and can make changes", func() bool {
@@ -196,22 +215,30 @@ func isConflict(err error) bool {
 // Nodes-broken-attend.
 func TestNodeThatIsRemovedWhileItAttendsStaysOutOfRaft(t *testing.T) {
 	t.Parallel()
-	all := openCluster(t, &relay{}, "node-1", "node-2")
-	a, b := all[0], all[1]
-	_, c := join(t, a, "node-3")
-	onceAt(a, beforeAdding, func() {
-		makeLead(t, a, b)
-		if err := b.RemoveNode(t.Context(), origin, "node-3"); err != nil {
-			t.Fatal(err)
-		}
-		makeLead(t, b, a)
-	})
-	if _, err := a.attend(c, attendance{Address: "127.0.0.1:1"}); !errors.Is(err, errNotLeader) {
-		t.Errorf("attending gives %v, want that it is to be asked for again", err)
-	}
-	requireRaftHasOnlyTheRoster(t, a)
-	if _, err := a.attend(c, attendance{Address: "127.0.0.1:1"}); !errors.Is(err, ErrRemoved) {
-		t.Errorf("attending again gives %v, want %v", err, ErrRemoved)
+	for name, asked := range map[string]attendance{
+		"without a vote": {Address: "127.0.0.1:1"},
+		"with a vote":    {Address: "127.0.0.1:1", CaughtUp: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			all := openCluster(t, &relay{}, "node-1", "node-2")
+			a, b := all[0], all[1]
+			_, c := join(t, a, "node-3")
+			onceAt(a, beforeAdding, func() {
+				makeLead(t, a, b)
+				if err := b.RemoveNode(t.Context(), origin, "node-3"); err != nil {
+					t.Fatal(err)
+				}
+				makeLead(t, b, a)
+			})
+			if _, err := a.attend(c, asked); !errors.Is(err, errNotLeader) {
+				t.Errorf("attending gives %v, want that it is to be asked for again", err)
+			}
+			requireRaftHasOnlyTheRoster(t, a)
+			if _, err := a.attend(c, asked); !errors.Is(err, ErrRemoved) {
+				t.Errorf("attending again gives %v, want %v", err, ErrRemoved)
+			}
+		})
 	}
 }
 
@@ -304,9 +331,11 @@ func TestRemovedNodeIsNotTheOnlyOneToKnow(t *testing.T) {
 		once.Do(func() { close(tried) })
 		return err
 	})
-	go a.RemoveNode(t.Context(), origin, string(d))
-	<-tried
-	close(lost)
+	lose := sync.OnceFunc(func() { close(lost) })
+	defer lose()
+	removed := startRemoval(t, a, d)
+	waitFor(t, "node-1 tries to send node-4 its removal", tried, removed)
+	lose()
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +378,8 @@ func TestRemovedLeaderIsNotTheOnlyOneToKnowWhileAnotherIsBehind(t *testing.T) {
 		}
 		return err
 	})
-	go third.RemoveNode(t.Context(), origin, string(a.id))
-	<-tried
+	removed := startRemoval(t, third, a.id)
+	waitFor(t, "node-3 tries to send node-1 its removal", tried, removed)
 	eventually(t, "node-3 stops leading", func() bool { return third.raft.State() != raft.Leader })
 	wires.use(nil)
 	requireALeader(t, a, b, third)
@@ -434,10 +463,30 @@ func TestNodeThatIsBehindRemovesTheNodeThatHasTheIDNow(t *testing.T) {
 	if behind, now := removalOf(b, "node-3").Number, removalOf(a, "node-3").Number; behind == now {
 		t.Fatal("node-2 is not behind")
 	}
-	removed := make(chan error, 1)
-	go func() { removed <- b.RemoveNode(t.Context(), origin, "node-3") }()
-	once.Do(func() { close(open) })
-	if err := <-removed; err != nil {
+	onceAt(b, beforeHearing, func() { once.Do(func() { close(open) }) })
+	if err := b.RemoveNode(t.Context(), origin, "node-3"); err != nil {
 		t.Errorf("the removal gives %v", err)
+	}
+}
+
+// Its removal was interrupted after Raft let go of it, and it is the one that is asked to go on.
+func TestNodeThatAsksHowFarTheLogIsStaysOutOfRaft(t *testing.T) {
+	t.Parallel()
+	all := openCluster(t, &relay{}, "node-1", "node-2", "node-3")
+	a, c := all[0], all[2]
+	if err := a.raft.RemoveServer(c.id, 0, applyTimeout).Error(); err != nil {
+		t.Fatal(err)
+	}
+	found, err := askLeader[committed](t.Context(), c, committedPath, struct{}{})
+	if err != nil || found.Index == 0 {
+		t.Errorf("the leader answers %+v, %v", found, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := c.hearOfAll(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a node that Raft sends nothing hears of everything: %v", err)
+	}
+	if a.hasServer(string(c.id)) {
+		t.Error("Raft has the node again")
 	}
 }

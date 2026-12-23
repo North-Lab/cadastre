@@ -35,17 +35,6 @@ type Change struct {
 	Term uint64 `json:"term,omitempty"`
 }
 
-// CheckTerm refuses a change that got into the log in another term than it is for.
-func (c Change) CheckTerm(term uint64) error {
-	if err := c.Check(); err != nil {
-		return err
-	}
-	if c.Term != 0 && c.Term != term {
-		return ErrOtherTerm
-	}
-	return nil
-}
-
 func (a Authority) check() error {
 	if a.SealedKey == "" {
 		return errors.New("the certificate authority has no key")
@@ -98,12 +87,15 @@ func (c Change) Check() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a change, or refuses it and changes nothing. The time is that of the
-// change. A refusal is a *problem.Problem, and any other error means that this
-// version cannot read the change.
-func (s *Store) Apply(c Change, now time.Time) (Change, error) {
+// Apply makes a change, or refuses it and changes nothing. The term is that of its entry
+// in the log, and the time is that of the change. A refusal is a *problem.Problem, and any
+// other error means that this version cannot read the change.
+func (s *Store) Apply(c Change, term uint64, now time.Time) (Change, error) {
 	if err := c.Check(); err != nil {
 		return Change{}, err
+	}
+	if c.Term != 0 && c.Term != term {
+		return Change{}, ErrOtherTerm
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

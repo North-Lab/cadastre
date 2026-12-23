@@ -26,8 +26,10 @@ const (
 	changePath = "/change"
 	attendPath = "/attend"
 	removePath = "/remove"
-	pingPath   = "/ping"
-	joinPath   = "/join"
+	// committedPath only asks how far the log is committed.
+	committedPath = "/committed"
+	pingPath      = "/ping"
+	joinPath      = "/join"
 )
 
 const (
@@ -130,6 +132,7 @@ func (n *Node) serveRequests() *http.Server {
 		index, err := n.removeAsLeader(r.Context(), asked)
 		return committed{index}, err
 	})
+	handle(cluster, committedPath, maxJoinRequest, func(*http.Request, struct{}) (committed, error) { return n.committedAsLeader() })
 	// A node without room does not count for the quorum, although it answers.
 	handle(cluster, pingPath, maxJoinRequest, func(*http.Request, struct{}) (struct{}, error) { return struct{}{}, n.store.checkRoom() })
 	handle(strangers, joinPath, maxJoinRequest, n.admit)
