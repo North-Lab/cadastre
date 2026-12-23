@@ -81,12 +81,13 @@ func serveCommand(args []string, stderr io.Writer) int {
 	case errors.Is(err, cluster.ErrNoCluster):
 		log.Warn("the node does not run yet, because it is in no cluster; use cadastre join or cadastre restore, then start it again")
 		return notInACluster
-	}
-	log.Error("the node cannot run", "error", err)
-	if errors.Is(err, cluster.ErrRemoved) {
+	case errors.Is(err, cluster.ErrRemoved):
+		log.Error("the node cannot run", "error", err)
 		return removedFromCluster
+	default:
+		log.Error("the node cannot run", "error", err)
+		return 1
 	}
-	return 1
 }
 
 func serve(ctx context.Context, bootstrapFile string, noNewCluster bool, stderr io.Writer, lines *logs.Writer, log *slog.Logger) (err error) {

@@ -5935,7 +5935,7 @@ paths:
         - Nodes
   /v1/nodes/{node_id}:
     delete:
-      description: The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it.
+      description: The node stops, and needs a new join token and an empty data directory to come back. It is a conflict if it is the only node, or if too few of the others can be reached to make changes without it, or if another node has joined with that ID since the request.
       operationId: remove-node
       parameters:
         - in: path

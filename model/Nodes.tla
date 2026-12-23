@@ -23,8 +23,9 @@ CONSTANTS
     GuardRaft,   \* it changes Raft's servers only if nobody else has since its checks
     GuardRoster, \* it takes a node off the roster only in the term of its checks
     Unlisted,    \* a node that only Raft has can be removed
-    CutFirst,    \* the leader stops sending to a node before it takes it out of Raft
-    VoteLast     \* a node gets the entry with its own vote after those who are enough without it
+    CutFirst,    \* a node never gets the entry that takes it out of Raft
+    VoteLast,    \* a node gets the entry with its own vote after those who are enough without it
+    Enough       \* that waits only while the others are enough
 
 Machines == 1..(Start + Fresh + Again)
 Ids == 1..(Start + Fresh)
@@ -121,7 +122,7 @@ Append(l, state) == log' = [log EXCEPT ![l] = InTerm(state, term)]
 Waits(w) == w.step \in {"fencing", "dropping", "striking", "adding"}
 Deposed(l) == works' = {w \in works : ~(w.at = l /\ Waits(w))}
 
-\* The leader sends the entry that takes a node out of Raft also to that node.
+\* Raft sends the entry that takes a node out also to that node.
 BeingDropped(l, m) ==
     \E w \in works : w.at = l /\ w.step = "dropping" /\ known[l].conf[w.id].at = m
 
@@ -133,7 +134,7 @@ TooEarly(l, m) ==
         vote == [at |-> m, votes |-> TRUE]
         voters == Voters(log[l].conf)
     IN  /\ log[l].conf[i] = vote /\ known[l].conf[i] # vote
-        /\ Majority({v \in voters \ {i} : Connected(l, log[l].conf[v].at)}, voters)
+        /\ Enough => Majority({v \in voters \ {i} : Connected(l, log[l].conf[v].at)}, voters)
 
 Replicate(l, m) ==
     /\ leader = l /\ m # l /\ Connected(l, m) /\ (VoteLast => ~TooEarly(l, m))
