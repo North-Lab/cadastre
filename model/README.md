@@ -21,7 +21,37 @@ It needs Java 11 or later. The first run downloads TLC 1.7.4 and checks its SHA-
 
 Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones are the code of `nodes.go` as it is, and the others have a repair that it does not have yet ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it.
 
-<!-- bounds: measured next -->
+## Bounds
+
+TLC tried every order of the steps within these bounds, with the results that the files expect. A stop is one that an upgrade needs, or a crash. *Ends* are the configurations that check that something ends, and not only that no rule is broken.
+
+| Configuration | Bounds | Ends | Distinct states |
+|---|---|---|---|
+| `Formats-back` | 2 nodes, 3 stops, 1 goes back, 1 change of leader |  | 126,907 |
+| `Formats-finish-three` | 3 nodes, 3 stops | yes | 117,868 |
+| `Formats-finish` | 2 nodes, 3 stops, 1 goes back | yes | 37,283 |
+| `Formats-join` | 2 nodes, 1 joins, 2 stops |  | 108,144 |
+| `Formats-remove` | 3 nodes, 1 of them not started yet, 1 removal, 2 stops |  | 993,550 |
+| `Formats-three` | 3 nodes, 3 stops |  | 117,868 |
+| `Nodes-changes` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 2 changes of leader |  | 254,336 |
+| `Nodes-crash` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 1 change of leader |  | 536,330 |
+| `Nodes-finish-change` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 change of leader | yes | 19,929 |
+| `Nodes-finish-crash` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash | yes | 22,519 |
+| `Nodes-finish-four` | 4 nodes, 1 removal, 1 loss for good | yes | 27,628 |
+| `Nodes-finish-join` | 2 nodes, 1 joins, 1 removal, 1 change of leader | yes | 80,727 |
+| `Nodes-finish-loss` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 loss for good | yes | 3,297 |
+| `Nodes-finish-two` | 3 nodes, 2 removals | yes | 3,425 |
+| `Nodes-four` | 4 nodes, 1 of them dead, 2 removals, 1 change of leader |  | 146,472 |
+| `Formats-large-back` | 3 nodes, 1 of them not started yet, 3 stops, 1 goes back |  | 14,204,564 |
+| `Formats-large-join` | 2 nodes, 1 joins, 1 removal, 2 stops, 1 change of leader |  | more than 25,331,316, not finished |
+| `Formats-large-three-back` | 3 nodes, 4 stops, 1 goes back |  | 23,597,023 |
+| `Nodes-large-both` | 3 nodes, 1 joins with an ID that was removed, 1 removal, 1 crash, 2 changes of leader |  | 5,794,772 |
+| `Nodes-large-finish-two-of-four` | 4 nodes, 2 removals | yes | 89,165 |
+| `Nodes-large-finish-two` | 3 nodes, 2 removals, 1 change of leader | yes | 97,795 |
+| `Nodes-large-fresh` | 3 nodes, 1 joins, 1 removal, 1 change of leader |  | 3,968,364 |
+| `Nodes-large-two-joins` | 2 nodes, 1 joins, 1 joins with an ID that was removed, 1 removal, 1 change of leader |  | 717,368 |
+
+The small ones took about 10 minutes together on two cores that were busy with other runs. The large ones took up to 20 minutes or so each. A configuration that must fail stops at the first fault, so its number of states says nothing.
 
 ## Nodes
 
