@@ -22,12 +22,18 @@ const (
 	// Clients can miss an announcement, or hear an older one of another node after it.
 	firstAnnouncements   = 5
 	announcementInterval = 60
+	goodbyes             = 3
+	goodbyeInterval      = 10 * time.Millisecond
 )
 
 var errNoInterface = errors.New("virtual_ip.interface is not set in the bootstrap file of this node")
 
-// network is the interface of this node as the election for one virtual IP needs it.
-type network interface {
+// errForeign is for a packet that did not come from another node on the segment.
+var errForeign = errors.New("the packet is not for this port")
+
+// electionPort is the network interface of this node as the election for one virtual IP
+// needs it.
+type electionPort interface {
 	source() netip.Addr
 	inspect() (changed bool, err error)
 	hold(lifetime time.Duration) error
@@ -173,7 +179,7 @@ func (r *runner) takePart(ctx context.Context) error {
 // participation is one time of taking part, from opening the port to closing it.
 type participation struct {
 	*runner
-	port      network
+	port      electionPort
 	virtualIP virtualips.VirtualIP
 	elector   *elector
 	// held is nil while another node has the address.
@@ -218,7 +224,7 @@ func (p *participation) run(ctx context.Context, advertisements <-chan heard, de
 func (p *participation) act(a action) error {
 	switch a {
 	case takeAddress:
-		held, err := p.take(p.port, p.virtualIP.IP())
+		held, err := p.take()
 		if err != nil {
 			return err
 		}
@@ -269,7 +275,18 @@ func (p *participation) say(priority uint8) error {
 
 // handOver gives the address up, if this node has it, and lets another one take it at once.
 func (p *participation) handOver(reason string) {
-	p.release(reason, func() error { return p.say(givesUp) })
+	p.release(reason, p.sayGoodbye)
+}
+
+// sayGoodbye repeats itself, because without it the next node waits for three
+// advertisements, on top of the time that a failure of the DNS took to be noticed.
+func (p *participation) sayGoodbye() error {
+	err := p.say(givesUp)
+	for range goodbyes - 1 {
+		time.Sleep(goodbyeInterval)
+		err = p.say(givesUp)
+	}
+	return err
 }
 
 // yield gives the address up without a word, because another node has it.
@@ -293,17 +310,17 @@ func (p *participation) release(reason string, tell func() error) {
 	}
 }
 
-func (r *runner) take(port network, address netip.Addr) (*tenure, error) {
-	if err := port.hold(addressLifetime); err != nil {
+func (p *participation) take() (*tenure, error) {
+	if err := p.port.hold(addressLifetime); err != nil {
 		return nil, err
 	}
-	servers, stopServing, err := r.manager.options.Serve(address)
+	servers, stopServing, err := p.manager.options.Serve(p.virtualIP.IP())
 	if err != nil {
-		return nil, errors.Join(err, port.drop())
+		return nil, errors.Join(err, p.port.drop())
 	}
 	watching, stopWatching := context.WithCancel(context.Background())
 	for _, server := range servers {
-		go r.manager.health.watch(watching, server)
+		go p.manager.health.watch(watching, server)
 	}
 	return &tenure{stopServing: stopServing, stopWatching: stopWatching}, nil
 }
@@ -314,7 +331,7 @@ func (t *tenure) end() {
 }
 
 // announce tells the clients where the address is now, several times at first.
-func (t *tenure) announce(port network) error {
+func (t *tenure) announce(port electionPort) error {
 	t.announcements++
 	if t.announcements > firstAnnouncements && t.announcements%announcementInterval != 0 {
 		return nil
@@ -324,7 +341,7 @@ func (t *tenure) announce(port network) error {
 
 // listen passes on what the other nodes say about this virtual IP, until the context
 // ends or the port fails. A node that no longer hears the holder would take the address too.
-func (r *runner) listen(ctx context.Context, port network, v virtualips.VirtualIP, to chan<- heard) error {
+func (r *runner) listen(ctx context.Context, port electionPort, v virtualips.VirtualIP, to chan<- heard) error {
 	for {
 		packet, source, destination, err := port.receive()
 		if errors.Is(err, errForeign) {
@@ -334,10 +351,13 @@ func (r *runner) listen(ctx context.Context, port network, v virtualips.VirtualI
 			return fmt.Errorf("listening for VRRP: %w", err)
 		}
 		a, err := decode(packet, source, destination)
-		if err == nil && int(a.routerID) != v.RouterID {
+		sameAddress := slices.Equal(a.addresses, []netip.Addr{v.IP()})
+		// The router ID can have changed since this node's replicated state stopped, and
+		// then the node with the address uses the new one.
+		if err == nil && int(a.routerID) != v.RouterID && !(sameAddress && r.manager.stateStopped()) {
 			continue
 		}
-		if err == nil && !slices.Equal(a.addresses, []netip.Addr{v.IP()}) {
+		if err == nil && !sameAddress {
 			err = errors.New("something else on the network uses the same virtual router ID for other addresses")
 		}
 		if err != nil {

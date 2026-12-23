@@ -182,7 +182,7 @@ func (s *site) requireStatus(node int, state client.VirtualIPStatusState, proble
 	var last []client.VirtualIPStatus
 	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		last = s.statuses(node)
-		if len(last) == 1 && last[0].State == state && strings.Contains(deref(last[0].Problem), problem) {
+		if len(last) == 1 && last[0].State == state && strings.Contains(deref(last[0].Problem), problem) && (problem != "" || deref(last[0].Problem) == "") {
 			return
 		}
 	}
@@ -382,7 +382,7 @@ func TestFrozenHolderGivesWayWhenItRunsAgain(t *testing.T) {
 	s.requireStatus(1, client.Holding, "")
 }
 
-// Specific addresses in dns.listen, listed nodes, and one node after the other lost.
+// Specific addresses in dns.listen, listed nodes without multicast, and one node after the other lost.
 func TestLastOfThreeNodesHoldsTheVirtualIP(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -399,6 +399,12 @@ func TestLastOfThreeNodesHoldsTheVirtualIP(t *testing.T) {
 				number := strings.TrimPrefix(c.Get("node.id").(string), "node-")
 				c.Set("dns.listen", []string{strings.Replace(test.listen, "%d", number, 1)})
 			})
+			for _, config := range s.configs {
+				s.lan.RunAt(config, "nft", `table inet unicast {
+					chain in { type filter hook input priority 0; ip daddr 224.0.0.18 drop; ip6 daddr ff02::12 drop; }
+					chain out { type filter hook output priority 0; ip daddr 224.0.0.18 drop; ip6 daddr ff02::12 drop; }
+				}`)
+			}
 			s.create(test.address, func(v *client.VirtualIPSettings) { v.NodeAddresses = &test.nodes })
 			var lost []int
 			for range 2 {
@@ -476,6 +482,44 @@ func TestNodeThatCannotHoldTheVirtualIPSaysWhyAndAnswers(t *testing.T) {
 	s.nodes[0].RequireLogged("this node cannot hold the virtual IP")
 	s.requireAnswers("10.77.0.1", "without the privileges", failover)
 	s.requireAnswers(virtual4, "from the other node", 2*failover)
+}
+
+func TestMetricsShowWhichNodeHoldsAVirtualIPAndWhichCould(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, 3, func(c *harness.Config) {
+		if c.Get("node.id") == "node-3" {
+			c.DropCapabilities(unix.CAP_NET_ADMIN, unix.CAP_NET_RAW)
+		}
+	})
+	setQueryLog(t, s.nodes[0], true)
+	created := s.create(virtual4, prefer("node-1"))
+	const held, able = `cadastre_virtual_ip_held{virtual_ip="lan-` + virtual4 + `"}`, `cadastre_virtual_ip_able{virtual_ip="lan-` + virtual4 + `"}`
+	for node, want := range []map[string]float64{{held: 1, able: 1}, {held: 0, able: 1}, {held: 0, able: 0}} {
+		requireMetrics(t, s.nodes[node], want)
+	}
+	time.Sleep(time.Second)
+	for i, node := range s.nodes {
+		if scraped := scrape(t, node); strings.Contains(scraped, "cadastre_queries_total{") {
+			t.Errorf("node %d counts its questions to itself:\n%s", i, scraped)
+		}
+	}
+	s.requireAnswers(virtual4, "with metrics", failover)
+	requireCounted(t, s.nodes[0], queries("NOERROR", "local"))
+	s.nodes[0].RequireLogged(`"msg":"query"`)
+	if log := s.nodes[0].Log(); strings.Contains(log, "self-check") {
+		t.Errorf("the query log has the node's questions to itself:\n%s", log)
+	}
+
+	s.breakDNS(0)
+	requireMetrics(t, s.nodes[0], map[string]float64{held: 0, able: 0})
+	requireMetrics(t, s.nodes[1], map[string]float64{held: 1, able: 1})
+	requireStatus(t, "deleting the virtual IP", 204, "")(s.nodes[1].AdminClient().DeleteVirtualIpWithResponse(t.Context(), created.Id))
+	waitForMetrics(t, s.nodes[1], func(scraped string) string {
+		if strings.Contains(scraped, "cadastre_virtual_ip_") {
+			return "\na deleted virtual IP is still there"
+		}
+		return ""
+	})
 }
 
 func TestNodeSaysWhatIsWrongWithItsInterface(t *testing.T) {

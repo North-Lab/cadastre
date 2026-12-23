@@ -112,7 +112,7 @@ func (s *segment) leaderOf(n *simulated) string {
 
 // restart is what the caller does after a node was down or unwell.
 func (s *segment) restart(n *simulated) {
-	n.elector = newElector(n.self, n.priority, n.takeBackAfter, n.limit, n.elector.stopped, s.now, s.now)
+	n.elector = newElector(n.self, n.priority, n.takeBackAfter, n.limit, n.stateStopped, s.now, s.now)
 	n.stopped = false
 }
 

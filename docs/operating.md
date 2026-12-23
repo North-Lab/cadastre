@@ -182,6 +182,8 @@ curl --user admin https://dns-1.example.com:8443/v1/virtual-ip-status
 
 **A node whose replicated state stopped,** because it met a [change it cannot read](#logs), still answers DNS, but from old zones and settings. So any node whose state works takes the address from it within about 2 seconds, without waiting for `take_back_after`. If no other node can hold the address, it keeps or takes it. `/v1/virtual-ip-status` still answers there, with the reason in `problem`, but only for the emergency admin, because the node can no longer check tokens and sessions. A node that only lacks quorum counts as working.
 
+Such a node goes by the settings that it last knew. It notices a new `virtual_router_id`, and still leaves the address to a node that works. But it can hold a virtual IP that was deleted or given another `address` since, and with other `node_addresses` it may not hear the node that has the address. So run the newer version on it before you change these, or stop it.
+
 **If the network splits,** each side has a holder and answers. When it is whole again, the holder that lost the cluster's leader gives way. In a cluster of two, both lose the leader, so either can.
 
 **`dns.listen`** needs no change. If it has only certain addresses, the node also listens on the virtual IP, at the same ports, for as long as it holds it.
@@ -1134,7 +1136,7 @@ scrape_configs:
       - targets: ["192.0.2.1:9153"]
 ```
 
-Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. No label has a client's address or a name that a client asked for. Upstreams and blocklists have the names that you gave them. Counters start at zero when the node does. Those of `cadastre_changes_total` on a node that has just joined can include older changes of the cluster, which are new to that node.
+Only queries count as such: a [DNS update](#let-dns-software-change-records) shows up in `cadastre_changes_total` when it makes an entry in the audit history, and a [zone transfer](#let-dns-software-read-a-whole-zone) only in the log, when it is refused or breaks off. The questions with which a node checks its own DNS for a [virtual IP](#share-a-virtual-ip) do not count, and are not in the query log. No label has a client's address or a name that a client asked for. Upstreams, blocklists and virtual IPs have the names that you gave them. Counters start at zero when the node does. Those of `cadastre_changes_total` on a node that has just joined can include older changes of the cluster, which are new to that node.
 
 Two upstreams can have the same server, under two names. A question then counts for the upstream that it was meant for: the default one, or the one that the forwarding rule names. Whether a server is in use concerns both, so `cadastre_upstream_in_use` is the same for them. An upstream with a new name starts new series. The log names the server of an upstream, not its name.
 
@@ -1156,6 +1158,8 @@ Two upstreams can have the same server, under two names. A question then counts 
 | `cadastre_raft_state{state}` | 1 for one of `follower`, `candidate`, `leader` and `shutdown`. |
 | `cadastre_raft_has_leader`, `cadastre_cluster_nodes`, `cadastre_raft_term` | Whether the node knows a leader, how many nodes there are, and a number that rises with each election. |
 | `cadastre_raft_commit_index`, `cadastre_raft_applied_index` | The last change that the cluster committed and that the node applied. |
+| `cadastre_virtual_ip_held{virtual_ip}` | 1 if this node holds the [virtual IP](#share-a-virtual-ip). |
+| `cadastre_virtual_ip_able{virtual_ip}` | 1 if this node holds the virtual IP, or could take it if its holder stopped. It is 0 in the state `unable`. |
 | `cadastre_events_lost_total{consumer}` | Events that `metrics` or `query-log` was too slow for. While it rises for `metrics`, the counters are too low. |
 | `cadastre_log_lines_lost_total` | Lines missing in the log, because nothing read standard error fast enough. |
 | `cadastre_build_info{version}` | The version that the node runs. Always 1. |
@@ -1168,6 +1172,15 @@ The share of queries that were blocked, and that the cache answered:
 sum(rate(cadastre_queries_total{reason="blocked"}[5m])) / sum(rate(cadastre_queries_total[5m]))
 sum(rate(cadastre_queries_total{reason="cache"}[5m])) / sum(rate(cadastre_queries_total{reason=~"cache|stale|upstream|upstreams-failed"}[5m]))
 ```
+
+The virtual IPs that no node holds, and those that would have no holder if one more node failed:
+
+```promql
+sum by (virtual_ip) (cadastre_virtual_ip_held) == 0
+sum by (virtual_ip) (cadastre_virtual_ip_able) < 2
+```
+
+During a move the first can be true for a moment, so let an alert wait for a minute.
 
 ### Reasons
 

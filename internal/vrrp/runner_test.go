@@ -21,25 +21,49 @@ import (
 type wire struct {
 	mu    sync.Mutex
 	ports map[*fakePort]bool
+	// losing is how many more advertisements of priority 0 get lost.
+	losing int
 }
 
 type fakePort struct {
+	t        *testing.T
 	wire     *wire
 	own      netip.Addr
 	incoming chan advertisement
 	broken   chan error
 	from     netip.Addr
+	// assigned is whether this node has the virtual IP.
+	assigned bool
 }
 
 func (p *fakePort) source() netip.Addr       { return p.own }
 func (p *fakePort) inspect() (bool, error)   { return false, nil }
-func (p *fakePort) hold(time.Duration) error { return nil }
-func (p *fakePort) drop() error              { return nil }
 func (p *fakePort) announce() error          { return nil }
+func (p *fakePort) hold(time.Duration) error { p.assign(true); return nil }
+func (p *fakePort) drop() error              { p.assign(false); return nil }
+
+func (p *fakePort) assign(assigned bool) {
+	p.wire.mu.Lock()
+	defer p.wire.mu.Unlock()
+	p.assigned = assigned
+}
+
+func (p *fakePort) hasAddress() bool {
+	p.wire.mu.Lock()
+	defer p.wire.mu.Unlock()
+	return p.assigned
+}
 
 func (p *fakePort) send(a advertisement) error {
 	p.wire.mu.Lock()
 	defer p.wire.mu.Unlock()
+	if a.priority == givesUp && p.assigned {
+		p.t.Errorf("%s lets another node take the address while it still has it", p.own)
+	}
+	if a.priority == givesUp && p.wire.losing > 0 {
+		p.wire.losing--
+		return nil
+	}
 	for other := range p.wire.ports {
 		if other != p {
 			other.from = p.own
@@ -69,25 +93,54 @@ func (p *fakePort) close() {
 
 var everyone = netip.MustParseAddr("224.0.0.18")
 
-// member is one node with the real manager, on a wire that is not real.
-type member struct {
+// testNode is one node with the real manager, on a wire that is not real.
+type testNode struct {
 	*Manager
 	id     string
 	log    bytes.Buffer
 	opened int
 	port   *fakePort
 
+	store *virtualips.Store
+	wire  *wire
+
 	mu     sync.Mutex
 	silent bool
+	fault  error
 }
 
-func (m *member) silence(silent bool) {
+func (m *testNode) stopState() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fault = errors.New("a change that this node cannot read")
+}
+
+func (m *testNode) stateFault() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fault
+}
+
+// change is one that the other node does not know of.
+func (m *testNode) change(t *testing.T, operation virtualips.Operation, change func(*virtualips.VirtualIP)) {
+	t.Helper()
+	wanted, err := m.store.VirtualIP("v")
+	if operation == virtualips.Replace && err != nil {
+		t.Fatal(err)
+	}
+	change(&wanted)
+	if _, err := m.store.Apply(owners.Owner{Kind: owners.APIToken, Name: "t"}, virtualips.Change{Operation: operation, VirtualIP: &wanted}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *testNode) silence(silent bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.silent = silent
 }
 
-func (m *member) ask(ctx context.Context, _ netip.AddrPort) error {
+func (m *testNode) ask(ctx context.Context, _ netip.AddrPort) error {
 	m.mu.Lock()
 	silent := m.silent
 	m.mu.Unlock()
@@ -99,31 +152,29 @@ func (m *member) ask(ctx context.Context, _ netip.AddrPort) error {
 }
 
 // start gives two nodes, of which node-1 is preferred.
-func start(t *testing.T, takeBackAfter int) (first, second *member) {
+func start(t *testing.T, takeBackAfter int) (first, second *testNode) {
 	t.Helper()
-	store := virtualips.NewStore()
-	wanted := virtualips.VirtualIP{ID: "v", Name: "lan", Address: "192.0.2.53", RouterID: 53, PreferredNodes: []string{"node-1"}, TakeBackAfter: takeBackAfter}
-	if _, err := store.Apply(owners.Owner{Kind: owners.APIToken, Name: "t"}, virtualips.Change{Operation: virtualips.Create, VirtualIP: &wanted}); err != nil {
-		t.Fatal(err)
-	}
 	segment := &wire{ports: map[*fakePort]bool{}}
 	ctx, stop := context.WithCancel(context.Background())
-	join := func(id, address string) *member {
-		m := &member{id: id}
+	join := func(id, address string) *testNode {
+		m := &testNode{id: id, store: virtualips.NewStore(), wire: segment}
+		m.change(t, virtualips.Create, func(v *virtualips.VirtualIP) {
+			*v = virtualips.VirtualIP{ID: "v", Name: "lan", Address: "192.0.2.53", RouterID: 53, PreferredNodes: []string{"node-1"}, TakeBackAfter: takeBackAfter}
+		})
 		m.Manager = New(slog.New(slog.NewTextHandler(&m.log, nil)))
-		m.open = func(string, netip.Addr, []netip.Addr, []netip.Addr) (network, error) {
+		m.open = func(string, netip.Addr, []netip.Addr, []netip.Addr) (electionPort, error) {
 			m.opened++
-			m.port = &fakePort{wire: segment, own: netip.MustParseAddr(address), incoming: make(chan advertisement, 100), broken: make(chan error, 2)}
+			m.port = &fakePort{t: t, wire: segment, own: netip.MustParseAddr(address), incoming: make(chan advertisement, 100), broken: make(chan error, 2)}
 			segment.mu.Lock()
 			defer segment.mu.Unlock()
 			segment.ports[m.port] = true
 			return m.port, nil
 		}
 		m.Start(ctx, Options{
-			NodeID: id, Interface: "lan0", Source: store, Servers: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:53")}, Ask: m.ask,
-			Serve:   func(netip.Addr) ([]netip.AddrPort, func(), error) { return nil, func() {}, nil },
-			Leader:  func() string { return "node-1" },
-			Stopped: func() error { return nil },
+			NodeID: id, Interface: "lan0", Source: m.store, Servers: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:53")}, Ask: m.ask,
+			Serve:      func(netip.Addr) ([]netip.AddrPort, func(), error) { return nil, func() {}, nil },
+			Leader:     func() string { return "node-1" },
+			StateFault: m.stateFault,
 		})
 		return m
 	}
@@ -136,11 +187,16 @@ func start(t *testing.T, takeBackAfter int) (first, second *member) {
 	return first, second
 }
 
-func requireStates(t *testing.T, when string, first, second *member, wantFirst, wantSecond State) {
+func requireStates(t *testing.T, when string, first, second *testNode, wantFirst, wantSecond State) {
 	t.Helper()
 	synctest.Wait()
 	if a, b := first.Status("v"), second.Status("v"); a.State != wantFirst || b.State != wantSecond {
 		t.Fatalf("%s: node-1 is %+v and node-2 is %+v, want %s and %s", when, a, b, wantFirst, wantSecond)
+	}
+	for _, m := range []*testNode{first, second} {
+		if state := m.Status("v").State; m.port.hasAddress() != (state == Holding) {
+			t.Fatalf("%s: %s is %s, and it has the address: %t", when, m.id, state, m.port.hasAddress())
+		}
 	}
 }
 
@@ -168,6 +224,56 @@ func TestNodeWhoseDNSFailedComesBackOnlyAfterTheWait(t *testing.T) {
 		requireStates(t, "before the wait is over", first, second, Ready, Holding)
 		time.Sleep(15 * time.Second)
 		requireStates(t, "after the wait", first, second, Holding, Ready)
+	})
+}
+
+func TestNodeWhoseStateStoppedHearsTheHolderUnderAnotherRouterID(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, second := start(t, 60)
+		time.Sleep(10 * time.Second)
+		requireStates(t, "at first", first, second, Holding, Ready)
+		first.stopState()
+		second.change(t, virtualips.Replace, func(v *virtualips.VirtualIP) { v.RouterID = 54 })
+		time.Sleep(3 * time.Second)
+		requireStates(t, "after the change that the first node does not know", first, second, Ready, Holding)
+		time.Sleep(time.Minute)
+		requireStates(t, "a minute later", first, second, Ready, Holding)
+		second.silence(true)
+		time.Sleep(5 * time.Second)
+		requireStates(t, "after the DNS of the other node failed", first, second, Holding, Unable)
+	})
+}
+
+func TestNodeWhoseStateWorksIgnoresOtherRouterIDs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, second := start(t, 60)
+		time.Sleep(10 * time.Second)
+		requireStates(t, "at first", first, second, Holding, Ready)
+		stranger := &fakePort{t: t, wire: first.wire, own: netip.MustParseAddr("192.0.2.9")}
+		for range 20 {
+			if err := stranger.send(advertisement{54, 255, advertisementInterval, []netip.Addr{netip.MustParseAddr("192.0.2.53")}}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(advertisementInterval)
+			requireStates(t, "while something else uses another router ID", first, second, Holding, Ready)
+		}
+	})
+}
+
+func TestHandoverSurvivesLostPackets(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, second := start(t, 60)
+		time.Sleep(10 * time.Second)
+		requireStates(t, "at first", first, second, Holding, Ready)
+		first.wire.mu.Lock()
+		first.wire.losing = 2
+		first.wire.mu.Unlock()
+		first.silence(true)
+		time.Sleep(2100 * time.Millisecond)
+		requireStates(t, "2.1 seconds after its DNS stopped", first, second, Unable, Holding)
 	})
 }
 

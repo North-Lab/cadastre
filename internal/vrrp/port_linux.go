@@ -22,9 +22,6 @@ var (
 	allNodes6 = netip.MustParseAddr("ff02::1")
 )
 
-// errForeign is for a packet that did not come from another node on the segment.
-var errForeign = errors.New("the packet is not for this port")
-
 // port is one network interface as the election for one virtual IP needs it.
 type port struct {
 	device  *net.Interface

@@ -8,10 +8,7 @@ import (
 	"time"
 )
 
-var (
-	errForeign  = errors.New("the packet is not for this port")
-	errNotLinux = errors.New("only a node on Linux can hold a virtual IP")
-)
+var errNotLinux = errors.New("only a node on Linux can hold a virtual IP")
 
 type port struct{}
 

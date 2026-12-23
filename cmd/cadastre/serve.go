@@ -151,7 +151,7 @@ func serve(ctx context.Context, bootstrapFile string, stderr io.Writer, lines *l
 	}
 
 	metricsServer, forwarding := serveMetrics(metricsListeners, stopped, metrics.Sources{
-		Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version(),
+		Node: node, Blocklists: lists, Events: stream, Log: lines, Version: version(), VirtualIPs: virtualIPs,
 	}, log)
 	defer metricsServer.Close()
 
@@ -323,8 +323,8 @@ func (s *dnsService) serve(ctx context.Context) error {
 		Serve: func(address netip.Addr) ([]netip.AddrPort, func(), error) {
 			return s.serveAlso(serving, address)
 		},
-		Leader:  func() string { return node.Status().LeaderID },
-		Stopped: node.StateFault,
+		Leader:     func() string { return node.Status().LeaderID },
+		StateFault: node.StateFault,
 	})
 	go func() {
 		s.virtualIPs.Wait()

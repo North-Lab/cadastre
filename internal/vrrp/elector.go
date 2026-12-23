@@ -68,9 +68,9 @@ type elector struct {
 	takeBackAfter time.Duration
 	// limit is the highest priority that this node may advertise now.
 	limit func() uint8
-	// stopped is whether this node's replicated state has stopped, so that its DNS
+	// stateStopped is whether this node's replicated state has stopped, so that its DNS
 	// answers from an old one.
-	stopped func() bool
+	stateStopped func() bool
 
 	holding bool
 	// due is when to take the address, or when to advertise next.
@@ -83,9 +83,9 @@ type elector struct {
 	steadySince time.Time
 }
 
-func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, stopped func() bool, steadySince, now time.Time) *elector {
+func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, limit func() uint8, stateStopped func() bool, steadySince, now time.Time) *elector {
 	e := &elector{
-		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit, stopped: stopped,
+		self: self, priority: priority, takeBackAfter: takeBackAfter, limit: limit, stateStopped: stateStopped,
 		steadySince: steadySince, awakeAt: now, interval: advertisementInterval,
 	}
 	e.waitForHolder(now)
@@ -94,7 +94,7 @@ func newElector(self netip.Addr, priority uint8, takeBackAfter time.Duration, li
 
 func (e *elector) skew() time.Duration {
 	priority := e.priority
-	if e.stopped() {
+	if e.stateStopped() {
 		priority = stoppedPriority(priority)
 	}
 	return time.Duration(256-int(priority)) * e.interval / 256
@@ -110,7 +110,7 @@ func (e *elector) waitForHolder(now time.Time) {
 // shows in the contact with the leader of the cluster. No node needs a leader to
 // take the address or to keep it. A node whose state stopped comes after all of these.
 func (e *elector) advertised() uint8 {
-	if e.stopped() {
+	if e.stateStopped() {
 		return stoppedPriority(e.priority)
 	}
 	return min(e.priority, e.limit())
@@ -122,7 +122,7 @@ func (e *elector) takesFrom(priority uint8, now time.Time) bool {
 	case priority >= e.advertised():
 		return false
 	case priority <= highestStopped:
-		return !e.stopped()
+		return !e.stateStopped()
 	default:
 		// A holder without a leader is no reason to move the address.
 		return priority > foundLongAgo && e.steady(now)
@@ -135,7 +135,7 @@ func (e *elector) takesFrom(priority uint8, now time.Time) bool {
 func (e *elector) wake(now time.Time) action {
 	pause := now.Sub(e.awakeAt)
 	e.awakeAt = now
-	if e.stopped() {
+	if e.stateStopped() {
 		e.steadySince = now
 	}
 	if e.holding && now.Sub(e.due) >= (missedAdvertisements-1)*e.interval || !e.holding && pause > 2*advertisementInterval {

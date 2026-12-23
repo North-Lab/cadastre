@@ -51,9 +51,9 @@ type Options struct {
 	Serve func(address netip.Addr) (servers []netip.AddrPort, stop func(), err error)
 	// Leader is the ID of the cluster's leader, or empty if this node knows none.
 	Leader func() string
-	// Stopped is why this node's replicated state stopped (ADR 0002), or nil. Such a node
+	// StateFault is why this node's replicated state stopped (ADR 0002), or nil. Such a node
 	// still answers, but from an old state, so any other that can hold an address does.
-	Stopped func() error
+	StateFault func() error
 }
 
 // Manager is safe for concurrent use.
@@ -63,7 +63,7 @@ type Manager struct {
 	health  *health
 	started chan struct{}
 	stopped chan struct{}
-	open    func(device string, virtual netip.Addr, nodeAddresses, allVirtual []netip.Addr) (network, error)
+	open    func(device string, virtual netip.Addr, nodeAddresses, allVirtual []netip.Addr) (electionPort, error)
 
 	mu       sync.Mutex
 	contact  leaderContact
@@ -73,7 +73,7 @@ type Manager struct {
 func New(log *slog.Logger) *Manager {
 	return &Manager{
 		log: log, started: make(chan struct{}), stopped: make(chan struct{}), statuses: map[string]Status{},
-		open: func(device string, virtual netip.Addr, nodeAddresses, allVirtual []netip.Addr) (network, error) {
+		open: func(device string, virtual netip.Addr, nodeAddresses, allVirtual []netip.Addr) (electionPort, error) {
 			return openPort(device, virtual, nodeAddresses, allVirtual)
 		},
 	}
@@ -101,7 +101,7 @@ func (m *Manager) Status(id string) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if status, ok := m.statuses[id]; ok {
-		if fault := m.options.Stopped(); fault != nil && status.Problem == "" {
+		if fault := m.options.StateFault(); fault != nil && status.Problem == "" {
 			status.Problem = "a node whose replicated state works comes before this one: " + fault.Error()
 		}
 		return status
@@ -181,7 +181,7 @@ func (m *Manager) highestPriority() uint8 {
 	return m.contact.limit(time.Now())
 }
 
-func (m *Manager) stateStopped() bool { return m.options.Stopped() != nil }
+func (m *Manager) stateStopped() bool { return m.options.StateFault() != nil }
 
 func (m *Manager) setStatus(id string, status Status) {
 	m.mu.Lock()
