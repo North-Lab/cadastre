@@ -415,19 +415,14 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 	requireStatus(t, "a change without quorum", http.StatusServiceUnavailable, "unavailable")(response, err)
 
 	// After a start it cannot tell which changes on its disk are committed.
-	// It logs where it answers DNS only once it does, so it has to keep that address.
-	dns, metrics := nodes[0].DNSAddresses, nodes[0].MetricsAddresses
-	config.Set("dns.listen", dns)
-	config.Set("metrics.listen", metrics)
 	nodes[0].Stop()
 	nodes[0].StartUnready()
-	nodes[0].MetricsAddresses = metrics
 	requireMetrics(t, nodes[0], map[string]float64{"cadastre_node_ready": 0, "cadastre_raft_has_leader": 0})
 	zones, err := nodes[0].AdminClient().ListZonesWithResponse(t.Context())
 	requireStatus(t, "zones of a node that has not loaded its state", http.StatusServiceUnavailable, "")(zones, err)
 	unchecked, err := nodes[0].Client(harness.WithToken("x")).GetStatusWithResponse(t.Context())
 	requireStatus(t, "a token on such a node", http.StatusServiceUnavailable, "the node cannot check API tokens now")(unchecked, err)
-	early, err := net.Dial("udp", dns[0])
+	early, err := net.Dial("udp", nodes[0].DNSAddresses[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +443,6 @@ func TestNodeWithoutQuorumAnswersAndRefusesChanges(t *testing.T) {
 		}
 		return nil
 	})
-	nodes[0].DNSAddresses = dns
 	if got := resolve(t, nodes[0], "www.home.example."); !slices.Equal(got, want) {
 		t.Errorf("once it has loaded its state, the node answers %q, want %q", got, want)
 	}

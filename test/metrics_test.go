@@ -3,7 +3,6 @@ package test
 import (
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,31 +17,12 @@ import (
 
 func scrape(t *testing.T, node *harness.Node) string {
 	t.Helper()
-	response, err := node.HTTPClient().Get("http://" + node.MetricsAddresses[0] + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("the metrics answered %s: %v, %s", response.Status, err, body)
-	}
-	return string(body)
+	return node.Scrape()
 }
 
-// metric returns the value of a series, which is written as the endpoint does.
 func metric(t *testing.T, scraped, series string) (value float64, found bool) {
 	t.Helper()
-	for line := range strings.Lines(scraped) {
-		if text, ok := strings.CutPrefix(line, series+" "); ok {
-			value, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return value, true
-		}
-	}
-	return 0, false
+	return harness.Metric(t, scraped, series)
 }
 
 // requireMetrics waits for the values, because events are counted after the answer is sent.

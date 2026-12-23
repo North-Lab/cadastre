@@ -1368,6 +1368,19 @@ During a move the first can be true for a moment, so let an alert wait for a min
 
 When a CNAME in your own zones leads elsewhere, the reason is that of the answer from there.
 
+### Lost queries on a busy node
+
+Queries over UDP wait in a buffer of the system while the node is busy for a moment, such as when it replaces a large blocklist. The system drops those that do not fit, so the node's metrics cannot count them. `RcvbufErrors` in `/proc/net/snmp` does, for all programs on the machine.
+
+Cadastre asks for 1 MiB, unless `net.core.rmem_default` gives it as much already, but Linux gives no more than `net.core.rmem_max`, which is often about 200 KiB. If `RcvbufErrors` rises, raise the limit as root, and restart the node:
+
+```sh
+echo net.core.rmem_max=1048576 > /etc/sysctl.d/60-cadastre.conf
+sysctl --system
+```
+
+[Performance](performance.md) has what a node can take, and how to measure it.
+
 ## Log every query
 
 The query log is off at first, because it shows who looks at what. This turns it on for every node:
