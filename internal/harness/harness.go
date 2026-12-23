@@ -113,7 +113,7 @@ func Start(t testing.TB, config *Config) *Node {
 func (n *Node) start() {
 	n.t.Helper()
 	n.cmd = Command("serve", "-bootstrap", n.Config.Write(n.t))
-	n.cmd.Env = append(os.Environ(), n.Config.env...)
+	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
 		n.t.Fatal(err)

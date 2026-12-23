@@ -423,7 +423,8 @@ func TestNextUpstreamIsAskedWhenOneDoesNotAnswerTheQuestion(t *testing.T) {
 	node := harness.Start(t, harness.NewConfig(t))
 	createUpstream(t, node, "2-good", good.address)
 	first := createUpstream(t, node, "1-bad", bad.address)
-	for _, name := range []string{"silent.example.", "referral.example.", "failing.example."} {
+	// The silence comes last, because it puts the upstream out of use for a moment.
+	for _, name := range []string{"referral.example.", "failing.example.", "silent.example."} {
 		requireAnswer(t, clientQuery{name: name}.ask(t, node), name+" 60 A 192.0.2.1")
 	}
 	bad.requireQueries(t, "three names", 3)

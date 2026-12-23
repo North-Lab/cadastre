@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -46,6 +47,11 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown condition":         `{"update":{"key_id":"k","signature":"s","zone":"home.example","prerequisites":[{"condition":"is-blue","name":"home.example"}]}}`,
 		"unknown action":            `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"rename","name":"home.example"}]}}`,
 		"unknown type in an update": `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"action":"add-value","name":"home.example","type":"FUTURE","value":"x","id":"r"}]}}`,
+		"unknown login operation":   `{"identity":{"operation":"suspend-provider"}}`,
+		"missing provider":          `{"identity":{"operation":"create-provider"}}`,
+		"unknown issuer":            `{"identity":{"operation":"create-provider","provider":{"issuer":"did:web:id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"no groups":                 `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
+		"session without a hash":    `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
 
 		"not only JSON":                   zone + `{}`,
 		"unknown field beside a kind":     `{"future":true,` + zone[1:],
@@ -63,6 +69,9 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in an update":      `{"update":{"future":true,"key_id":"k","signature":"s","zone":"home.example"}}`,
 		"unknown field in a prerequisite": `{"update":{"key_id":"k","signature":"s","zone":"home.example","prerequisites":[{"future":true,"condition":"name-exists","name":"home.example"}]}}`,
 		"unknown field in a step":         `{"update":{"key_id":"k","signature":"s","zone":"home.example","steps":[{"future":true,"action":"delete-name","name":"home.example"}]}}`,
+		"unknown field in a login change": `{"identity":{"future":true,"operation":"delete-provider"}}`,
+		"unknown field in a provider":     `{"identity":{"operation":"create-provider","provider":{"future":true,"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"]}}}`,
+		"unknown field in a session":      `{"identity":{"operation":"create-session","session":{"future":true,"id":"s","hash":"1"}}}`,
 		"unknown field in a writer":       `{"writer":{"future":true,"kind":"api-token","name":"t"},` + zone[1:],
 		"unknown field in an owner":       `{"zones":{"operation":"create-zone","zone":{"id":"f","name":"f.example","soa":{"primary_server":"f.example","mailbox":"nobody.invalid"},"owner":{"future":true,"kind":"api-token","name":"t"}}}}`,
 	} {
@@ -105,7 +114,9 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"client_access":{"allowed_ranges":["192.0.2.0/24"],"owner":{"name":"of-access","kind":"api-token"}}},` +
 		`"api_tokens":[{"id":"t","name":"t","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1","owner":{"name":"of-token","kind":"api-token"}}],` +
 		`"update_keys":{"keys":[{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s","secret_version":1,"owner":{"name":"of-key","kind":"api-token"}}],` +
-		`"used_signatures":[{"signature":"aa","until":1}]}}`
+		`"used_signatures":[{"signature":"aa","until":1}]},` +
+		`"identity":{"provider":{"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"],"owner":{"name":"of-provider","kind":"api-token"}},` +
+		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}}`
 	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +139,10 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"an upstream's owner":        `{"name":"of-upstream"`,
 		"the owner of client access": `{"name":"of-access"`,
 		"a token's owner":            `{"name":"of-token"`,
+		"the identity part":          `{"provider":`,
+		"a provider":                 `{"issuer":`,
+		"a session":                  `{"id":"s"`,
+		"a provider's owner":         `{"name":"of-provider"`,
 	} {
 		if strings.Count(known, object) != 1 {
 			t.Fatalf("%s is not in the snapshot once", what)
@@ -157,7 +172,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "u", Name: "u", Address: "192.0.2.1"}}},
 		{Settings: &settings.Change{Operation: settings.CreateUpstream, Upstream: &settings.Upstream{ID: "v", Name: "v", Address: "192.0.2.1", Protocol: wire.Plain}}},
 		{Settings: &settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{"192.0.2.0/24"}}}},
-		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: tokens.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
+		{Tokens: &tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{ID: "t", Name: "t", Role: access.Admin, ExpiresAt: "2027-01-31T00:00:00Z", Hash: "1"}}},
 	} {
 		if err := applyEntry(t, state, entry); err != nil {
 			t.Fatal(err)
@@ -169,7 +184,8 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(state.held()); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "update_keys"} {
+
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "update_keys", "identity"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)

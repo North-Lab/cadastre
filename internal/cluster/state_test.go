@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -72,7 +75,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
 	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
-		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
+		ID: "t", Name: "tool", Role: access.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: access.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +130,8 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		badTokens    = `[{"id":"new"}]`
 		goodKeys     = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-sha256","zones":["new.example"],"sealed_secret":"2"}]}`
 		badKeys      = `{"keys":[{"id":"new","name":"new","algorithm":"hmac-md5","zones":["new.example"],"sealed_secret":"2"}]}`
+		goodIdentity = `{"provider":{"issuer":"https://new.example","client_id":"new","admin_groups":["a"]},"sessions":[{"id":"new","issuer":"https://new.example","subject":"u","client_id":"new","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"2"}]}`
+		badIdentity  = `{"provider":{"issuer":""}}`
 	)
 	state := newState()
 	for i, change := range []string{
@@ -134,20 +139,22 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
 		`{"api_tokens":{"operation":"create-token","token":{"id":"old","name":"old","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"1"}}}`,
 		`{"update_keys":{"operation":"create-update-key","key":{"id":"old","name":"old","algorithm":"hmac-sha256","zones":["old.example"],"sealed_secret":"1"}}}`,
+		`{"identity":{"operation":"create-provider","provider":{"issuer":"https://old.example","client_id":"old","admin_groups":["a"]}}}`,
 	} {
 		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
 			t.Fatal(applied.err)
 		}
 	}
-	restore := func(zones, settings, tokens, updateKeys string) error {
-		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `}`)))
+	restore := func(zones, settings, tokens, updateKeys, identity string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `,"api_tokens":` + tokens + `,"update_keys":` + updateKeys + `,"identity":` + identity + `}`)))
 	}
 	before := state.held()
 	for name, err := range map[string]error{
-		"settings":    restore(goodZones, badSettings, goodTokens, goodKeys),
-		"zones":       restore(badZones, goodSettings, goodTokens, goodKeys),
-		"tokens":      restore(goodZones, goodSettings, badTokens, goodKeys),
-		"update keys": restore(goodZones, goodSettings, goodTokens, badKeys),
+		"settings":    restore(goodZones, badSettings, goodTokens, goodKeys, goodIdentity),
+		"zones":       restore(badZones, goodSettings, goodTokens, goodKeys, goodIdentity),
+		"tokens":      restore(goodZones, goodSettings, badTokens, goodKeys, goodIdentity),
+		"update keys": restore(goodZones, goodSettings, goodTokens, badKeys, goodIdentity),
+		"identity":    restore(goodZones, goodSettings, goodTokens, goodKeys, badIdentity),
 	} {
 		if err == nil {
 			t.Errorf("a snapshot with a fault in its %s was restored", name)
@@ -156,14 +163,15 @@ func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
 	if after := state.held(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the state is %+v, want %+v", after, before)
 	}
-	if err := restore(goodZones, goodSettings, goodTokens, goodKeys); err != nil {
+	if err := restore(goodZones, goodSettings, goodTokens, goodKeys, goodIdentity); err != nil {
 		t.Fatal(err)
 	}
 	after := state.held()
 	if len(after.Zones) != 1 || after.Zones[0].Zone.ID != "new" ||
 		len(after.Settings.Upstreams) != 1 || after.Settings.Upstreams[0].ID != "new" ||
 		len(after.Tokens) != 1 || after.Tokens[0].ID != "new" ||
-		len(after.UpdateKeys.Keys) != 1 || after.UpdateKeys.Keys[0].ID != "new" {
+		len(after.UpdateKeys.Keys) != 1 || after.UpdateKeys.Keys[0].ID != "new" ||
+		after.Identity.Provider == nil || after.Identity.Provider.ClientID != "new" || len(after.Identity.Sessions) != 1 {
 		t.Errorf("a good snapshot left %+v", after)
 	}
 }
@@ -216,6 +224,10 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.updateKeys.Snapshot(); !reflect.DeepEqual(got, want.UpdateKeys) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.UpdateKeys)
 		}
+		if got := state.identity.Snapshot(); !reflect.DeepEqual(got, want.Identity) {
+			t.Errorf("from the %s: %+v, want %+v", from, got, want.Identity)
+		}
+		checkStoredSession(t, from, state.identity)
 	}
 }
 
@@ -223,7 +235,7 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	t.Helper()
 	const value = "cadastre_STOREDTOKENSTOREDTOKENST"
 	expiry := time.Date(2027, 1, 30, 23, 0, 0, 500_000_000, time.UTC)
-	if got, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || got.Role != tokens.ReadOnly {
+	if got, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || got.Role != access.ReadOnly {
 		t.Errorf("from the %s, the token gives %+v, %v", from, got, ok)
 	}
 	if _, ok := store.Authenticate(value, expiry); ok {
@@ -328,5 +340,49 @@ func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 		if got := state.tokens.Tokens(); len(got) != wantTokens {
 			t.Errorf("%s: %d tokens, want %d: %+v", file, len(got), wantTokens, got)
 		}
+		if got := state.identity.Snapshot(); got.Provider != nil || len(got.Sessions) != 0 {
+			t.Errorf("%s: there is an identity provider or a session: %+v", file, got)
+		}
+	}
+}
+
+func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
+	t.Parallel()
+	store := newState().identity
+	provider := identity.Provider{Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{"a"}}
+	if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+	const oldest = 4
+	for i := range 11 {
+		hours := i + 2
+		if i == oldest {
+			hours = 1
+		}
+		value := fmt.Sprint(i)
+		if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
+			ID: value, Issuer: provider.Issuer, ClientID: provider.ClientID, Subject: "u1", Groups: []string{"a"},
+			ExpiresAt: now.Add(time.Duration(hours) * time.Hour), Hash: access.Hash(value),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 11 {
+		if _, _, ok := store.Authenticate(fmt.Sprint(i), now); ok != (i != oldest) {
+			t.Errorf("session %d works: %v", i, ok)
+		}
+	}
+}
+
+func checkStoredSession(t *testing.T, from string, store identity.Reader) {
+	t.Helper()
+	const value = "cadastre_session_STOREDSESSIONSTOREDSESSI"
+	expiry := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+	if got, role, ok := store.Authenticate(value, expiry.Add(-time.Nanosecond)); !ok || role != access.ReadOnly || got.Subject != "u1" {
+		t.Errorf("from the %s, the session gives %+v, %s, %v", from, got, role, ok)
+	}
+	if _, _, ok := store.Authenticate(value, expiry); ok {
+		t.Errorf("from the %s, the session works after its expiry", from)
 	}
 }

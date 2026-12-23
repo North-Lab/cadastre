@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/identity"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -29,12 +30,14 @@ type replicatedState struct {
 	tokens     *tokens.Store
 	updateKeys *updatekeys.Store
 	log        *slog.Logger
+	identity   *identity.Store
 	fault      atomic.Pointer[error]
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
 	return &replicatedState{
-		zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), log: log,
+		zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(),
+		updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), log: log,
 	}
 }
 
@@ -56,6 +59,8 @@ type logEntry struct {
 	Tokens     *tokens.Change     `json:"api_tokens,omitempty"`
 	UpdateKeys *updatekeys.Change `json:"update_keys,omitempty"`
 	Update     *signedUpdate      `json:"update,omitempty"`
+
+	Identity *identity.Change `json:"identity,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -69,6 +74,8 @@ type snapshot struct {
 	Settings   settings.Snapshot   `json:"settings"`
 	Tokens     tokens.Snapshot     `json:"api_tokens"`
 	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
+
+	Identity identity.Snapshot `json:"identity,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -118,6 +125,8 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 		return s.applyToUpdateKeys(entry.Writer, *entry.UpdateKeys)
 	case entry.Update != nil:
 		return s.applyUpdate(*entry.Update)
+	case entry.Identity != nil:
+		return s.identity.Apply(entry.Writer, *entry.Identity)
 	default:
 		return nil, errors.New("unknown kind of change")
 	}
@@ -135,6 +144,7 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 		return applied, err
 	}
 	s.renameOwner(before.Identity(), applied.Token.Identity())
+
 	renamed, err := s.tokens.Token(applied.Token.ID)
 	applied.Token = &renamed
 	return applied, err
@@ -145,6 +155,7 @@ func (s *replicatedState) renameOwner(from, to owners.Owner) {
 	s.settings.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
 	s.updateKeys.RenameOwner(from, to)
+	s.identity.RenameOwner(from, to)
 }
 
 // applyToUpdateKeys lets a key that gets another name keep what it owns.
@@ -190,7 +201,7 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 }
 
 func (s *replicatedState) held() snapshot {
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.updateKeys.Snapshot()}
+	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot()}
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -205,13 +216,15 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
-	if err := errors.Join(zonesErr, settingsErr, tokensErr, updateKeysErr); err != nil {
+	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
+	if err := errors.Join(zonesErr, settingsErr, tokensErr, updateKeysErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
 	replaceTokens()
 	replaceUpdateKeys()
+	replaceIdentity()
 	s.fault.Store(nil)
 	return nil
 }

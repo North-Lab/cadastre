@@ -15,6 +15,7 @@ const (
 	EmergencyAdmin Kind = "emergency-admin"
 	APIToken       Kind = "api-token"
 	UpdateKey      Kind = "update-key"
+	Person         Kind = "person"
 )
 
 // Owner is stored with every object, and with every change as its writer. The
@@ -22,6 +23,13 @@ const (
 type Owner struct {
 	Kind Kind   `json:"kind"`
 	Name string `json:"name"`
+}
+
+// OfPerson names someone by the issuer of their identity provider and its stable
+// subject for them. An issuer cannot have a "#", so the first one ends it, and no
+// two people have the same name.
+func OfPerson(issuer, subject string) Owner {
+	return Owner{Kind: Person, Name: issuer + "#" + subject}
 }
 
 func (o Owner) String() string {
