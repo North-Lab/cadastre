@@ -1,6 +1,9 @@
 package fuzztest_test
 
 import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"runtime"
@@ -40,6 +43,23 @@ func TestOnlyErrorsAreReportedAndOnlyOnce(t *testing.T) {
 	case <-errors.Logged:
 		t.Error("an error that was reported is still announced")
 	default:
+	}
+}
+
+func TestPanicInARequestOverHTTPIsReported(t *testing.T) {
+	t.Parallel()
+	errors := fuzztest.NewErrors()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("a mistake") }))
+	server.Config.ErrorLog = slog.NewLogLogger(errors.Log().Handler(), slog.LevelInfo)
+	server.Start()
+	defer server.Close()
+	if response, err := server.Client().Get(server.URL); err == nil {
+		response.Body.Close()
+		t.Fatal("the request was answered")
+	}
+	var got report
+	if errors.Check(&got); got.failures != 1 {
+		t.Errorf("%d failures after a panic", got.failures)
 	}
 }
 
