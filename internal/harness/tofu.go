@@ -25,12 +25,12 @@ func pluginDir(namespace, name, version string) string {
 	return filepath.Join(".terraform.d", "plugins", "registry.opentofu.org", namespace, name, version, runtime.GOOS+"_"+runtime.GOARCH)
 }
 
-// cadastreHome is a home directory with only the provider installed in it.
+// cadastreHome is a home directory with only Cadastre's provider installed in it.
 var cadastreHome = sync.OnceValues(func() (string, error) {
 	home := filepath.Join(filepath.Dir(binaryPath), "home")
 	target := filepath.Join(home, pluginDir("north-lab", "cadastre", "0.1.0"), "terraform-provider-cadastre")
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", target, providerPackage).CombinedOutput(); err != nil {
-		return "", errors.New("building the provider: " + err.Error() + "\n" + string(out))
+		return "", errors.New("building Cadastre's provider: " + err.Error() + "\n" + string(out))
 	}
 	return home, nil
 })
@@ -43,12 +43,26 @@ type Tofu struct {
 	env []string
 }
 
-const requiredProviders = `terraform {
+const cadastreSettings = `terraform {
   required_providers {
     cadastre = {
       source = "north-lab/cadastre"
     }
   }
+}
+`
+
+const hashicorpDNSSettings = `terraform {
+  required_providers {
+    dns = {
+      source  = "hashicorp/dns"
+      version = "` + hashicorpDNSVersion + `"
+    }
+  }
+}
+
+provider "dns" {
+  update {}
 }
 `
 
@@ -60,7 +74,7 @@ func NewTofu(t testing.TB, node *Node) *Tofu {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newTofu(t, home, requiredProviders,
+	return newTofu(t, home, cadastreSettings,
 		"CADASTRE_URL="+node.URL(),
 		"CADASTRE_PASSWORD="+AdminPassword,
 		"CADASTRE_CA_CERTIFICATE_FILE="+node.Config.Path("tls.crt"),
@@ -75,19 +89,7 @@ func NewHashicorpDNSTofu(t testing.TB, node *Node, keyName, secret string) *Tofu
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newTofu(t, home, `terraform {
-  required_providers {
-    dns = {
-      source  = "hashicorp/dns"
-      version = "`+hashicorpDNSVersion+`"
-    }
-  }
-}
-
-provider "dns" {
-  update {}
-}
-`,
+	w := newTofu(t, home, hashicorpDNSSettings,
 		"DNS_UPDATE_KEYNAME="+keyName+".",
 		"DNS_UPDATE_KEYALGORITHM=hmac-sha256",
 		"DNS_UPDATE_KEYSECRET="+secret,

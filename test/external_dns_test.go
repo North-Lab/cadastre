@@ -10,6 +10,14 @@ import (
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
+func startWithExternalDNS(t *testing.T) (*harness.Node, client.Zone, *harness.Kubernetes, *harness.ExternalDNS) {
+	t.Helper()
+	node := harness.Start(t, harness.NewConfig(t))
+	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	return node, zone, kubernetes, externalDNS
+}
+
 // newKubernetesAndExternalDNS gives the zone home.example to an external-dns.
 func newKubernetesAndExternalDNS(t *testing.T, node *harness.Node) (*harness.Kubernetes, *harness.ExternalDNS) {
 	t.Helper()
@@ -36,8 +44,8 @@ func newExternalDNS(t *testing.T, node *harness.Node, kubernetes *harness.Kubern
 // external-dns remembers that it made it. That one always has the minimum TTL.
 func ownedByExternalDNS(host string, ttl int, address string) []string {
 	return []string{
-		fmt.Sprintf("%s %d A %s by external-dns", host, ttl, address),
-		fmt.Sprintf(`_extdns.a-%s 300 TXT "heritage=external-dns,external-dns/owner=k8s-lan,external-dns/resource=httproute/apps/%[1]s" by external-dns`, host),
+		fmt.Sprintf("%s. %d A %s by external-dns", host, ttl, address),
+		fmt.Sprintf(`_extdns.a-%s. 300 TXT "heritage=external-dns,external-dns/owner=k8s-lan,external-dns/resource=httproute/apps/%[1]s" by external-dns`, host),
 	}
 }
 
@@ -52,9 +60,7 @@ func requireNothingToSync(t *testing.T, what string, externalDNS *harness.Extern
 
 func TestExternalDNSKeepsRecordSetsInStepWithRoutes(t *testing.T) {
 	t.Parallel()
-	node := harness.Start(t, harness.NewConfig(t))
-	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
-	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	node, zone, kubernetes, externalDNS := startWithExternalDNS(t)
 	const roms, books = "roms.home.example", "books.home.example"
 
 	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms}, harness.HTTPRoute{Host: books, TTL: "600"},
@@ -81,13 +87,13 @@ func TestExternalDNSKeepsRecordSetsInStepWithRoutes(t *testing.T) {
 // to the minimum, so each run sends the record set again.
 func TestExternalDNSRepeatsATTLBelowItsMinimumWithoutAChange(t *testing.T) {
 	t.Parallel()
-	node := harness.Start(t, harness.NewConfig(t))
-	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
-	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	node, zone, kubernetes, externalDNS := startWithExternalDNS(t)
 	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: "roms.home.example", TTL: "60"})
 	externalDNS.MustSync()
 	before := serial(t, node, zone.Id)
-	externalDNS.MustSync()
+	if log, sent := externalDNS.MustSync(), "Adding RR: roms.home.example 300 A 192.0.2.100"; !strings.Contains(log, sent) {
+		t.Errorf("the second run did not log %q: %s", sent, log)
+	}
 	requireRecordSets(t, "after two runs", node, zone.Id, ownedByExternalDNS("roms.home.example", 300, "192.0.2.100")...)
 	if after := serial(t, node, zone.Id); after != before {
 		t.Errorf("the second run raised the serial number from %d to %d", before, after)
@@ -96,9 +102,7 @@ func TestExternalDNSRepeatsATTLBelowItsMinimumWithoutAChange(t *testing.T) {
 
 func TestExternalDNSNeedsSeveralUpdatesForManyRoutes(t *testing.T) {
 	t.Parallel()
-	node := harness.Start(t, harness.NewConfig(t))
-	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
-	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
+	node, zone, kubernetes, externalDNS := startWithExternalDNS(t)
 	var routes []harness.HTTPRoute
 	var want []string
 	for i := range 60 {
@@ -112,40 +116,77 @@ func TestExternalDNSNeedsSeveralUpdatesForManyRoutes(t *testing.T) {
 	requireNothingToSync(t, "after the first run", externalDNS)
 }
 
-func TestExternalDNSAndHashicorpDNSShareAZone(t *testing.T) {
-	t.Parallel()
+// sharedZone is the zone home.example with record sets of both tools.
+type sharedZone struct {
+	node       *harness.Node
+	id         string
+	tofu       *harness.Tofu
+	kubernetes *harness.Kubernetes
+	content    []string
+}
+
+const sharedRoms = "roms.home.example"
+
+func startWithBothTools(t *testing.T) sharedZone {
+	t.Helper()
 	node, zone, tofu := startWithHashicorpDNS(t)
 	kubernetes, externalDNS := newKubernetesAndExternalDNS(t, node)
-	const roms = "roms.home.example"
-
 	tofu.Write(labRecords)
 	tofu.Apply()
-	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms}, harness.HTTPRoute{Host: "id.home.example"})
+	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: sharedRoms}, harness.HTTPRoute{Host: "id.home.example"})
 	externalDNS.MustSync()
-	both := append(ownedByExternalDNS(roms, 300, "192.0.2.100"),
-		"id.home.example 3600 A 192.0.2.30 by tofu",
-		"*.int.home.example 300 A 192.0.2.50 by tofu",
-		"apprise.int.home.example 300 A 192.0.2.30 by tofu",
-	)
-	requireRecordSets(t, "after both tools", node, zone.Id, both...)
-	tofu.RequireEmptyPlan()
+	shared := sharedZone{node, zone.Id, tofu, kubernetes, append(ownedByExternalDNS(sharedRoms, 300, "192.0.2.100"),
+		"id.home.example. 3600 A 192.0.2.30 by tofu",
+		"*.int.home.example. 300 A 192.0.2.50 by tofu",
+		"apprise.int.home.example. 300 A 192.0.2.30 by tofu",
+	)}
+	shared.requireUnchanged(t, "after both tools")
+	return shared
+}
 
+func (s sharedZone) requireUnchanged(t *testing.T, what string) {
+	t.Helper()
+	requireRecordSets(t, what, s.node, s.id, s.content...)
+}
+
+func TestExternalDNSAndHashicorpDNSShareAZone(t *testing.T) {
+	t.Parallel()
+	shared := startWithBothTools(t)
+	shared.tofu.RequireEmptyPlan()
+}
+
+func TestExternalDNSCannotChangeWhatHashicorpDNSOwns(t *testing.T) {
+	t.Parallel()
+	shared := startWithBothTools(t)
 	// Without its registry, external-dns takes every record set for its own.
-	unregistered := newExternalDNS(t, node, kubernetes, "noop")
-	requireRefused := func(attempt, removed string) {
+	unregistered := newExternalDNS(t, shared.node, shared.kubernetes, "noop")
+	requireRefused := func(attempt, sent string) {
 		t.Helper()
 		log := unregistered.Sync().Stderr
-		if !strings.Contains(log, removed) || !strings.Contains(log, "REFUSED") {
+		if !strings.Contains(log, sent) || !strings.Contains(log, "REFUSED") {
 			t.Errorf("external-dns did not try %s, or was not refused: %s", attempt, log)
 		}
-		requireRecordSets(t, "after external-dns tried "+attempt, node, zone.Id, both...)
+		shared.requireUnchanged(t, "after external-dns tried "+attempt)
 	}
 	requireRefused("to change a record set of tofu", "Adding RR: id.home.example 300 A 192.0.2.100")
-	kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: roms})
+	shared.kubernetes.Set("192.0.2.100", harness.HTTPRoute{Host: sharedRoms})
 	requireRefused("to delete a record set of tofu", "Removing RR: id.home.example 3600 A 192.0.2.30")
-	node.RequireLogged(`belongs to the update key \"tofu\"`)
+	shared.node.RequireLogged(`belongs to the update key \"tofu\"`)
+}
 
-	tofu.Write(labRecords + `
+func TestHashicorpDNSCannotChangeWhatExternalDNSOwns(t *testing.T) {
+	t.Parallel()
+	shared := startWithBothTools(t)
+	const address = "dns_a_record_set.roms"
+	requireRefused := func(attempt, action string) {
+		t.Helper()
+		requirePlan(t, shared.tofu, map[string]string{address: action})
+		if errs := shared.tofu.Refused("apply", "-auto-approve"); !strings.Contains(errs[0].Summary, "REFUSED") {
+			t.Errorf("the error when tofu tried %s is %+v", attempt, errs)
+		}
+		shared.requireUnchanged(t, "after tofu tried "+attempt)
+	}
+	shared.tofu.Write(labRecords + `
 resource "dns_a_record_set" "roms" {
   zone      = "home.example."
   name      = "roms"
@@ -153,14 +194,10 @@ resource "dns_a_record_set" "roms" {
   ttl       = 300
 }
 `)
-	if errs := tofu.Refused("apply", "-auto-approve"); !strings.Contains(errs[0].Summary, "REFUSED") {
-		t.Errorf("the error is %+v", errs)
-	}
-	node.RequireLogged(`belongs to the update key \"external-dns\"`)
-	tofu.MustRun("import", "dns_a_record_set.roms", roms+".")
-	tofu.Write(labRecords)
-	if errs := tofu.Refused("apply", "-auto-approve"); !strings.Contains(errs[0].Summary, "REFUSED") {
-		t.Errorf("the error for a deletion is %+v", errs)
-	}
-	requireRecordSets(t, "after tofu tried to change and delete a record set of external-dns", node, zone.Id, both...)
+	requireRefused("to create a record set of external-dns", "create")
+	shared.tofu.MustRun("import", address, sharedRoms+".")
+	requireRefused("to change a record set of external-dns", "update")
+	shared.tofu.Write(labRecords)
+	requireRefused("to delete a record set of external-dns", "delete")
+	shared.node.RequireLogged(`belongs to the update key \"external-dns\"`)
 }

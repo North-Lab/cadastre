@@ -2,38 +2,36 @@ package harness
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
-// The versions that homelab-redux uses. The Go checksum database makes each one
-// stand for one source. The provider's module has no /v3 in its path, so Go knows
-// v3.6.2 only by its commit.
-const (
-	hashicorpDNSVersion = "3.6.2"
-	hashicorpDNSModule  = "github.com/hashicorp/terraform-provider-dns@v1.0.1-0.20260911123326-9b95397d92a2"
-	externalDNSModule   = "sigs.k8s.io/external-dns@v0.24.0"
-)
+// hashicorpDNSVersion is the release whose commit released/go.mod names.
+const hashicorpDNSVersion = "3.6.2"
 
 var hashicorpDNSHome = sync.OnceValues(func() (string, error) {
 	home := filepath.Join(filepath.Dir(binaryPath), "hashicorp-home")
-	return home, buildReleased(hashicorpDNSModule, filepath.Join(home, pluginDir("hashicorp", "dns", hashicorpDNSVersion)))
+	target := filepath.Join(home, pluginDir("hashicorp", "dns", hashicorpDNSVersion), "terraform-provider-dns")
+	return home, buildReleased("github.com/hashicorp/terraform-provider-dns", target)
 })
 
 var externalDNSPath = sync.OnceValues(func() (string, error) {
-	dir := filepath.Dir(binaryPath)
-	return filepath.Join(dir, "external-dns"), buildReleased(externalDNSModule, dir)
+	target := filepath.Join(filepath.Dir(binaryPath), "external-dns")
+	return target, buildReleased("sigs.k8s.io/external-dns", target)
 })
 
-// buildReleased puts the program of a released module in the directory, built
-// with the dependencies that the release chose and not with ours.
-func buildReleased(module, dir string) error {
-	build := exec.Command("go", "install", module)
-	build.Env = append(os.Environ(), "GOBIN="+dir)
-	if out, err := build.CombinedOutput(); err != nil {
-		return fmt.Errorf("building %s: %w\n%s", module, err, out)
+// buildReleased builds a tool of the module in released. The two tools share its
+// dependencies, so the provider gets a few in newer versions than its release has.
+func buildReleased(program, target string) error {
+	root, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	if err != nil {
+		return fmt.Errorf("finding the module's directory: %w", err)
+	}
+	module := filepath.Join(strings.TrimSpace(string(root)), "internal", "harness", "released")
+	if out, err := exec.Command("go", "build", "-C", module, "-buildvcs=false", "-o", target, program).CombinedOutput(); err != nil {
+		return fmt.Errorf("building %s: %w\n%s", program, err, out)
 	}
 	return nil
 }

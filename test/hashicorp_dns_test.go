@@ -57,9 +57,9 @@ func TestHashicorpDNSManagesRecordSets(t *testing.T) {
 	tofu.Write(labRecords)
 	tofu.Apply()
 	requireRecordSets(t, "after the first apply", node, zone.Id,
-		"id.home.example 3600 A 192.0.2.30 by tofu",
-		"*.int.home.example 300 A 192.0.2.50 by tofu",
-		"apprise.int.home.example 300 A 192.0.2.30 by tofu",
+		"id.home.example. 3600 A 192.0.2.30 by tofu",
+		"*.int.home.example. 300 A 192.0.2.50 by tofu",
+		"apprise.int.home.example. 300 A 192.0.2.30 by tofu",
 	)
 	requireResolves(t, node, "grafana.int.home.example.", "grafana.int.home.example. 300 A 192.0.2.50")
 	requireResolves(t, node, "apprise.int.home.example.", "apprise.int.home.example. 300 A 192.0.2.30")
@@ -71,9 +71,9 @@ func TestHashicorpDNSManagesRecordSets(t *testing.T) {
 	requirePlan(t, tofu, map[string]string{"dns_a_record_set.id": "delete create", "dns_a_record_set.int_wildcard": "update"})
 	tofu.Apply()
 	requireRecordSets(t, "after a new TTL and other addresses", node, zone.Id,
-		"id.home.example 600 A 192.0.2.30 by tofu",
-		"*.int.home.example 300 A 192.0.2.51, 192.0.2.52 by tofu",
-		"apprise.int.home.example 300 A 192.0.2.30 by tofu",
+		"id.home.example. 600 A 192.0.2.30 by tofu",
+		"*.int.home.example. 300 A 192.0.2.51,192.0.2.52 by tofu",
+		"apprise.int.home.example. 300 A 192.0.2.30 by tofu",
 	)
 
 	tofu.MustRun("destroy", "-auto-approve")

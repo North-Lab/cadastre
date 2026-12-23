@@ -1,7 +1,6 @@
 package test
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,14 +8,14 @@ import (
 	"github.com/North-Lab/cadastre/internal/harness"
 )
 
-// requireRecordSets compares a whole zone with record sets written as
-// "NAME TTL TYPE VALUE, VALUE by OWNER".
+// requireRecordSets compares a whole zone with lines of recordSetLine, each
+// followed by "by OWNER".
 func requireRecordSets(t *testing.T, what string, node *harness.Node, zoneID string, want ...string) {
 	t.Helper()
 	got := []string{}
 	for _, set := range listRecordSets(t, node, zoneID) {
 		slices.Sort(set.Values)
-		got = append(got, fmt.Sprintf("%s %d %s %s by %s", strings.TrimSuffix(set.Name, "."), set.Ttl, set.Type, strings.Join(set.Values, ", "), set.Owner.Name))
+		got = append(got, recordSetLine(set)+" by "+set.Owner.Name)
 	}
 	slices.Sort(got)
 	slices.Sort(want)
