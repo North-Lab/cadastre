@@ -18,6 +18,10 @@ _Avoid_: group, pool
 Everything every **Node** must agree on: zones, record sets, settings, credentials, the **Roster**, the **Cluster CA** and the **Audit history**.
 _Avoid_: database, config
 
+**Format**:
+The one number for the form of everything that **Nodes** share: the entries of the log, **Snapshots**, and requests between Nodes. The **Replicated state** has the one that the **Cluster** uses. A new one *starts* once, for the whole Cluster, when every Node on the **Roster** can read it.
+_Avoid_: data format, format number, schema version, protocol version
+
 **Quorum**:
 More than half of a **Cluster's** **Nodes** in contact with each other and able to take changes, which one with a full disk is not. Changes need it; answering queries does not.
 _Avoid_: majority

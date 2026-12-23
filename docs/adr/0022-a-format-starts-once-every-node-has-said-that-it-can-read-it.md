@@ -5,13 +5,15 @@ project: cadastre
 date: 2026-12-23
 status: proposed
 tags: [clustering, raft, upgrades, storage]
-related: ["#2", "#25", "#65", "#23", "#24", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca"]
+related: ["#2", "#25", "#65", "#23", "#24", "#74", "cadastre/adr/0002-embedded-raft-and-a-cluster-of-one", "cadastre/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca", "cadastre/adr/0023-a-node-without-quorum-answers-from-its-last-known-state", "cadastre/adr/0025-a-snapshot-is-a-file-that-becomes-a-new-cluster"]
 supersedes: []
 ---
 
 # A format starts once every node has said that it can read it
 
 Joe upgrades a cluster node by node, and a node stops at an entry that it cannot read (ADR 0002). So nobody may write anything new until every node can read it. This is a proposal for #25. `model/Formats.tla` is a model of it, which TLC has checked (`model/README.md`).
+
+**#74 comes first.** The model joins and removes nodes with the repairs that #74 brings to `internal/cluster`. Without them Raft can have a node that the roster does not, and a start, which counts only the roster, would leave that node behind. So #25 is blocked by #74. The model leaves out a node that joins again with the same ID. The rule for that, the number from the roster, is argued below and not checked.
 
 **One number, the format, covers all that nodes share:** the entries of the log, the snapshots, and the requests between nodes. It rises by one when a version adds something that the one before cannot read. Most versions add nothing, and keep the number. The replicated state has the format that the cluster uses. Every node writes that one, however new its version is.
 
@@ -26,10 +28,10 @@ Joe upgrades a cluster node by node, and a node stops at an entry that it cannot
 ## How a format starts
 
 1. The leader sees that every node on the roster can read the next format, and that all of them have been reachable and ready for 10 minutes. The wait is not needed for safety. It leaves time to go back after the last node is upgraded.
-2. It writes a snapshot of the state to its `data_dir`. If that fails, it does not go on, and says why in the log.
+2. It writes a snapshot of the state to its `snapshots.directory`, as a requested one, which no schedule deletes. It never writes it to `data_dir`, which has to be empty to restore it (ADR 0025). If that fails, or the leader has no such directory, it does not start the format, and says why in its log and its status. The format then waits and nothing is lost, until the directory is there or a node that has one leads.
 3. It writes an entry that starts the format, with the name of that snapshot and its own ID.
 4. **Whether the format starts is decided when that entry is applied,** at its place in the log: only if the format is the next one, and every node on the roster at that place can read it. Otherwise the entry does nothing. So a node that joined or went back a moment earlier stops the start, and of two such entries only one counts. From then on, the log refuses a node that joins or starts with a version that cannot read the format.
-5. Each node that applies it also keeps a snapshot of that moment, before it applies anything later. If it cannot, it logs that, and the leader's is still there.
+5. Each node with a `snapshots.directory` that applies it also writes a snapshot of that moment there, before it applies anything later. If it cannot, it logs that, and the leader's is still there.
 
 The entries for joining, for what a node can read and for starting a format keep their form for ever, because a node of any version must be able to read them.
 
@@ -65,6 +67,7 @@ These rules were missing from the first draft, and TLC had a counterexample for 
 
 ## Consequences
 
+- A cluster where no node has a `snapshots.directory` never starts a new format, and its status says so.
 - One node that is off, or that only joined, holds up new formats for all. It has to come back or be removed.
 - The version that brings this is the one that every later one can count on, and has format 1. Versions from before it cannot be in a cluster with it.
 - #25 keeps data of every format as a test, because a version must read all formats up to its own.

@@ -19,7 +19,7 @@ go run ./internal/model -large           # the larger bounds
 
 It needs Java 11 or later. The first run downloads TLC 1.7.4 and checks its SHA-256. `-java` names another Java, and `-memory 12g` gives TLC more memory than 2 GB.
 
-Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones show a fault that `nodes.go` has, some of them with a part of the repair so that no other fault comes first. The ones that must pass have the whole repair, which the code does not have yet ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it.
+Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones show a fault that `nodes.go` has, some of them with a part of the repair so that no other fault comes first. `control` ones differ from a `broken` one only in the rule that it takes out, and pass. The others that must pass have the whole repair, which the code does not have yet ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it. One with `-large-` in its name runs only with `-large` or when it is named.
 
 ## Bounds
 
@@ -72,6 +72,7 @@ A **machine** is one data directory. Two machines can have the same node ID, whi
 | `GiveUp` | Any of these when the node does not lead any more |
 | `Accepts`, `Learn` | `Roster.Has` in `internal/link`, and `nodesChanged` |
 | `Replicate`, `Commit`, `Elect`, `StepDown` | `hashicorp/raft` |
+| `Stop`: `Crash`, `Lose` | A node stops, for a while or for good |
 
 | Rule | Says |
 |---|---|
@@ -80,13 +81,14 @@ A **machine** is one data directory. Two machines can have the same node ID, whi
 | `TokensWorkOnce`, `NumbersDiffer` | A join token lets in one node, and no two get the same number |
 | `RemovalEnds`, `JoinEnds` | What was interrupted can be finished or asked for again |
 | `LeaderReturns` | The cluster gets a leader again, unless too many voters are lost for good |
+| `NeverHopeless` | Where no node is lost for good, the three rules above have no excuse. They have one only if the newest log that is left has too few living voters |
 | `OneHistory` | Nodes agree on what is committed, so the picture of Raft is sound |
 
-The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted` and `CutFirst` switch rules on and off. The code has the first and `Unlisted`. The others are the repair.
+The constants `Lock`, `GuardRaft`, `GuardRoster`, `Unlisted`, `CutFirst` and `VoteLast` switch rules on and off. The code has the first and `Unlisted`. The others are the repair.
 
 **Left out:** what is in a token and when it expires, certificates, a node that moves to another address, snapshots, full disks (such a node is like one that does not run, and a leader that hands over is like one that loses its place), and `CreateJoinToken`, which is a change like any other. A removed machine never stops, which is worse than what happens. A change that would be refused when it is applied is not in the log at all, because it alters nothing. Two leaders that are both to go could pass the lead on for ever, so `Handovers` limits that. `Admit` waits until nobody asks for the removal of that ID any more. In the code, `RemoveNode` asks again for up to 20 seconds and knows only the ID, so it can remove a node that has joined again meanwhile. That breaks no rule, but nobody asked for it.
 
-**Not promised:** a node that gets a vote and is then lost for good can leave too few voters, as any lost voter can. With one or two nodes that stops all changes.
+**Not promised:** a node that gets a vote and is then lost for good can leave too few voters, as any lost voter can. With one or two nodes that stops all changes. `VoteLast` helps only while the others are enough: if one of them stops while the entry with the vote is under way, and the leader is then lost for good, the cluster can be stuck. TLC finds that with 2 nodes, 1 that joins, 1 crash and 1 loss.
 
 ## Formats
 
@@ -110,6 +112,8 @@ There are two versions. Version 1 knows format 1, and version 2 knows both. `Joi
 | `NobodyLeftBehind`, `GoingBackWorks` | A node that went back before the start becomes ready, and then no start leaves it behind |
 | `Starts` | The format starts once every node is upgraded and runs |
 
+`ReadyOnceSaid` and `NumberCounts` switch off what ADR 0022 says about when a node is ready and which of its messages count. `Formats-broken-ready` and `Formats-broken-number` show that each is needed.
+
 **Left out:** the snapshot before the start, the wait of 10 minutes, a node that joins again with the same ID, and formats after the second. So no version is ever too new, only too old.
 
 ## What is assumed of hashicorp/raft
@@ -131,7 +135,7 @@ Both models take the log and the election as given. A leader sends its whole log
 
 ## What it found
 
-The code breaks the rules in two ways, also after #23. The first four need **a leader that loses its place and gets it back while one of its removals or attendances is between two steps**. Its checks are then from before another leader's changes, and nothing notices. The last two need **a leader that stops leading just after it wrote a removal**, when only the removed node has got it.
+The code breaks the rules in three ways, also after #23. The first four need **a leader that loses its place and gets it back while one of its removals or attendances is between two steps**. Its checks are then from before another leader's changes, and nothing notices. The next two need **a leader that stops leading just after it wrote a removal**, when only the removed node has got it. The last one needs **a leader that is lost for good just after it gave a node its vote**.
 
 | Configuration | What happens |
 |---|---|
@@ -141,11 +145,13 @@ The code breaks the rules in two ways, also after #23. The first four need **a l
 | `Nodes-found-strike` | With `GuardRaft` alone, an old removal still takes a node off the roster that has joined again |
 | `Nodes-found-last-word` | Only the removed node has the entry that removes it. It refuses its vote to the others, whose logs are older, and does not stand for election. Without its vote, two of four nodes are too few once the leader is lost for good |
 | `Nodes-found-behind` | The same with three nodes, all of them alive. The one that is behind refuses its vote to the old leader, because it does not know yet that this one has a vote. The removed node refuses its own to the one that is behind |
+| `Nodes-found-vote` | Only the node that gets a vote has the entry with it. The others refuse it their votes, because they do not know of its vote, and it refuses them its own, because their logs are older. Two of three nodes are alive and can never elect a leader |
 
 The repair that the other configurations have is not in the code yet:
 
 - **`GuardRaft`:** before its checks, a removal or attendance writes Raft's servers once more, unchanged, with `AddVoter` for the leader itself. It passes the index of that entry as `prevIndex` to the change that follows. Any other change in between has then moved the index, and Raft refuses.
 - **`GuardRoster`:** the entry that takes a node off the roster has the term of the checks. Applying it does nothing if the entry's own term in the log is another one.
 - **`CutFirst`:** the leader's link refuses Raft to a node before `RemoveServer`, and allows it again if the removal fails. The removed node then never gets the entry.
+- **`VoteLast`:** the leader sends nothing to a node whose vote is not committed yet, as long as it reaches enough of the others to commit it. So those know of the vote first. This depends on what is committed and not on what the leader is doing, so it also holds for one that lost its place and leads again. Raft tells the state machine each list of servers that is committed (`ConfigurationStore`), and `GetConfiguration` returns the latest.
 
 Once the code has the repair, rename the `found` configurations to `broken`. They then show what each part is for, as `Nodes-broken-unlisted` does.
