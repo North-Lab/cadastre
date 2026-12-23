@@ -52,3 +52,16 @@ func findRecordSet(ctx context.Context, api *client.Client, zoneID, name, record
 	}
 	return list.RecordSets[i], nil
 }
+
+// findByIDOrName looks for an ID first. kind names the objects in the error.
+func findByIDOrName[T any](all []T, kind, text string, keys func(T) (id, name string)) (T, error) {
+	i := slices.IndexFunc(all, func(one T) bool { id, _ := keys(one); return id == text })
+	if i < 0 {
+		i = slices.IndexFunc(all, func(one T) bool { _, name := keys(one); return name == text })
+	}
+	if i < 0 {
+		var none T
+		return none, fmt.Errorf("there is no %s with the name or ID %q", kind, text)
+	}
+	return all[i], nil
+}

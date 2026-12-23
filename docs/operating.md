@@ -265,7 +265,7 @@ A public "does not exist" comes with the public zone's SOA, and one from your zo
 
 ## Owners
 
-Whoever creates a zone, a record set, an upstream, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
+Whoever creates a zone, a record set, an upstream, a network, a client group, a filtering policy, an API token or the identity provider owns it, and every read shows that in `owner`. Several tools can therefore share a zone: anyone with the admin role can add record sets to it, and nobody can change another's by accident.
 
 | `kind` | `name` | Who it is |
 |---|---|---|
@@ -279,11 +279,13 @@ A change or deletion by anyone else is refused with 409, and the message names t
 curl --user admin -X POST $api/zones/ZONE_ID/record-sets/RECORD_SET_ID/takeover
 ```
 
-`/takeover` after the address of a zone, an upstream, a token or the identity provider does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
+`/takeover` after the address of any other object does the same for it. Taking a zone over leaves the record sets in it to their owners. A script can recognise a refusal that a takeover solves by its `type`, which is `urn:cadastre:problem:not-owner`.
 
 A zone that holds record sets of others is not deleted, unless its owner adds `?force=true` to the `DELETE` request. That deletes them too. The refusal without it has the `type` `urn:cadastre:problem:zone-holds-others`.
 
 **[Client access](#choose-who-may-ask)** belongs to whoever sets it, and its takeover is at `/v1/client-access/takeover`. The list that applies at first has no owner, so anyone with the admin role can replace it.
+
+**The [default filtering policy](#filter-by-client-group)** works the same way, with its takeover at `/v1/default-filtering-policy/takeover`. While there is none, anyone with the admin role can set it.
 
 **Objects from an older version** of Cadastre, which recorded no owners, have no `owner`. Take each one over before you change it. [Generated record sets](#create-reverse-records) have none either, and cannot be taken over.
 
@@ -328,9 +330,44 @@ curl --user admin -X PUT --json '{"allowed_ranges": ["192.168.0.0/16", "127.0.0.
 
 Devices often ask over IPv6 from a public address. If yours do, add your network's prefix. `DELETE` on the same address brings the first list back.
 
+## Filter by client group
+
+A filtering policy says which names to block, a client group says who gets that policy, and a network is an address range with a name, which groups can use:
+
+```sh
+curl --user admin --json '{"name": "lan", "address_range": "192.168.1.0/24"}' $api/networks
+curl --user admin --json '{"name": "family", "block": ["ads.example.net"], "allow": ["good.ads.example.net"]}' $api/filtering-policies
+curl --user admin --json '{"name": "everyone", "network_ids": ["NETWORK_ID"], "filtering_policy_id": "POLICY_ID"}' $api/client-groups
+curl --user admin --json '{"name": "workstation", "address_ranges": ["192.168.1.20/32"]}' $api/client-groups
+```
+
+Here everyone on the network has the policy `family`, except the workstation, for which nothing is filtered.
+
+**Which group.** A group has the clients of its networks and of its own `address_ranges`. A client in several groups gets the one with the most specific range, so `192.168.1.20/32` wins over `192.168.1.0/24`. Two groups cannot have the same range: a change that would do that is refused with 409. To move a range to another group, take it out of the first one before you add it to the other. A device that also asks over IPv6 needs its IPv6 range in the same group.
+
+**No group.** A group without a `filtering_policy_id` is never filtered. Neither are clients in no group, until you set a default policy for them:
+
+```sh
+curl --user admin -X PUT --json '{"filtering_policy_id": "POLICY_ID"}' $api/default-filtering-policy
+```
+
+`DELETE` on the same address removes the default again.
+
+**Entries.** Each entry in `block` and `allow` covers a domain and everything below it, so write `example.com` and not `*.example.com`. An allow entry always wins, even over a more specific block entry. The entry `.` covers every name, so a policy that blocks it lets through only what it allows.
+
+**CNAMEs.** When the name asked for has no entry, every CNAME target in the upstream's answer is checked too, and a blocked one blocks the whole answer. Allowing the name asked for also allows whatever its CNAMEs lead to. Allowing a target allows only that target, so a blocked one behind it still blocks the answer.
+
+**The answer** for a blocked name is `0.0.0.0` for `A`, `::` for `AAAA`, and "no data" for other types. With `"blocked_answer": "nxdomain"` in the policy, the name does not exist instead. When your zones or the policy's allow entries have names below the blocked one, it answers "no data" even then, because "does not exist" would deny those too. Clients may remember that a name is blocked for 10 seconds, so a new allow entry works almost at once. A new block entry works when the client forgets the public answer.
+
+**Your own zones are never filtered**, and neither is what a CNAME in them leads to. A name that falls through [an overlay zone](#override-part-of-a-public-domain) is filtered like any public name.
+
+**In use.** A network that a group has cannot be deleted, and neither can a policy that a group has or that is the default. Networks, groups, policies and the default each have [an owner](#owners).
+
+**Tailscale.** A subnet router forwards queries from the tailnet with its own LAN address, unless you turned that off (`--snat-subnet-routes=false`). Cadastre then sees all those devices as that one address: they share the policy of the router's group, and no group can tell them apart. Clients that reach a node over the tailnet directly, because the node runs Tailscale itself, keep their own addresses from `100.64.0.0/10`, and can have groups of their own.
+
 ## Use OpenTofu
 
-The provider manages zones, record sets, upstreams, client access, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
+The provider manages zones, record sets, upstreams, client access, networks, client groups, filtering policies, API tokens and the identity provider. It is in no registry yet, so build it and put it where OpenTofu looks for local providers. The version directory can have any version number:
 
 ```sh
 dir=~/.terraform.d/plugins/registry.opentofu.org/north-lab/cadastre/0.1.0/$(go env GOOS)_$(go env GOARCH)
@@ -442,6 +479,45 @@ resource "cadastre_client_access" "lab" {
 
 There is only one client access, so use one block for it. Deleting that block brings the first list back.
 
+**[Filtering](#filter-by-client-group)** has four resources. The order of `network_ids`, `address_ranges`, `block` and `allow` has no meaning, and each is empty unless you set it. `blocked_answer` is `zero-address` unless you set it:
+
+```hcl
+resource "cadastre_network" "lan" {
+  name          = "lan"
+  address_range = "192.168.1.0/24"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cadastre_filtering_policy" "family" {
+  name           = "family"
+  block          = ["ads.example.net"]
+  allow          = ["good.ads.example.net"]
+  blocked_answer = "nxdomain"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cadastre_client_group" "everyone" {
+  name                = "everyone"
+  network_ids         = [cadastre_network.lan.id]
+  address_ranges      = ["2001:db8:1::/64"]
+  filtering_policy_id = cadastre_filtering_policy.family.id
+}
+
+resource "cadastre_default_filtering_policy" "this" {
+  filtering_policy_id = cadastre_filtering_policy.family.id
+}
+```
+
+There is only one default policy, so use one block for it. Deleting that block leaves clients in no group unfiltered.
+
+`create_before_destroy` lets one apply take a network or a policy out of a group and delete it. Without it, OpenTofu deletes first, which is refused while the group has it. To move a range from one group to another, apply its removal first, because OpenTofu may otherwise change the other group first, which is refused.
+
 **API tokens** take `name`, `role` and `expires_at`, all required, and give the secret as `value`:
 
 ```hcl
@@ -491,14 +567,18 @@ tofu import cadastre_zone.home home.example
 tofu import cadastre_record_set.www 'home.example www.home.example A'
 tofu import cadastre_upstream.quad9 1-quad9
 tofu import cadastre_client_access.lab client-access
+tofu import cadastre_network.lan lan
+tofu import cadastre_client_group.everyone everyone
+tofu import cadastre_filtering_policy.family family
+tofu import cadastre_default_filtering_policy.this default-filtering-policy
 tofu import cadastre_api_token.dashboard dashboard
 tofu import cadastre_identity_provider.pocket_id identity-provider
 ```
 
-An ID works in place of the name of a zone, upstream or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
+An ID works in place of the name of a zone, upstream, network, client group, filtering policy or token, and a record set's ID in place of its name and type. An imported token has no `value`. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too. It writes both forms of the values, which the provider accepts while they agree: keep one of them.
 
 The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
-The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.
+The node logs JSON lines to standard error. `an upstream is out of use` gives the reason, such as a certificate that does not fit, and `an upstream is in use again` follows when it is back. `API listening` and `DNS listening` give each address. `node ready` says that the node has loaded its zones. Until then it leaves DNS queries waiting, and answers 503 to API requests that use a token or a session, or are about zones, upstreams, client access, filtering, tokens or logins. `a login could not be checked` says why the node could not use the identity provider. `a DNS response could not be packed` names a question that got SERVFAIL, usually because its answer is larger than a DNS message can be. `the replicated state stopped` means that the node met a change it cannot read, usually from a newer version of Cadastre. It does not start with such a change in `data_dir`: run the newer version.

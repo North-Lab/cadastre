@@ -71,7 +71,20 @@ func ask(t *testing.T, node *harness.Node, network string, q question) dnsmessag
 
 func exchange(t *testing.T, network, address string, packet []byte) []byte {
 	t.Helper()
-	connection, err := net.Dial(network, address)
+	return exchangeFrom(t, "", network, address, packet)
+}
+
+// exchangeFrom sends the packet from an address of this machine, or from any if it is empty.
+func exchangeFrom(t *testing.T, source, network, address string, packet []byte) []byte {
+	t.Helper()
+	var dialer net.Dialer
+	if from := net.ParseIP(source); from != nil {
+		dialer.LocalAddr = &net.UDPAddr{IP: from}
+		if network == "tcp" {
+			dialer.LocalAddr = &net.TCPAddr{IP: from}
+		}
+	}
+	connection, err := dialer.Dial(network, address)
 	if err != nil {
 		t.Fatal(err)
 	}

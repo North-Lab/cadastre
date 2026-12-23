@@ -149,7 +149,7 @@ A named set of clients, identified today by the **Networks** or address ranges t
 _Avoid_: tenant, device group
 
 **Filtering policy**:
-What a **Client group** is refused: its **Blocklists**, its own block and allow entries, and the answer given for a blocked name.
+What a **Client group** is refused, or the clients in none if it is the default one: its **Blocklists**, its own block and allow entries, and the answer given for a blocked name.
 _Avoid_: profile, ruleset
 
 **Blocklist**:
