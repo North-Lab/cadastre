@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 )
 
@@ -36,14 +37,19 @@ func Hash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Token is a token as it was written, with the hash of its value.
+// Token is a token as it was written, with the hash of its value and its owner.
 type Token struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Role      Role   `json:"role"`
-	ExpiresAt string `json:"expires_at"`
-	Hash      string `json:"hash,omitempty"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Role      Role         `json:"role"`
+	ExpiresAt string       `json:"expires_at"`
+	Hash      string       `json:"hash,omitempty"`
+	Owner     owners.Owner `json:"owner,omitzero"`
 }
+
+// Identity is the owner of what the token creates. It is the name and not the
+// ID, so that a new token of the same name owns what the old one made (ADR 0013).
+func (t Token) Identity() owners.Owner { return owners.Owner{Kind: owners.APIToken, Name: t.Name} }
 
 // Reader is a Store without the means to change it.
 type Reader interface {
@@ -132,7 +138,7 @@ func (s *Store) Snapshot() Snapshot {
 func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
-		if _, err := restored.Apply(Change{Operation: CreateToken, Token: &from}); err != nil {
+		if _, err := restored.Apply(from.Owner, Change{Operation: CreateToken, Token: &from}); err != nil {
 			return nil, fmt.Errorf("token %s: %w", from.ID, err)
 		}
 	}

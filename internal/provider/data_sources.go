@@ -4,11 +4,36 @@ import (
 	"context"
 	"errors"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/North-Lab/cadastre/internal/client"
 )
+
+var ownerTypes = map[string]attr.Type{"kind": types.StringType, "name": types.StringType}
+
+func ownerAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Computed:    true,
+		Description: "Who created the object or took it over, and so the only one who can change it. It is null for an object from before Cadastre recorded owners.",
+		Attributes: map[string]schema.Attribute{
+			"kind": schema.StringAttribute{Computed: true, Description: "What kind of owner it is, such as api-token or emergency-admin."},
+			"name": schema.StringAttribute{Computed: true, Description: "The owner's name, such as the name of the API token."},
+		},
+	}
+}
+
+func newOwner(owner *client.Owner) types.Object {
+	if owner == nil {
+		return types.ObjectNull(ownerTypes)
+	}
+	return types.ObjectValueMust(ownerTypes, map[string]attr.Value{
+		"kind": types.StringValue(owner.Kind), "name": types.StringValue(owner.Name),
+	})
+}
 
 type zoneData struct{ configured }
 
@@ -24,6 +49,7 @@ func (d *zoneData) Schema(_ context.Context, _ datasource.SchemaRequest, resp *d
 		Description: "Finds a zone by its name.",
 		Attributes: map[string]schema.Attribute{
 			"id":      schema.StringAttribute{Computed: true, Description: zoneIDText},
+			"owner":   ownerAttribute(),
 			"name":    schema.StringAttribute{Required: true, Description: "The full name of the zone, in any spelling."},
 			"overlay": schema.BoolAttribute{Computed: true, Description: overlayText},
 			"soa": schema.SingleNestedAttribute{
@@ -63,7 +89,7 @@ func (d *zoneData) Read(ctx context.Context, req datasource.ReadRequest, resp *d
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	found := newZoneModel(ctx, zone, &resp.Diagnostics)
+	found := zoneDataModel{newZoneModel(ctx, zone, &resp.Diagnostics), newOwner(zone.Owner)}
 	found.Name = name
 	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
 }
@@ -78,6 +104,7 @@ func (d *recordSetData) Schema(_ context.Context, _ datasource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		Description: "Finds a record set by its zone, name and type.",
 		Attributes: map[string]schema.Attribute{
+			"owner":   ownerAttribute(),
 			"id":      schema.StringAttribute{Computed: true, Description: recordSetIDText},
 			"zone_id": schema.StringAttribute{Required: true, Description: recordZoneText},
 			"name":    schema.StringAttribute{Required: true, Description: "The full name, in any spelling."},
@@ -96,7 +123,7 @@ func (d *recordSetData) Configure(_ context.Context, req datasource.ConfigureReq
 }
 
 func (d *recordSetData) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	var wanted recordSetModel
+	var wanted recordSetDataModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &wanted)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -111,7 +138,7 @@ func (d *recordSetData) Read(ctx context.Context, req datasource.ReadRequest, re
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	found := newRecordSetModel(ctx, set, &resp.Diagnostics)
+	found := recordSetDataModel{newRecordSetModel(ctx, set, &resp.Diagnostics), newOwner(set.Owner)}
 	found.Name = wanted.Name
 	resp.Diagnostics.Append(resp.State.Set(ctx, found)...)
 }

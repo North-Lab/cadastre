@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -26,6 +27,17 @@ type zoneModel struct {
 	Name    types.String `tfsdk:"name"`
 	Overlay types.Bool   `tfsdk:"overlay"`
 	SOA     types.Object `tfsdk:"soa"`
+}
+
+type zoneResourceModel struct {
+	zoneModel
+	Takeover     types.Bool `tfsdk:"takeover"`
+	ForceDestroy types.Bool `tfsdk:"force_destroy"`
+}
+
+type zoneDataModel struct {
+	zoneModel
+	Owner types.Object `tfsdk:"owner"`
 }
 
 type soaModel struct {
@@ -80,8 +92,13 @@ func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		return schema.Int32Attribute{Optional: true, Computed: true, Description: fmt.Sprintf("%s The default is %d.", description, otherwise)}
 	}
 	resp.Schema = schema.Schema{
-		Description: "A domain whose records Cadastre holds itself. Deleting it also deletes every record set in it.",
+		Description: "A domain whose records Cadastre holds itself. Deleting it also deletes every record set in it, and is refused while some belong to others.",
 		Attributes: map[string]schema.Attribute{
+			"takeover": takeoverAttribute(),
+			"force_destroy": schema.BoolAttribute{
+				Optional:    true,
+				Description: "Whether deleting or replacing the zone also deletes the record sets in it that belong to others. It must be applied before it works.",
+			},
 			"id": schema.StringAttribute{
 				Computed:      true,
 				Description:   zoneIDText,
@@ -125,7 +142,7 @@ func (r *zoneResource) ValidateConfig(ctx context.Context, req resource.Validate
 	if !req.Config.Raw.IsFullyKnown() {
 		return
 	}
-	var config zoneModel
+	var config zoneResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	soa := config.soaWithDefaults(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -149,7 +166,7 @@ func (r *zoneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	if req.Plan.Raw.IsNull() {
 		return
 	}
-	var config zoneModel
+	var config zoneResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() || config.SOA.IsUnknown() {
 		return
@@ -185,7 +202,7 @@ func (m zoneModel) soaWithDefaults(ctx context.Context, diags *diag.Diagnostics)
 }
 
 func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan zoneModel
+	var plan zoneResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	settings := plan.settings(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -193,14 +210,17 @@ func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 	zone, err := call[client.Zone](r.api.CreateZone(ctx, settings))
 	if err != nil {
-		report(&resp.Diagnostics, "The zone was not created", err)
+		report(&resp.Diagnostics, "The zone was not created", hintedImport(err, func() error {
+			_, err := findZone(ctx, r.api, settings.Name)
+			return err
+		}))
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{newZoneModel(ctx, zone, &resp.Diagnostics), plan.Takeover, plan.ForceDestroy})...)
 }
 
 func (r *zoneResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state zoneModel
+	var state zoneResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -214,33 +234,42 @@ func (r *zoneResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		report(&resp.Diagnostics, "The zone was not read", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{newZoneModel(ctx, zone, &resp.Diagnostics), state.Takeover, state.ForceDestroy})...)
 }
 
 func (r *zoneResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan zoneModel
+	var plan zoneResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	settings := plan.settings(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	zone, err := call[client.Zone](r.api.ReplaceZone(ctx, plan.ID.ValueString(), settings))
+	zone, err := changeOwned[client.Zone](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceZone(ctx, plan.ID.ValueString(), settings)
+	})
 	if err != nil {
 		report(&resp.Diagnostics, "The zone was not changed", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{newZoneModel(ctx, zone, &resp.Diagnostics), plan.Takeover, plan.ForceDestroy})...)
 }
 
 func (r *zoneResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state zoneModel
+	var state zoneResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := read(r.api.DeleteZone(ctx, state.ID.ValueString())); err != nil && !isMissing(err) {
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteZone(ctx, state.ID.ValueString(), &client.DeleteZoneParams{Force: state.ForceDestroy.ValueBoolPointer()})
+	})
+	if err != nil {
 		report(&resp.Diagnostics, "The zone was not deleted", err)
 	}
+}
+
+func (r *zoneResource) takeOver(ctx context.Context, m zoneResourceModel) request {
+	return func() (*http.Response, error) { return r.api.TakeOverZone(ctx, m.ID.ValueString()) }
 }
 
 func (m zoneModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ZoneSettings {
@@ -282,5 +311,5 @@ func (r *zoneResource) ImportState(ctx context.Context, req resource.ImportState
 		report(&resp.Diagnostics, "The zone was not imported", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newZoneModel(ctx, zone, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, zoneResourceModel{zoneModel: newZoneModel(ctx, zone, &resp.Diagnostics)})...)
 }

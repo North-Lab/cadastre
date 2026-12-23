@@ -42,9 +42,9 @@ func checkLookups(t *testing.T, store *zones.Store, tests []lookupTest) {
 	t.Helper()
 	for _, test := range tests {
 		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
-		if elsewhere != test.elsewhere || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {
+		if elsewhere != test.elsewhere || got.Code != test.code || ownerNames(got.Answer) != test.answer || ownerNames(got.Authority) != test.authority {
 			t.Errorf("%s type %d: elsewhere %q, code %d, answer %q, authority %q; want %+v",
-				test.name, test.recordType, elsewhere, got.Code, owners(got.Answer), owners(got.Authority), test)
+				test.name, test.recordType, elsewhere, got.Code, ownerNames(got.Answer), ownerNames(got.Authority), test)
 		}
 	}
 }
@@ -108,7 +108,7 @@ func TestLookup(t *testing.T) {
 	})
 }
 
-func owners(records []wire.Record) string {
+func ownerNames(records []wire.Record) string {
 	var names []string
 	for _, r := range records {
 		names = append(names, string(r.Name))
@@ -119,8 +119,8 @@ func owners(records []wire.Record) string {
 func TestReferralIsNotAuthoritativeAndCarriesGlue(t *testing.T) {
 	t.Parallel()
 	got, _ := rfc4592(t).Lookup(wire.Query{Name: "host.subdel.example.", Type: wire.TypeA})
-	if got.Authoritative || owners(got.Additional) != "ns.subdel.example." {
-		t.Errorf("authoritative %v, additional %q", got.Authoritative, owners(got.Additional))
+	if got.Authoritative || ownerNames(got.Additional) != "ns.subdel.example." {
+		t.Errorf("authoritative %v, additional %q", got.Authoritative, ownerNames(got.Additional))
 	}
 }
 

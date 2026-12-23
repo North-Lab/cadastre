@@ -29,31 +29,19 @@ func TestDNAMERedirectsTheNamesBelowIt(t *testing.T) {
 		set("z", "11", "www.hop.example", "CNAME", "end.twice.example."),
 		set("z", "12", "end.hop.example", "A", "192.0.2.4"),
 	)
-	for _, test := range []struct {
-		name       wire.Name
-		recordType wire.Type
-		code       wire.Code
-		answer     string
-		authority  string
-	}{
-		{"Www.OLD.example.", wire.TypeA, wire.Success, "old.example. Www.OLD.example. Www.new.example.", ""},
-		{"www.old.example.", wire.TypeCNAME, wire.Success, "old.example. www.old.example.", ""},
-		{"www.old.example.", wire.TypeANY, wire.Success, "old.example. www.old.example.", ""},
-		{"a.b.old.example.", wire.TypeA, wire.NameError, "old.example. a.b.old.example.", "example."},
-		{"old.example.", wire.TypeA, wire.Success, "old.example.", ""},
-		{"old.example.", wire.TypeDNAME, wire.Success, "old.example.", ""},
-		{"x.away.example.", wire.TypeA, wire.NameError, "away.example. x.away.example.", "other.test."},
-		{wire.Name(long + "long.example."), wire.TypeA, wire.NameTooLong, "long.example.", ""},
-		{"x.loop.example.", wire.TypeA, wire.Success, "loop.example. x.loop.example.", ""},
-		{"host.top.example.", wire.TypeA, wire.Success, "top.example. host.top.example. host.", ""},
-		{"www.twice.example.", wire.TypeA, wire.Success, "twice.example. www.twice.example. www.hop.example. end.twice.example. end.hop.example.", ""},
-	} {
-		got, elsewhere := store.Lookup(wire.Query{Name: test.name, Type: test.recordType})
-		if elsewhere != "" || got.Code != test.code || owners(got.Answer) != test.answer || owners(got.Authority) != test.authority {
-			t.Errorf("%s %s: elsewhere %q, code %d, answer %q, authority %q; want %+v",
-				test.name, test.recordType, elsewhere, got.Code, owners(got.Answer), owners(got.Authority), test)
-		}
-	}
+	checkLookups(t, store, []lookupTest{
+		{"Www.OLD.example.", wire.TypeA, wire.Success, "old.example. Www.OLD.example. Www.new.example.", none, none},
+		{"www.old.example.", wire.TypeCNAME, wire.Success, "old.example. www.old.example.", none, none},
+		{"www.old.example.", wire.TypeANY, wire.Success, "old.example. www.old.example.", none, none},
+		{"a.b.old.example.", wire.TypeA, wire.NameError, "old.example. a.b.old.example.", "example.", none},
+		{"old.example.", wire.TypeA, wire.Success, "old.example.", none, none},
+		{"old.example.", wire.TypeDNAME, wire.Success, "old.example.", none, none},
+		{"x.away.example.", wire.TypeA, wire.NameError, "away.example. x.away.example.", "other.test.", none},
+		{wire.Name(long + "long.example."), wire.TypeA, wire.NameTooLong, "long.example.", none, none},
+		{"x.loop.example.", wire.TypeA, wire.Success, "loop.example. x.loop.example.", none, none},
+		{"host.top.example.", wire.TypeA, wire.Success, "top.example. host.top.example. host.", none, none},
+		{"www.twice.example.", wire.TypeA, wire.Success, "twice.example. www.twice.example. www.hop.example. end.twice.example. end.hop.example.", none, none},
+	})
 }
 
 func TestDSIsAnsweredByTheZoneAbove(t *testing.T) {
@@ -67,7 +55,7 @@ func TestDSIsAnsweredByTheZoneAbove(t *testing.T) {
 		set("z", "3", "cut.example", "DS", digest),
 	)
 	for _, name := range []wire.Name{"child.example.", "cut.example."} {
-		if got, _ := store.Lookup(wire.Query{Name: name, Type: wire.TypeDS}); owners(got.Answer) != string(name) || len(got.Authority) != 0 || !got.Authoritative {
+		if got, _ := store.Lookup(wire.Query{Name: name, Type: wire.TypeDS}); ownerNames(got.Answer) != string(name) || len(got.Authority) != 0 || !got.Authoritative {
 			t.Errorf("%s answers %+v", name, got)
 		}
 	}
@@ -96,7 +84,7 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 		{"alias.example", "SRV", "0 0 1 x.example.", "type", `"alias.example." cannot have a record set of type SRV, because it has a CNAME`},
 		{"example", "DS", "1 13 2 00", "type", `"example." cannot have a DS`},
 	} {
-		_, err := store.Apply(set("z", "new", test.name, test.recordType, test.value))
+		_, err := store.Apply(writer, set("z", "new", test.name, test.recordType, test.value))
 		var problem *problem.Problem
 		if !errors.As(err, &problem) || problem.Field != test.field || !strings.Contains(problem.Reason, test.reason) {
 			t.Errorf("%s %s: %v, want a problem with the %s about %q", test.name, test.recordType, err, test.field, test.reason)
@@ -104,7 +92,7 @@ func TestTypesThatCannotBeWhereTheyAreWantedAreRefused(t *testing.T) {
 	}
 	apex := zones.NewStore()
 	apply(t, apex, zone("z", "example"), set("z", "1", "example", "NS", "ns.test."), set("z", "2", "example", "DNAME", "new.test."))
-	if got, _ := apex.Lookup(wire.Query{Name: "x.example.", Type: wire.TypeA}); owners(got.Answer) != "example. x.example." {
+	if got, _ := apex.Lookup(wire.Query{Name: "x.example.", Type: wire.TypeA}); ownerNames(got.Answer) != "example. x.example." {
 		t.Errorf("a DNAME at the top of a zone answers %+v", got)
 	}
 }
@@ -135,7 +123,7 @@ func TestAChangeThatFailsItsCheckIsUnreadableAndNotRefused(t *testing.T) {
 		set("z", "1", "a.example", "A", "x"),
 		zone("other", "a..example"),
 	} {
-		_, err := store.Apply(change)
+		_, err := store.Apply(writer, change)
 		var refusal *problem.Problem
 		if err == nil || errors.As(err, &refusal) {
 			t.Errorf("%+v: %v, want an error that is not a refusal", change, err)
@@ -180,7 +168,7 @@ func TestDSBelowADelegationIsReferred(t *testing.T) {
 		set("z", "1", "cut.example", "NS", "ns.elsewhere.test."),
 	)
 	got, _ := store.Lookup(wire.Query{Name: "a.cut.example.", Type: wire.TypeDS})
-	if got.Authoritative || len(got.Answer) != 0 || owners(got.Authority) != "cut.example." {
+	if got.Authoritative || len(got.Answer) != 0 || ownerNames(got.Authority) != "cut.example." {
 		t.Errorf("answers %+v", got)
 	}
 }

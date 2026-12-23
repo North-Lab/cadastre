@@ -1,6 +1,7 @@
 package test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,8 +33,8 @@ func TestTofuManagesUpstreams(t *testing.T) {
   address`, "9.9.9.9", "[2620:fe::fe]:53").Replace(quad9))
 	requirePlan(t, tofu, map[string]string{"cadastre_upstream.quad9": "update"})
 	tofu.Apply()
-	want := client.Upstream{Id: created.Id, Name: "dns.quad9.net", Address: "[2620:fe::fe]:53"}
-	if got := listUpstreams(t, node); !slices.Equal(got, []client.Upstream{want}) {
+	want := client.Upstream{Id: created.Id, Name: "dns.quad9.net", Address: "[2620:fe::fe]:53", Owner: emergencyAdmin}
+	if got := listUpstreams(t, node); !reflect.DeepEqual(got, []client.Upstream{want}) {
 		t.Errorf("the upstreams are %+v, want %+v", got, want)
 	}
 

@@ -10,18 +10,20 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Zone is a zone as it was written, with its serial number.
+// Zone is a zone as it was written, with its serial number and its owner.
 type Zone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Overlay sends the names that the zone does not hold to an upstream.
-	Overlay bool   `json:"overlay,omitempty"`
-	SOA     SOA    `json:"soa"`
-	Serial  uint32 `json:"serial"`
+	Overlay bool         `json:"overlay,omitempty"`
+	SOA     SOA          `json:"soa"`
+	Serial  uint32       `json:"serial"`
+	Owner   owners.Owner `json:"owner,omitzero"`
 }
 
 func (z Zone) sameSettings(other Zone) bool {
@@ -38,14 +40,15 @@ type SOA struct {
 	TTL           uint32 `json:"ttl"`
 }
 
-// RecordSet is a record set as it was written.
+// RecordSet is a record set as it was written, with its owner.
 type RecordSet struct {
-	ID     string   `json:"id"`
-	ZoneID string   `json:"zone_id"`
-	Name   string   `json:"name"`
-	Type   string   `json:"type"`
-	TTL    uint32   `json:"ttl"`
-	Values []string `json:"values"`
+	ID     string       `json:"id"`
+	ZoneID string       `json:"zone_id"`
+	Name   string       `json:"name"`
+	Type   string       `json:"type"`
+	TTL    uint32       `json:"ttl"`
+	Values []string     `json:"values"`
+	Owner  owners.Owner `json:"owner,omitzero"`
 }
 
 func (s RecordSet) sameSettings(other RecordSet) bool {

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -23,11 +24,11 @@ func TestStepsOfAQuery(t *testing.T) {
 	local := zones.NewStore()
 	for _, zone := range []zones.Zone{{ID: "z", Name: "home.example"}, {ID: "o", Name: "over.example", Overlay: true}} {
 		zone.SOA = zones.SOA{PrimaryServer: zone.Name, Mailbox: "nobody.invalid"}
-		if _, err := local.Apply(zones.Change{Operation: zones.CreateZone, Zone: &zone}); err != nil {
+		if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zone}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := local.Apply(zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
+	if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
 		ID: "alias", ZoneID: "z", Name: "alias.home.example", Type: "CNAME", Values: []string{"elsewhere.example."},
 	}}); err != nil {
 		t.Fatal(err)

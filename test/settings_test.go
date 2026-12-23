@@ -84,7 +84,7 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 	second := createUpstream(t, node, "second", "192.0.2.53")
 	first := createUpstream(t, node, "first", "[2001:DB8::53]:5353")
 	wanted := client.UpstreamSettings{Name: "second", Address: "192.0.2.53"}
-	if again, err := api.CreateUpstreamWithResponse(t.Context(), wanted); err != nil || again.JSON200 == nil || *again.JSON200 != second {
+	if again, err := api.CreateUpstreamWithResponse(t.Context(), wanted); err != nil || again.JSON200 == nil || !reflect.DeepEqual(*again.JSON200, second) {
 		t.Errorf("creating the same upstream again answered %s, %v", again.Body, err)
 	}
 	wanted.Address = "192.0.2.54"
@@ -95,7 +95,7 @@ func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {
 		t.Errorf("a new address answered %s, %v", changed.Body, err)
 	}
 	second.Address = "192.0.2.54"
-	if one, err := api.GetUpstreamWithResponse(t.Context(), second.Id); err != nil || one.JSON200 == nil || *one.JSON200 != second {
+	if one, err := api.GetUpstreamWithResponse(t.Context(), second.Id); err != nil || one.JSON200 == nil || !reflect.DeepEqual(*one.JSON200, second) {
 		t.Errorf("reading one upstream answered %s, %v", one.Body, err)
 	}
 

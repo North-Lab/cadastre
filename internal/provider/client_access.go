@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -25,6 +26,7 @@ type clientAccessResource struct{ configured }
 type clientAccessModel struct {
 	ID            types.String `tfsdk:"id"`
 	AllowedRanges types.Set    `tfsdk:"allowed_ranges"`
+	Takeover      types.Bool   `tfsdk:"takeover"`
 }
 
 func (r *clientAccessResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -45,6 +47,7 @@ func (r *clientAccessResource) Schema(_ context.Context, _ resource.SchemaReques
 				ElementType: types.StringType,
 				Description: "Address ranges, such as 192.0.2.0/24 or 2001:db8::/32. They replace the defaults. A client outside all of them is refused, for local zones too.",
 			},
+			"takeover": takeoverAttribute(),
 		},
 	}
 }
@@ -78,13 +81,13 @@ func (r *clientAccessResource) Create(ctx context.Context, req resource.CreateRe
 	}
 	access, err := call[client.ClientAccess](r.api.CreateClientAccess(ctx, wanted))
 	if isConflict(err) {
-		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name", err, clientAccessID)
+		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name; after an import, takeover = true applies to the next change", err, clientAccessID)
 	}
 	if err != nil {
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
 }
 
 func (r *clientAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -94,27 +97,44 @@ func (r *clientAccessResource) Update(ctx context.Context, req resource.UpdateRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	access, err := call[client.ClientAccess](r.api.ReplaceClientAccess(ctx, wanted))
+	access, err := changeOwned[client.ClientAccess](plan.Takeover, r.takeOver(ctx), func() (*http.Response, error) {
+		return r.api.ReplaceClientAccess(ctx, wanted)
+	})
 	if err != nil {
 		report(&resp.Diagnostics, "Client access was not changed", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, plan.Takeover, &resp.Diagnostics))...)
 }
 
-func (r *clientAccessResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *clientAccessResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state clientAccessModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	access, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))
 	if err != nil {
 		report(&resp.Diagnostics, "Client access was not read", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, state.Takeover, &resp.Diagnostics))...)
 }
 
-func (r *clientAccessResource) Delete(ctx context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
-	if _, err := read(r.api.ResetClientAccess(ctx)); err != nil {
+func (r *clientAccessResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state clientAccessModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	err := deleteOwned(state.Takeover, r.takeOver(ctx), func() (*http.Response, error) { return r.api.ResetClientAccess(ctx) })
+	if err != nil {
 		report(&resp.Diagnostics, "Client access was not reset to its defaults", err)
 	}
+}
+
+func (r *clientAccessResource) takeOver(ctx context.Context) request {
+	return func() (*http.Response, error) { return r.api.TakeOverClientAccess(ctx) }
 }
 
 func (r *clientAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -128,7 +148,7 @@ func (r *clientAccessResource) ImportState(ctx context.Context, req resource.Imp
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, types.BoolNull(), &resp.Diagnostics))...)
 }
 
 func (m clientAccessModel) settings(ctx context.Context, diags *diag.Diagnostics) client.ClientAccessSettings {
@@ -137,8 +157,8 @@ func (m clientAccessModel) settings(ctx context.Context, diags *diag.Diagnostics
 	return wanted
 }
 
-func newClientAccessModel(ctx context.Context, access client.ClientAccess, diags *diag.Diagnostics) clientAccessModel {
+func newClientAccessModel(ctx context.Context, access client.ClientAccess, takeover types.Bool, diags *diag.Diagnostics) clientAccessModel {
 	ranges, problems := types.SetValueFrom(ctx, types.StringType, access.AllowedRanges)
 	diags.Append(problems...)
-	return clientAccessModel{types.StringValue(string(access.Id)), ranges}
+	return clientAccessModel{types.StringValue(string(access.Id)), ranges, takeover}
 }
