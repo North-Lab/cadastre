@@ -228,7 +228,7 @@ The latest entry comes first. These filters can be combined:
 These have entries too:
 
 - **Takeovers.** `before` and `after` show both owners.
-- **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
+- **Refused changes** to an object of another owner, and refused deletions of a zone with record sets of others. `refused` has the reason. A tool that keeps trying from one address gets one entry an hour for the same refusal. Other refusals, such as an invalid value, a name that is taken or a read-only token, have none.
 - **Logins of the emergency admin**, as `log-in`. Every request with the password is a login, so each node records the first one from an address and then at most one an hour. Wrong passwords have no entry. If a node cannot record a login, for example without a leader, it lets the emergency admin in and logs a warning.
 
 Secrets are in no entry. `secret_changed` says that an object got a new one. A `before` or `after` larger than 384 KiB, which only padded values reach, is left out, and `omitted` says so.

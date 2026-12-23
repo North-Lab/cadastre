@@ -194,7 +194,7 @@ func TestEntriesWithAWrongTimeDoNotKeepOthersFromBeingRemoved(t *testing.T) {
 		t.Errorf("the entries before them are %+v", older)
 	}
 	createUpstreamAt(t, state, "third", start.Add(91*day))
-	if got, want := objectNames(state), []string{"second", "third", "ahead"}; !reflect.DeepEqual(got, want) {
+	if got, want := objectNames(state), []string{"ahead", "second", "third"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after 91 days the entries are of %q, want %q", got, want)
 	}
 }
@@ -205,9 +205,10 @@ func TestRepeatedRefusalHasOneEntryAnHour(t *testing.T) {
 	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	createUpstreamAt(t, state, "a", start)
 	createUpstreamAt(t, state, "b", start)
+	client := "192.0.2.10"
 	refuse := func(name, by string, operation settings.Operation, after time.Duration) {
 		t.Helper()
-		other := audit.Origin{Writer: writer, Route: audit.API}
+		other := audit.Origin{Writer: writer, Route: audit.API, Client: client}
 		other.Writer.Name = by
 		err := applyEntry(t, state, logEntry{Origin: other, Time: start.Add(after), Settings: &settings.Change{
 			Operation: operation, Upstream: &settings.Upstream{ID: name, Name: name, Address: "192.0.2.2"},
@@ -230,8 +231,30 @@ func TestRepeatedRefusalHasOneEntryAnHour(t *testing.T) {
 	refuse("b", "other", settings.ReplaceUpstream, 59*time.Minute)
 	refuse("a", "another", settings.ReplaceUpstream, 59*time.Minute)
 	require("after other refusals", 4)
+	client = "203.0.113.5"
+	refuse("a", "other", settings.ReplaceUpstream, 59*time.Minute)
+	require("after one from another address", 5)
+	client = "192.0.2.10"
 	refuse("a", "other", settings.ReplaceUpstream, time.Hour)
-	require("after an hour", 5)
+	require("after an hour", 6)
+}
+
+func TestNewEntryStaysWhenAFullHistoryIsFromAClockThatWasAhead(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	limits := settings.Change{Operation: settings.CreateAuditRetention, AuditRetention: &settings.AuditRetention{MaxAgeDays: 90, MaxSizeMiB: 1}}
+	if err := applyEntry(t, state, logEntry{Origin: origin, Time: now, Settings: &limits}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		state.audit.Record(audit.Entry{Time: now.AddDate(0, 1, i), After: []byte(`"` + strings.Repeat("a", 100_000) + `"`)})
+	}
+	createUpstreamAt(t, state, "new", now)
+	names := objectNames(state)
+	if len(names) < 5 || len(names) > 12 || names[len(names)-1] != "new" {
+		t.Errorf("the entries are of %q, want the new one last after some of the others", names)
+	}
 }
 
 func TestHugeValueDoesNotPushOutTheHistory(t *testing.T) {

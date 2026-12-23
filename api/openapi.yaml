@@ -100,7 +100,7 @@ components:
           description: Whether before, after or both are absent because they are larger than 384 KiB.
           type: boolean
         refused:
-          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal again within an hour has no entry.
+          description: Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry.
           type: string
         route:
           description: "The way the request came in: api. Later versions have more routes."

@@ -34,7 +34,7 @@ type AuditEntry struct {
 	After         map[string]any `json:"after,omitempty" doc:"The object after the change, in the same form. Absent for a deleted object."`
 	SecretChanged bool           `json:"secret_changed,omitempty" doc:"Whether the object got a new secret, which no entry shows."`
 	Omitted       bool           `json:"omitted,omitempty" doc:"Whether before, after or both are absent because they are larger than 384 KiB."`
-	Refused       string         `json:"refused,omitempty" doc:"Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal again within an hour has no entry."`
+	Refused       string         `json:"refused,omitempty" doc:"Why the request was refused, because of another owner. Nothing was changed, so before and after are absent. The same refusal of the same address again within an hour has no entry."`
 }
 
 type AuditObject struct {

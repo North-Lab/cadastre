@@ -4,7 +4,6 @@
 package audit
 
 import (
-	"cmp"
 	"encoding/json"
 	"slices"
 	"sync"
@@ -113,11 +112,19 @@ func (q Query) matches(e Entry) bool {
 // Store is safe for concurrent use.
 type Store struct {
 	mu sync.RWMutex
-	// entries are in the order of their times, then their IDs. The clocks of the
-	// nodes differ, so the order of the IDs can be another one.
+	// entries are in the order of their IDs. The clocks of the nodes differ, so
+	// the order of their times can be another one.
 	entries []sized
-	lastID  uint64
-	size    int
+	// minima are the entries that are from before every later one, so the first
+	// is the oldest. They save a search through all entries after each change.
+	minima []mark
+	lastID uint64
+	size   int
+}
+
+type mark struct {
+	id   uint64
+	time time.Time
 }
 
 type sized struct {
@@ -153,7 +160,7 @@ func (s *Store) hasRefused(wanted Entry) bool {
 		if age >= refusalInterval {
 			return false
 		}
-		if age >= 0 && e.Refused == wanted.Refused && e.Writer == wanted.Writer && e.Action == wanted.Action && e.Object == wanted.Object {
+		if age >= 0 && e.Refused == wanted.Refused && e.Origin == wanted.Origin && e.Action == wanted.Action && e.Object == wanted.Object {
 			return true
 		}
 	}
@@ -162,16 +169,20 @@ func (s *Store) hasRefused(wanted Entry) bool {
 
 func (s *Store) add(e Entry) {
 	encoded, _ := json.Marshal(e)
-	at := len(s.entries)
-	for at > 0 && s.entries[at-1].Time.After(e.Time) {
-		at--
-	}
-	s.entries = slices.Insert(s.entries, at, sized{e, len(encoded)})
+	s.entries = append(s.entries, sized{e, len(encoded)})
 	s.size += len(encoded)
+	s.addToMinima(e)
 }
 
-// Prune removes the entries from before the given time, then the oldest until
-// all of them fit in maxSize bytes.
+func (s *Store) addToMinima(e Entry) {
+	for len(s.minima) > 0 && s.minima[len(s.minima)-1].time.After(e.Time) {
+		s.minima = s.minima[:len(s.minima)-1]
+	}
+	s.minima = append(s.minima, mark{e.ID, e.Time})
+}
+
+// Prune removes the entries from before the given time, and those with the
+// lowest IDs until the rest fit in maxSize bytes.
 func (s *Store) Prune(before time.Time, maxSize int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,10 +192,27 @@ func (s *Store) Prune(before time.Time, maxSize int) {
 			break
 		}
 		s.size -= e.size
+		if s.minima[0].id == e.ID {
+			s.minima = s.minima[1:]
+		}
 		removed++
 	}
 	clear(s.entries[:removed])
 	s.entries = s.entries[removed:]
+	if len(s.minima) > 0 && s.minima[0].time.Before(before) {
+		s.removeBehindOthers(before)
+	}
+}
+
+// removeBehindOthers removes what is too old although an entry with a lower ID
+// is not.
+func (s *Store) removeBehindOthers(before time.Time) {
+	s.entries = slices.DeleteFunc(s.entries, func(e sized) bool { return e.Time.Before(before) })
+	s.size, s.minima = 0, nil
+	for _, e := range s.entries {
+		s.size += e.size
+		s.addToMinima(e.Entry)
+	}
 }
 
 // Find returns the matching entries with the highest IDs, highest first, and
@@ -192,23 +220,19 @@ func (s *Store) Prune(before time.Time, maxSize int) {
 func (s *Store) Find(q Query) (found []Entry, more bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var matching []int
-	for i, e := range s.entries {
-		if (q.Before == 0 || e.ID < q.Before) && q.matches(e.Entry) {
-			matching = append(matching, i)
+	for _, e := range slices.Backward(s.entries) {
+		if q.Before != 0 && e.ID >= q.Before || !q.matches(e.Entry) {
+			continue
 		}
+		if q.Limit != 0 && len(found) == q.Limit {
+			return found, true
+		}
+		found = append(found, e.Entry)
 	}
-	slices.SortFunc(matching, func(a, b int) int { return cmp.Compare(s.entries[b].ID, s.entries[a].ID) })
-	if q.Limit != 0 && len(matching) > q.Limit {
-		matching, more = matching[:q.Limit], true
-	}
-	for _, i := range matching {
-		found = append(found, s.entries[i].Entry)
-	}
-	return found, more
+	return found, false
 }
 
-// Latest returns the time of the latest entry, or the zero time without one.
+// Latest returns the time of the last entry, or the zero time without one.
 func (s *Store) Latest() time.Time {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -242,5 +266,5 @@ func (s *Store) Restore(snapshot Snapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries, s.lastID, s.size = restored.entries, restored.lastID, restored.size
+	s.entries, s.minima, s.lastID, s.size = restored.entries, restored.minima, restored.lastID, restored.size
 }
