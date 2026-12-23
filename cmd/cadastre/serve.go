@@ -52,7 +52,7 @@ const (
 	// These exit codes tell a service manager not to start the node again by itself.
 	notInACluster      = 3
 	removedFromCluster = 4
-	versionTooOld      = 5
+	wrongVersion       = 5
 )
 
 func serveCommand(args []string, stderr io.Writer) int {
@@ -82,14 +82,18 @@ func serveCommand(args []string, stderr io.Writer) int {
 	case errors.Is(err, cluster.ErrNoCluster):
 		log.Warn("the node does not run yet, because it is in no cluster; use cadastre join or cadastre restore, then start it again")
 		return notInACluster
+	}
+	log.Error("the node cannot run", "error", err)
+	return serveExitCode(err)
+}
+
+func serveExitCode(err error) int {
+	switch {
 	case errors.Is(err, cluster.ErrRemoved):
-		log.Error("the node cannot run", "error", err)
 		return removedFromCluster
-	case errors.Is(err, cluster.ErrTooOld):
-		log.Error("the node cannot run", "error", err)
-		return versionTooOld
+	case errors.Is(err, cluster.ErrWrongFormat):
+		return wrongVersion
 	default:
-		log.Error("the node cannot run", "error", err)
 		return 1
 	}
 }

@@ -349,8 +349,8 @@ func (n *Node) announceAddress() error {
 // Removed is closed once the node knows that it was removed from the cluster.
 func (n *Node) Removed() <-chan struct{} { return n.removed }
 
-// Refused has an ErrWrongFormat once the cluster has refused this version, which it can do
-// after the node became ready without a leader.
+// Refused has an ErrWrongFormat once this node knows that its version cannot take part,
+// which can be after it became ready without a leader.
 func (n *Node) Refused() <-chan error { return n.refused }
 
 func (n *Node) isRemoved() bool {

@@ -188,8 +188,8 @@ func TestNodesAreUpgradedOneAtATime(t *testing.T) {
 	}
 }
 
-// versionTooOld is the exit code that keeps a service manager from starting the node again.
-const versionTooOld = 5
+// wrongVersion is the exit code that keeps a service manager from starting the node again.
+const wrongVersion = 5
 
 func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 	t.Parallel()
@@ -215,7 +215,7 @@ func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 	createRecordSet(t, first, zone.Id, recordSet("after.home.example", "A", 60, "192.0.2.4"))
 
 	tooOld := harness.NewClusterConfig(t, "node-3")
-	if result := harness.RunJoin(t, tooOld, second, second.NewJoinToken().Value); result.Code != 1 || !strings.Contains(result.Stderr, "use a newer version") {
+	if result := harness.RunJoin(t, tooOld, second, second.NewJoinToken().Value); result.Code != 1 || !strings.Contains(result.Stderr, "install a newer version") {
 		t.Errorf("joining with the version before exited with %d: %s", result.Code, result.Stderr)
 	}
 
@@ -234,7 +234,7 @@ func TestGoingBackWorksUntilTheFormatStarts(t *testing.T) {
 			}
 		}
 	}
-	if result.Code != versionTooOld || file == "" {
+	if result.Code != wrongVersion || file == "" || !strings.Contains(result.Stderr, "too old") {
 		t.Fatalf("after the start, the version before exited with %d and names no snapshot that exists: %s", result.Code, result.Stderr)
 	}
 	config := harness.NewConfig(t)
@@ -256,8 +256,7 @@ func TestVersionThatStartsWithoutTheOthersStopsOnceTheyRefuseIt(t *testing.T) {
 	nodes[1].StartAgain()
 	requireAddress(t, "without the others", nodes[1], "www.home.example", "192.0.2.1")
 	nodes[0].StartAgain()
-	// Only one that is too old has an exit code of its own.
-	if code := nodes[1].RequireExit(); code != 1 {
+	if code := nodes[1].RequireExit(); code != wrongVersion {
 		t.Errorf("the node exited with %d", code)
 	}
 }
@@ -272,7 +271,7 @@ func TestVersionThatIsTooNewIsRefused(t *testing.T) {
 	}
 	node.Stop()
 	node.Config.UseVersionAfterNext(t)
-	if result := harness.RunServe(t, node.Config); result.Code != 1 || !strings.Contains(result.Stderr, "takes part only in one that uses") {
+	if result := harness.RunServe(t, node.Config); result.Code != wrongVersion || !strings.Contains(result.Stderr, "too new") || !strings.Contains(result.Stderr, "takes part only in one that uses") {
 		t.Errorf("starting exited with %d: %s", result.Code, result.Stderr)
 	}
 }
@@ -281,8 +280,8 @@ func TestVersionThatIsTooNewIsRefused(t *testing.T) {
 // missing. What a released version wrote is never written again.
 const keepFormatData = "CADASTRE_KEEP_FORMAT_DATA"
 
-// Each directory has the data_dir of a node, and a snapshot of it, as the first version
-// with that format wrote them. The encryption key is that of the tests.
+// Each directory has the data_dir of a node, the same after Raft has compacted its log, and
+// a snapshot, as the first version with that format wrote them. The encryption key is that of the tests.
 func TestDataInEveryFormatLoads(t *testing.T) {
 	t.Parallel()
 	for format := 1; format <= formats.Newest; format++ {
@@ -297,12 +296,17 @@ func TestDataInEveryFormatLoads(t *testing.T) {
 			}
 			// A version starts only on a data_dir in its newest format or the one before.
 			if format >= formats.Newest-1 {
-				config := harness.NewClusterConfig(t, "node-1")
-				if err := os.CopyFS(config.Path("data"), os.DirFS(filepath.Join(kept, "data"))); err != nil {
-					t.Fatal(err)
+				for _, dir := range []string{"data", "compacted"} {
+					config := harness.NewClusterConfig(t, "node-1")
+					if err := os.CopyFS(config.Path("data"), os.DirFS(filepath.Join(kept, dir))); err != nil {
+						t.Fatal(err)
+					}
+					makeWritable(t, config.Path("data"))
+					node := harness.Start(t, config)
+					requireFormatData(t, node)
+					// This needs the cluster CA.
+					harness.StartJoined(t, harness.NewClusterConfig(t, "node-2"), node)
 				}
-				makeWritable(t, config.Path("data"))
-				requireFormatData(t, harness.Start(t, config))
 			}
 			config := harness.NewClusterConfig(t, "restored")
 			mustRestore(t, config, filepath.Join(kept, "state.snapshot"))
@@ -354,6 +358,18 @@ func writeFormatData(t *testing.T, to string) {
 	file := takeSnapshot(t, node)
 	node.Stop()
 	if err := os.CopyFS(filepath.Join(to, "data"), os.DirFS(node.Config.Path("data"))); err != nil {
+		t.Fatal(err)
+	}
+	node.Config.UseVersionThatCompacts(t)
+	node.StartAgain()
+	harness.Eventually(t, func() error {
+		if taken, err := filepath.Glob(node.Config.Path("data/snapshots/*/state.bin")); err != nil || len(taken) == 0 || strings.Contains(taken[0], ".tmp") {
+			return fmt.Errorf("Raft has the snapshots %q, %v", taken, err)
+		}
+		return nil
+	})
+	node.Stop()
+	if err := os.CopyFS(filepath.Join(to, "compacted"), os.DirFS(node.Config.Path("data"))); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(file)

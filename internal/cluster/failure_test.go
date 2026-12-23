@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/audit"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
 
@@ -129,7 +130,7 @@ func TestDamagedSnapshotIsMadeUpForByTheLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node, logged := openLogged(t, dataDir)
+	node, logged := openLogged(t, dataDir, formats.Newest)
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestSnapshotOfANewerVersionIsPassedOverForAnOlderOne(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node, logged := openLogged(t, dataDir)
+	node, logged := openLogged(t, dataDir, formats.Newest)
 	if got := node.state.current(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the state is %+v, want %+v", got, want)
 	}

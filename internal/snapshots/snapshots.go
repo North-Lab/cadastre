@@ -26,7 +26,8 @@ const (
 	retryDelay    = 5 * time.Minute
 )
 
-// Kind says whether the schedule or a request took a snapshot. It is an open set.
+// Kind says whether the schedule took a snapshot. One that is Requested was asked for, or
+// taken by the cluster before a new format. It is an open set.
 type Kind string
 
 const (

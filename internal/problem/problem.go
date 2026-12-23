@@ -18,10 +18,8 @@ const (
 	NotOwner        Type = "urn:cadastre:problem:not-owner"
 	ZoneHoldsOthers Type = "urn:cadastre:problem:zone-holds-others"
 	UpstreamInRule  Type = "urn:cadastre:problem:upstream-in-rule"
-	// VersionTooOld and VersionTooNew are only between nodes. The one that gets it cannot
-	// take part.
-	VersionTooOld Type = "urn:cadastre:problem:version-too-old"
-	VersionTooNew Type = "urn:cadastre:problem:version-too-new"
+	// WrongFormat is only between nodes. The one that gets it cannot take part.
+	WrongFormat Type = "urn:cadastre:problem:wrong-format"
 	// OldCount is only between nodes too. The one that gets it has to count on.
 	OldCount Type = "urn:cadastre:problem:old-count"
 )

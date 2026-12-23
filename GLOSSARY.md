@@ -51,7 +51,7 @@ A copy of the **Replicated state** at one moment, without its **Roster**, **Join
 _Avoid_: backup, dump, export
 
 **Snapshot schedule**:
-How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. One you ask for is a requested snapshot, and is kept until you delete it.
+How often each **Node** takes a **Snapshot** by itself, and how many of those it keeps. A requested snapshot is one you ask for, or one that the **Cluster** takes by itself before a new **Format** starts. It is kept until you delete it.
 _Avoid_: backup job, rotation, retention policy
 
 **Virtual IP**:

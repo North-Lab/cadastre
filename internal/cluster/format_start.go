@@ -123,7 +123,11 @@ func (n *Node) hearVersion(from link.Identity, said nodes.Reads) error {
 	if err := change.Check(); err != nil {
 		return err
 	}
-	// Whoever is refused asks again and again, which must not fill the log.
+	// Whoever is refused can ask again and again, which must not fill the log. Where the
+	// change is applied, both are checked again, because the format can start in between.
+	if err := n.state.nodes.Format().Check(said.Format); err != nil {
+		return err
+	}
 	if err := known.CheckNewer(said); err != nil {
 		return err
 	}

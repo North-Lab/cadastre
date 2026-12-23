@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
+	"github.com/North-Lab/cadastre/internal/formats"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/snapshots"
 )
@@ -33,6 +36,8 @@ type upgradable struct {
 	keeper  *snapshots.Keeper
 	logged  *safeBuffer
 	stopped bool
+	// stopFollowing ends FollowFormats and waits for it, as serve does before it closes a node.
+	stopFollowing func()
 	// full is whether its disk looks full.
 	full atomic.Bool
 	// settle is how long the next start of the node lets every node work before a format starts.
@@ -76,11 +81,11 @@ func (u *upgradable) tryStart(newest int, snapshotDir string) error {
 		defer close(ended)
 		node.FollowFormats(ctx, u.keeper)
 	}()
-	u.t.Cleanup(func() {
+	u.stopFollowing = func() {
 		stop()
 		<-ended
-		u.stop()
-	})
+	}
+	u.t.Cleanup(u.stop)
 	return nil
 }
 
@@ -94,6 +99,7 @@ func (u *upgradable) start(newest int, snapshotDir string) {
 func (u *upgradable) stop() {
 	if u.Node != nil && !u.stopped {
 		u.stopped = true
+		u.stopFollowing()
 		u.Close()
 	}
 }
@@ -121,6 +127,17 @@ func newTwo(t *testing.T) (first, second *upgradable) {
 	}
 	second.start(1, "")
 	return first, second
+}
+
+func newThree(t *testing.T) (first, second, third *upgradable) {
+	t.Helper()
+	first, second = newTwo(t)
+	third = newUpgradable(t, "node-3")
+	if err := third.join(first, 1); err != nil {
+		t.Fatal(err)
+	}
+	third.start(1, "")
+	return first, second, third
 }
 
 func TestFormatStartsOnceEveryNodeIsUpgraded(t *testing.T) {
@@ -183,7 +200,7 @@ func TestFormatStartsOnceEveryNodeIsUpgraded(t *testing.T) {
 	for _, node := range []*upgradable{first, second} {
 		node.stop()
 		err := node.tryStart(1, "")
-		if !errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), started.Snapshot) || !strings.Contains(err.Error(), started.NodeID) {
+		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "too old") || !strings.Contains(err.Error(), started.Snapshot) || !strings.Contains(err.Error(), started.NodeID) {
 			t.Errorf("after the start, %s starts with the version before with the error %v", node.id, err)
 		}
 	}
@@ -267,13 +284,8 @@ func leaderAmong(t *testing.T, all ...*upgradable) (leader *upgradable, others [
 
 func TestNodeCanGoBackWhileAFormatWaitsForEveryNodeToWork(t *testing.T) {
 	t.Parallel()
-	first, second := newTwo(t)
+	first, second, third := newThree(t)
 	createHome(t, first.Node)
-	third := newUpgradable(t, "node-3")
-	if err := third.join(first, 1); err != nil {
-		t.Fatal(err)
-	}
-	third.start(1, "")
 	for _, node := range []*upgradable{first, second, third} {
 		node.settle = time.Hour
 		node.stop()
@@ -316,12 +328,7 @@ func TestNodeCanGoBackWhileAFormatWaitsForEveryNodeToWork(t *testing.T) {
 
 func TestLeaderWithAFullDiskCountsTheNodesThatCouldTakeOver(t *testing.T) {
 	t.Parallel()
-	first, second := newTwo(t)
-	third := newUpgradable(t, "node-3")
-	if err := third.join(first, 1); err != nil {
-		t.Fatal(err)
-	}
-	third.start(1, "")
+	first, second, third := newThree(t)
 	leader, others := leaderAmong(t, first, second, third)
 	leader.full.Store(true)
 	time.Sleep(2 * roomPoll)
@@ -343,11 +350,7 @@ func TestNodeSaysThatItHasNoStateFromBeforeAFormat(t *testing.T) {
 	if err := openReady(t, dataDir).Close(); err != nil {
 		t.Fatal(err)
 	}
-	var logged safeBuffer
-	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(&logged, nil)), newest: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	node, logged := openLogged(t, dataDir, 2)
 	defer node.Close()
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)
@@ -397,7 +400,7 @@ func TestVersionThatCannotTakePartIsRefused(t *testing.T) {
 	if !leader.uses(2)() {
 		t.Fatalf("a new cluster uses format %d", leader.state.nodes.Format().Number)
 	}
-	for newest, want := range map[int]string{1: "newer version", 4: "takes part only"} {
+	for newest, want := range map[int]string{1: "too old", 4: "too new"} {
 		if err := newUpgradable(t, "other").join(leader, newest); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("joining with a version that reads formats up to %d gives %v", newest, err)
 		}
@@ -407,15 +410,25 @@ func TestVersionThatCannotTakePartIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Its disk does not say yet that it needs format 2.
-	for newest, want := range map[int]string{1: "newer version", 4: "takes part only"} {
-		if err := node.tryStart(newest, ""); !errors.Is(err, ErrWrongFormat) || errors.Is(err, ErrTooOld) != (newest == 1) || !strings.Contains(err.Error(), want) {
+	for newest, want := range map[int]string{1: "too old", 4: "too new"} {
+		if err := node.tryStart(newest, ""); !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), want) {
 			t.Errorf("starting with a version that reads formats up to %d gives %v", newest, err)
 		}
+	}
+	// Such a node may be started again and again, which must not fill the log.
+	before := leader.raft.LastIndex()
+	for _, newest := range []int{1, 4} {
+		if err := leader.hearVersion(identityOf(t, leader.Node, "node-2"), nodes.Reads{Format: newest, Count: 100}); wrongFormat(err) == nil {
+			t.Errorf("a version that reads formats up to %d is refused with %v", newest, err)
+		}
+	}
+	if after := leader.raft.LastIndex(); after != before {
+		t.Errorf("the refusals made the log %d entries longer", after-before)
 	}
 	node.start(3, "")
 	leader.stop()
 	node.stop()
-	if err := leader.tryStart(1, ""); !errors.Is(err, ErrTooOld) {
+	if err := leader.tryStart(1, ""); !errors.Is(err, ErrWrongFormat) {
 		t.Errorf("the version before starts on a disk with format 2: %v", err)
 	}
 }
@@ -473,7 +486,7 @@ func TestOlderVersionNamesTheSnapshotOfAStartThatWasNotApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := node.tryStart(1, "")
-	if !errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), "before.snapshot") || !strings.Contains(err.Error(), "node-7") {
+	if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "before.snapshot") || !strings.Contains(err.Error(), "node-7") {
 		t.Errorf("the version before is refused with %v", err)
 	}
 }
@@ -594,7 +607,7 @@ func TestVersionThatStartedWithoutALeaderIsRefusedLater(t *testing.T) {
 	go func() { ready <- first.tryStart(1, "") }()
 	select {
 	case err := <-second.Refused():
-		if !errors.Is(err, ErrWrongFormat) || errors.Is(err, ErrTooOld) || !strings.Contains(err.Error(), "takes part only") {
+		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "too new") {
 			t.Errorf("the node is refused with %v", err)
 		}
 	case <-time.After(20 * time.Second):
@@ -603,5 +616,102 @@ func TestVersionThatStartedWithoutALeaderIsRefusedLater(t *testing.T) {
 	second.stop()
 	if err := <-ready; err != nil {
 		t.Errorf("the other node starts with %v", err)
+	}
+}
+
+// Only the log of the node that went back has the start, so it leads and applies that
+// itself, before anyone can refuse it.
+func TestVersionThatFindsTheStartInItsOwnLogStops(t *testing.T) {
+	t.Parallel()
+	first, second := newTwo(t)
+	for _, node := range []*upgradable{first, second} {
+		node.stop()
+		node.start(2, "")
+	}
+	eventually(t, "node-2 knows that both can read format 2", func() bool {
+		return len(second.state.nodes.Roster().CannotRead(2)) == 0
+	})
+	first.stop()
+	second.stop()
+	s := openTestStore(t, second.dataDir)
+	last, err := s.LastIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	term, err := s.GetUint64([]byte(termKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := &raft.Log{Index: last + 1, Term: term, Data: []byte(`{"time":"2027-01-01T00:00:00Z","nodes":{"operation":"start-format","format":{"number":2,"snapshot":"before.snapshot","node_id":"node-1"}}}`)}
+	if err := errors.Join(s.StoreLog(start), s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	second.start(1, "")
+	ready := make(chan error, 1)
+	go func() { ready <- first.tryStart(2, "") }()
+	select {
+	case err := <-second.Refused():
+		if !errors.Is(err, ErrWrongFormat) || !strings.Contains(err.Error(), "too old") || !strings.Contains(err.Error(), "before.snapshot") {
+			t.Errorf("the node stops with %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the node goes on although its version is too old")
+	}
+	second.stop()
+	if err := <-ready; err != nil {
+		t.Errorf("the other node starts with %v", err)
+	}
+}
+
+// keptData has the data directories that TestDataInEveryFormatLoads in test/ writes. Their
+// encryption key is that of its harness.
+const keptData = "../../test/testdata"
+
+// No file of a snapshot has the roster, the join tokens and the cluster CA. A node has them
+// only in its log, and once Raft has compacted that, only in Raft's own snapshot.
+func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
+	t.Parallel()
+	for format := max(1, formats.Newest-1); format <= formats.Newest; format++ {
+		shared := map[string]nodes.Snapshot{}
+		for _, kept := range []string{"data", "compacted"} {
+			dataDir := t.TempDir()
+			from := filepath.Join(keptData, fmt.Sprintf("format-%d", format), kept)
+			if err := os.CopyFS(dataDir, os.DirFS(from)); err != nil {
+				t.Fatal(err)
+			}
+			if kept == "compacted" {
+				requireCompacted(t, dataDir)
+			}
+			node := open(t, dataDir, 7)
+			err := node.WaitUntilReady(t.Context())
+			shared[kept] = node.state.nodes.Snapshot()
+			if err := errors.Join(err, node.Close()); err != nil {
+				t.Fatalf("starting on %s: %v", from, err)
+			}
+		}
+		got := shared["compacted"]
+		if len(got.Roster.Nodes) != 1 || got.Roster.Nodes[0].Reads.Format != formats.Newest || len(got.Roster.Authority.Certificate) == 0 || len(got.Tokens) == 0 {
+			t.Errorf("in format %d, the compacted data has %+v", format, got)
+		}
+		if !reflect.DeepEqual(got, shared["data"]) {
+			t.Errorf("in format %d, the compacted data has %+v, and the log %+v", format, got, shared["data"])
+		}
+	}
+}
+
+func requireCompacted(t *testing.T, dataDir string) {
+	t.Helper()
+	taken, err := raft.NewFileSnapshotStore(dataDir, snapshotsRetained, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := taken.List()
+	if err != nil || len(list) == 0 {
+		t.Fatalf("Raft has the snapshots %v, %v", list, err)
+	}
+	s := openTestStore(t, dataDir)
+	defer s.Close()
+	if first, err := s.FirstIndex(); err != nil || first != 0 && first <= list[0].Index {
+		t.Errorf("the log begins with %d, %v, and the snapshot has everything up to %d", first, err, list[0].Index)
 	}
 }

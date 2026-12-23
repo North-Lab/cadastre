@@ -62,6 +62,17 @@ func (c *Config) useLaterVersion(t testing.TB, more int) {
 	c.binary = later.binary
 }
 
+// UseVersionThatCompacts runs it with one whose Raft takes a snapshot at once, and removes
+// from the log what that has. This version does that only after thousands of changes.
+func (c *Config) UseVersionThatCompacts(t testing.TB) {
+	t.Helper()
+	c.binary = c.Path("cadastre-compacts")
+	const id = "config.LocalID = n.id\n"
+	buildChanged(t, c.Dir, c.binary, "internal/cluster/cluster.go", map[string]string{
+		id: id + "\tconfig.SnapshotThreshold, config.SnapshotInterval, config.TrailingLogs = 1, 100*time.Millisecond, 0\n",
+	})
+}
+
 // UseThisVersion goes back to the version that Main built.
 func (c *Config) UseThisVersion() { c.binary = "" }
 

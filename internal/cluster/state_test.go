@@ -75,10 +75,11 @@ func loginEntry(index, term uint64, writer string) *raft.Log {
 }
 
 // openLogged is open, and also returns what the node logs.
-func openLogged(t *testing.T, dataDir string) (*Node, *safeBuffer) {
+// openLogged opens a node with a version that reads formats up to the newest one.
+func openLogged(t *testing.T, dataDir string, newest int) (*Node, *safeBuffer) {
 	t.Helper()
 	logged := &safeBuffer{}
-	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(logged, nil))})
+	node, err := Open(Options{DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 1), Events: events.NewStream(), Log: slog.New(slog.NewTextHandler(logged, nil)), newest: newest})
 	if err != nil {
 		t.Fatal(err)
 	}

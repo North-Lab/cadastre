@@ -129,18 +129,18 @@ func TestNodeOfTheWrongVersionIsRefused(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t, nodes.Reads{Format: 2, Count: 1})
 	_, err := c.join("newer", nodes.Reads{Format: 3, Count: 1})
-	requireRefusal(t, "joining with a version that is too new", err, problem.VersionTooNew, "format 1", "2 or 3", "snapshots.directory")
+	requireRefusal(t, "joining with a version that is too new", err, problem.WrongFormat, "is too new", "format 1", "2 or 3", "snapshots.directory")
 	if err := c.start(2); err != nil {
 		t.Fatal(err)
 	}
 	_, err = c.join("older", nodes.Reads{Format: 1, Count: 1})
-	requireRefusal(t, "joining with a version that is too old", err, problem.VersionTooOld, "format 2", "up to 1", "before.snapshot", "node-1")
+	requireRefusal(t, "joining with a version that is too old", err, problem.WrongFormat, "is too old", "format 2", "up to 1", "before.snapshot", "node-1")
 	if tokens := c.JoinTokens(start); len(tokens) != 2 {
 		t.Errorf("the refused nodes left %d tokens, want both", len(tokens))
 	}
 	_, err = c.join("silent", nodes.Reads{})
-	requireRefusal(t, "joining without a word about the version", err, problem.VersionTooOld)
+	requireRefusal(t, "joining without a word about the version", err, problem.WrongFormat)
 	first := c.named("node-1")
 	first.Reads = nodes.Reads{Format: 1, Count: 2}
-	requireRefusal(t, "going back after the start", c.say(first), problem.VersionTooOld, "before.snapshot")
+	requireRefusal(t, "going back after the start", c.say(first), problem.WrongFormat, "before.snapshot")
 }

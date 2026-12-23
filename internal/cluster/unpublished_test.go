@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/events"
+	"github.com/North-Lab/cadastre/internal/formats"
 )
 
 // collectNames returns a function that ends the stream and returns the objects of its
@@ -139,7 +140,7 @@ func TestWaitingForANodeThatCannotLoadCanBeCancelled(t *testing.T) {
 
 func TestChangeIsPublishedOnlyOnceItsCommitIsRecorded(t *testing.T) {
 	t.Parallel()
-	node, logged := openLogged(t, t.TempDir())
+	node, logged := openLogged(t, t.TempDir(), formats.Newest)
 	defer node.Close()
 	if err := node.WaitUntilReady(t.Context()); err != nil {
 		t.Fatal(err)

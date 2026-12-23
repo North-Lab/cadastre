@@ -20,29 +20,23 @@ var (
 	versionKey = []byte("cadastre-version")
 )
 
-var (
-	// ErrWrongFormat means that this version is too old or too new for the cluster or for the
-	// data directory.
-	ErrWrongFormat = errors.New("this version of Cadastre cannot take part")
-	// ErrTooOld is the ErrWrongFormat of a version that is too old. No format goes back, so it
-	// can never take part again (ADR 0022).
-	ErrTooOld = fmt.Errorf("%w", ErrWrongFormat)
-)
+// ErrWrongFormat means that this version is too old or too new for the cluster or for the
+// data directory. Starting it again never helps (ADR 0022).
+var ErrWrongFormat = errors.New("this version of Cadastre cannot take part")
 
 // wrongFormat turns a refusal into the error at which a node stops, and is nil for any
 // other error.
 func wrongFormat(err error) error {
 	var refusal *problem.Problem
-	if !errors.As(err, &refusal) {
-		return nil
-	}
-	switch refusal.Type {
-	case problem.VersionTooOld:
-		return fmt.Errorf("%w: %s", ErrTooOld, refusal.Reason)
-	case problem.VersionTooNew:
+	if errors.As(err, &refusal) && refusal.Type == problem.WrongFormat {
 		return fmt.Errorf("%w: %s", ErrWrongFormat, refusal.Reason)
 	}
 	return nil
+}
+
+// tooOldFor returns the error at which a node stops if its version cannot read a format.
+func tooOldFor(format nodes.Format, newest int) error {
+	return wrongFormat(format.CheckReadable(newest))
 }
 
 func isOldCount(err error) bool {
@@ -80,8 +74,8 @@ func (s *replicatedState) formatIn(content []byte) (nodes.Format, error) {
 	if found.Format.Number < 1 {
 		return nodes.Format{}, fmt.Errorf("reading a snapshot: its format is %d", found.Format.Number)
 	}
-	if found.Format.Number > s.newest {
-		return nodes.Format{}, wrongFormat(found.Format.Check(s.newest))
+	if err := tooOldFor(found.Format, s.newest); err != nil {
+		return nodes.Format{}, err
 	}
 	return found.Format, nil
 }
@@ -94,8 +88,8 @@ func (s *replicatedState) startFormat(entry logEntry, term uint64) (any, error) 
 		return applied, err
 	}
 	started := s.nodes.Format()
-	if started.Number > s.newest {
-		return nil, wrongFormat(started.Check(s.newest))
+	if err := tooOldFor(started, s.newest); err != nil {
+		return nil, err
 	}
 	s.log.Info("the cluster uses a new format", "format", started.Number, "snapshot", started.Snapshot, "snapshot_node", started.NodeID)
 	s.reportFormat(&before, entry.Time)
@@ -168,18 +162,15 @@ func (s *store) needFormatOf(entries []*raft.Log) error {
 // before the format started. If the node stopped before it applied the start, only the log
 // has that name.
 func (s *store) checkFormat(newest int) error {
-	needed := s.needed
-	if needed.Number <= newest {
-		return nil
+	tooOld := tooOldFor(s.needed, newest)
+	if tooOld == nil || s.needed.Snapshot != "" {
+		return tooOld
 	}
-	if needed.Snapshot == "" {
-		started, err := s.startOf(needed.Number)
-		if err != nil {
-			return err
-		}
-		needed = started
+	started, err := s.startOf(s.needed.Number)
+	if err != nil {
+		return err
 	}
-	return wrongFormat(needed.Check(newest))
+	return tooOldFor(started, newest)
 }
 
 // startOf finds the entry in the log that started a format, for the name of its snapshot.

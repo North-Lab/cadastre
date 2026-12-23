@@ -182,8 +182,8 @@ in
         Restart = "always";
         RestartSec = 2;
         # 3 is the exit code of a node that waits to join. 4 is that of one that was removed
-        # from its cluster, and 5 that of a version that is too old for it. Both would answer
-        # from old zones after each start.
+        # from its cluster, and 5 that of a version that is too old or too new for it. Both
+        # would answer from old zones after each start.
         SuccessExitStatus = 3;
         RestartPreventExitStatus = [
           3

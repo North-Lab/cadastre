@@ -225,7 +225,7 @@ While a node is cut off, it does not hear what the others change. So it can give
 
 ## Upgrade
 
-Upgrade one node at a time, while the others answer and take changes. Each node must run the version before or a later one that [can take part](#versions-that-can-take-part):
+Upgrade one node at a time, while the others answer and take changes. If the stopped node was the leader, a change that was under way can get an answer of 503 that says that it may have been made or not: do what [the loss of a node](#when-nodes-fail) asks for. Each node must run the version before or a later one that [can take part](#versions-that-can-take-part):
 
 1. Check that every node works. With three nodes, `quorum` in `/v1/status` must be true on each, and no disk may be full.
 2. Stop one node, replace the `cadastre` binary, and start it.
@@ -252,8 +252,10 @@ With two nodes, neither takes changes while the other one is stopped. DNS goes o
 
 A version takes part in a cluster that uses its newest format or the one before. Otherwise `cadastre join` and `cadastre serve` stop, and say which format the cluster uses and which ones the version knows. A node that starts while it cannot reach the others answers from its last known state at first, and stops once they refuse it. A join token is still good after that. `reads_format` in `GET /v1/nodes` has the newest that each node reads.
 
-- **Too old:** use a newer version. `cadastre serve` ends with exit code 5. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: until the node reaches the others, it could answer from old zones.
-- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. `cadastre serve` ends with exit code 1, and may be started again. That alone does not help, because the format in between waits for this node too, so install the version in between here as well.
+In both cases `cadastre serve` ends with exit code 5, and its log says whether the version is too old or too new, and what to install. A service manager should not start it again by itself after that, as [the NixOS module](#run-it-on-nixos) does not: it would be refused again, and until the node reaches the others, it could answer from old zones.
+
+- **Too old:** install a newer version.
+- **Too new:** you skipped a version. Install one in between on every node first, and wait until its format is `in_use`. If every node had that one already, its format never started, and the usual cause is a missing `snapshots.directory`. That format waits for this node too, so install the version in between here as well.
 
 So give every node a `snapshots.directory`. Without one on the leader, no format starts, and a later upgrade is refused.
 

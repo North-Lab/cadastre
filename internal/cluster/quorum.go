@@ -184,6 +184,11 @@ func (n *Node) loadAll(ctx context.Context) error {
 	for {
 		err := n.load(ctx)
 		if unreadable := n.state.unreadable(); unreadable != nil {
+			// The node can have found the start of the format in its own log, before anyone
+			// refused it.
+			if errors.Is(unreadable, ErrWrongFormat) {
+				n.refused <- unreadable
+			}
 			return unreadable
 		}
 		if err == nil {

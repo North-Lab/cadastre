@@ -179,8 +179,8 @@ func decode(from io.Reader, into any) error {
 func (s *replicatedState) apply(log *raft.Log) (any, error) {
 	if format, err := formatOf(log); err != nil {
 		return nil, err
-	} else if format > s.newest {
-		return nil, fmt.Errorf("it is in format %d, and this version reads only formats up to %d", format, s.newest)
+	} else if err := tooOldFor(nodes.Format{Number: format}, s.newest); err != nil {
+		return nil, err
 	}
 	var entry logEntry
 	if err := decode(bytes.NewReader(log.Data), &entry); err != nil {
