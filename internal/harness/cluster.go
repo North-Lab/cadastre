@@ -39,7 +39,7 @@ func (n *Node) NewJoinToken() client.CreatedJoinToken {
 // RunJoin runs the command with which the node of this config joins through another.
 func RunJoin(t testing.TB, config *Config, through *Node, token string) Result {
 	t.Helper()
-	return Run(t, token+"\n", "join", "-bootstrap", config.Write(t), through.ClusterAddress)
+	return runIn(t, config.namespace, token+"\n", "join", "-bootstrap", config.Write(t), through.ClusterAddress)
 }
 
 // StartJoined starts a new node in the cluster of another one.

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -33,6 +34,10 @@ type Config struct {
 	// Env is added to the environment of the node.
 	Env      []string
 	settings map[string]any
+	// namespace is the network namespace of the node, if it has one of its own.
+	namespace string
+	// dial reaches the node from beside it. It is nil without a namespace.
+	dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 func NewConfig(t testing.TB) *Config {

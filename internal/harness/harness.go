@@ -61,9 +61,14 @@ type Result struct {
 
 func Run(t testing.TB, stdin string, args ...string) Result {
 	t.Helper()
+	return runIn(t, "", stdin, args...)
+}
+
+func runIn(t testing.TB, namespace, stdin string, args ...string) Result {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), exitDeadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	cmd := commandIn(ctx, namespace, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -76,6 +81,13 @@ func Run(t testing.TB, stdin string, args ...string) Result {
 		t.Fatal(err)
 	}
 	return Result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+}
+
+func commandIn(ctx context.Context, namespace string, args ...string) *exec.Cmd {
+	if namespace == "" {
+		return exec.CommandContext(ctx, binaryPath, args...)
+	}
+	return exec.CommandContext(ctx, "ip", append([]string{"netns", "exec", namespace, binaryPath}, args...)...)
 }
 
 // Command returns the binary's command for tests that need more control than Run gives.
@@ -122,7 +134,7 @@ func (n *Node) StartUnready() {
 
 func (n *Node) startUntil(message string) {
 	n.t.Helper()
-	n.cmd = Command("serve", "-bootstrap", n.Config.Write(n.t))
+	n.cmd = commandIn(context.Background(), n.Config.namespace, "serve", "-bootstrap", n.Config.Write(n.t))
 	n.cmd.Env = append(os.Environ(), n.Config.Env...)
 	stderr, err := n.cmd.StderrPipe()
 	if err != nil {
@@ -253,7 +265,7 @@ func (n *Node) HTTPClient() *http.Client {
 	}
 	return &http.Client{
 		Timeout:   deadline,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true, DialContext: n.Config.dial},
 	}
 }
 
