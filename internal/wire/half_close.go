@@ -20,7 +20,8 @@ const (
 // halfCloseListener accepts connections on which answers may still be due when
 // the client sends no more, or has closed its side. The library then closes the
 // connection, even if a handler is still waiting for an upstream or is in the
-// middle of a zone transfer.
+// middle of a zone transfer. It does the same after the last query that it takes
+// over one connection.
 type halfCloseListener struct{ net.Listener }
 
 func (l halfCloseListener) Accept() (net.Conn, error) {
@@ -35,6 +36,8 @@ type halfCloseConn struct {
 	net.Conn
 	queries frameCounter
 	replied chan struct{}
+	// waiting is done once, so that a query without a reply delays the end once.
+	waiting sync.Once
 
 	// writing makes each reply's deadline its own.
 	writing sync.Mutex
@@ -44,6 +47,7 @@ type halfCloseConn struct {
 	mu        sync.Mutex
 	replies   int
 	transfers int
+	broken    bool
 }
 
 // SetDeadline leaves writes alone. The library calls it before it waits for the
@@ -87,9 +91,23 @@ func (c *halfCloseConn) Read(p []byte) (int, error) {
 	}
 	c.queries.add(p[:n])
 	if errors.Is(err, io.EOF) {
-		c.waitForReplies()
+		c.waiting.Do(c.waitForReplies)
 	}
 	return n, err
+}
+
+func (c *halfCloseConn) Close() error {
+	c.waiting.Do(c.waitForReplies)
+	return c.Conn.Close()
+}
+
+// breakOff closes the connection without waiting for replies.
+func (c *halfCloseConn) breakOff() {
+	c.mu.Lock()
+	c.broken = true
+	c.mu.Unlock()
+	c.Conn.Close()
+	c.wake()
 }
 
 func (c *halfCloseConn) waitForReplies() {
@@ -105,7 +123,7 @@ func (c *halfCloseConn) waitForReplies() {
 func (c *halfCloseConn) isIdle() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.replies >= c.queries.complete
+	return c.broken || c.replies >= c.queries.complete
 }
 
 // expectAnotherReply says that the next reply is not the last one to its query.
@@ -123,16 +141,21 @@ func (c *halfCloseConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	c.writing.Unlock()
 	if err != nil {
-		c.Conn.Close()
+		c.breakOff()
 	}
 	c.mu.Lock()
 	c.replies++
 	c.mu.Unlock()
+	c.wake()
+	return n, err
+}
+
+// wake lets waitForReplies look again.
+func (c *halfCloseConn) wake() {
 	select {
 	case c.replied <- struct{}{}:
 	default:
 	}
-	return n, err
 }
 
 // frameCounter counts the messages in a TCP stream, each of which has its

@@ -117,7 +117,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r sign
 		return
 	}
 	// A client that stops reading must not keep the node from stopping.
-	defer context.AfterFunc(ctx, func() { stream.Close() })()
+	defer context.AfterFunc(ctx, func() { stream.breakOff() })()
 
 	becomeResponse(m)
 	fill(m, Response{Authoritative: true})
@@ -127,7 +127,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r sign
 		m.Answer, records = toRRs(records[:n]), records[n:]
 		if err := r.sign(m, Success, &options); err != nil {
 			s.log.Error("a zone transfer broke off", "zone", zone, "key", string(r.keyName), "error", fmt.Errorf("packing a message: %w", err))
-			stream.Close()
+			stream.breakOff()
 			return
 		}
 		if len(records) > 0 {
