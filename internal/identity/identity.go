@@ -164,7 +164,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	for _, session := range snapshot.Sessions {
-		if _, err := restored.Apply(session.Identity(), Change{Operation: CreateSession, Session: &session}); err != nil {
+		if err := restored.restoreSession(session); err != nil {
 			return nil, fmt.Errorf("session %s: %w", session.ID, err)
 		}
 	}

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"writer\":{\"kind\":\"\"},\"identity\":{\"operation\":\"create-session\",\"session\":{\"id\":\"00\",\"issuer\":\"https://id.example.com/\",\"Client_id\":\"cadastre\",\"hAsh\":\"0\"},\"At\":\"0000-01-10T00:00:00Z\"}}")
