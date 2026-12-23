@@ -80,10 +80,11 @@ func (r *recordSetResource) ValidateConfig(ctx context.Context, req resource.Val
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	check(&resp.Diagnostics, zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
+	wanted := zones.RecordSet{
 		Name: settings.Name, Type: string(settings.Type), Values: settings.Values,
 		TTL: checkSeconds(&resp.Diagnostics, "ttl", config.TTL),
-	}})
+	}
+	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
 
 func (r *recordSetResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

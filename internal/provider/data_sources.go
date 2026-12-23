@@ -98,8 +98,13 @@ func (d *recordSetData) Read(ctx context.Context, req datasource.ReadRequest, re
 		return
 	}
 	set, err := findRecordSet(ctx, d.api, wanted.ZoneID.ValueString(), wanted.Name.ValueString(), wanted.Type.ValueString())
+	const summary = "The record set was not read"
+	if isMissing(err) {
+		resp.Diagnostics.AddAttributeError(path.Root("zone_id"), summary, err.Error())
+		return
+	}
 	if err != nil {
-		report(&resp.Diagnostics, "The record set was not read", err)
+		report(&resp.Diagnostics, summary, err)
 		return
 	}
 	found := newRecordSetModel(ctx, set, &resp.Diagnostics)

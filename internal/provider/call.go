@@ -27,22 +27,14 @@ func (r *refusal) Error() string {
 	return http.StatusText(r.status)
 }
 
-// call reads the answer to one of the generated client's requests.
-func call[T any](response *http.Response, err error) (T, error) {
-	var result T
-	body, err := read(response, err)
-	if err != nil {
-		return result, err
-	}
-	if json.Unmarshal(body, &result) != nil || !isComplete(result) {
-		return result, notFromAPI(response)
-	}
-	return result, nil
+// object is what the API answers with. isComplete needs a case for each.
+type object interface {
+	client.Zone | client.RecordSet | client.ZoneList | client.RecordSetList
 }
 
 // isComplete tells the API's objects from other JSON, which decodes too.
-func isComplete(result any) bool {
-	switch result := result.(type) {
+func isComplete[T object](result T) bool {
+	switch result := any(result).(type) {
 	case client.Zone:
 		return result.Id != ""
 	case client.RecordSet:
@@ -54,6 +46,19 @@ func isComplete(result any) bool {
 	default:
 		panic(fmt.Sprintf("the provider does not know how to check a %T", result))
 	}
+}
+
+// call reads the answer to one of the generated client's requests.
+func call[T object](response *http.Response, err error) (T, error) {
+	var result T
+	body, err := read(response, err)
+	if err != nil {
+		return result, err
+	}
+	if json.Unmarshal(body, &result) != nil || !isComplete(result) {
+		return result, notFromAPI(response)
+	}
+	return result, nil
 }
 
 func notFromAPI(response *http.Response) error {

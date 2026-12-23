@@ -11,10 +11,9 @@ import (
 
 const invalidConfiguration = "The configuration is invalid"
 
-// check applies the rules that a node would, except those that depend on what
-// else exists.
-func check(diags *diag.Diagnostics, change zones.Change) {
-	err := change.Check()
+// reportInvalid adds an error for the mistake that one of the node's own rules
+// found, if any.
+func reportInvalid(diags *diag.Diagnostics, err error) {
 	var problem *zones.Problem
 	switch {
 	case errors.As(err, &problem):

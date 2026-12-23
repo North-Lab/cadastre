@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -57,13 +58,23 @@ const (
 	soaTTLText        = "Seconds for which clients may remember the SOA record."
 )
 
+// The defaults of the API, which a test compares.
+const (
+	defaultMailbox     = "nobody.invalid."
+	defaultRefresh     = 3600
+	defaultRetry       = 1200
+	defaultExpire      = 604800
+	defaultNegativeTTL = 300
+	defaultSOATTL      = 3600
+)
+
 func (r *zoneResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = "cadastre_zone"
 }
 
 func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	setting := func(description string) schema.Int32Attribute {
-		return schema.Int32Attribute{Optional: true, Computed: true, Description: description}
+	setting := func(description string, otherwise int32) schema.Int32Attribute {
+		return schema.Int32Attribute{Optional: true, Computed: true, Description: fmt.Sprintf("%s The default is %d.", description, otherwise)}
 	}
 	resp.Schema = schema.Schema{
 		Description: "A domain whose records Cadastre holds itself. Deleting it also deletes every record set in it.",
@@ -84,12 +95,12 @@ func (r *zoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Description: soaText + " A setting that is left out has its default.",
 				Attributes: map[string]schema.Attribute{
 					"primary_server": schema.StringAttribute{Optional: true, Computed: true, Description: primaryServerText + " The default is the name of the zone."},
-					"mailbox":        schema.StringAttribute{Optional: true, Computed: true, Description: mailboxText + " The default is nobody.invalid."},
-					"refresh":        setting(refreshText + " The default is 3600."),
-					"retry":          setting(retryText + " The default is 1200."),
-					"expire":         setting(expireText + " The default is 604800."),
-					"negative_ttl":   setting(negativeTTLText + " The default is 300."),
-					"ttl":            setting(soaTTLText + " The default is 3600."),
+					"mailbox":        schema.StringAttribute{Optional: true, Computed: true, Description: mailboxText + " The default is " + defaultMailbox},
+					"refresh":        setting(refreshText, defaultRefresh),
+					"retry":          setting(retryText, defaultRetry),
+					"expire":         setting(expireText, defaultExpire),
+					"negative_ttl":   setting(negativeTTLText, defaultNegativeTTL),
+					"ttl":            setting(soaTTLText, defaultSOATTL),
 				},
 			},
 		},
@@ -107,14 +118,10 @@ func (r *zoneResource) ValidateConfig(ctx context.Context, req resource.Validate
 	}
 	var config zoneModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	var soa soaModel
-	if !config.SOA.IsNull() {
-		resp.Diagnostics.Append(config.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
-	}
+	soa := config.soaWithDefaults(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	soa = soa.withDefaults(config.Name)
 	wanted := zones.Zone{Name: config.Name.ValueString(), SOA: zones.SOA{
 		PrimaryServer: soa.PrimaryServer.ValueString(),
 		Mailbox:       soa.Mailbox.ValueString(),
@@ -124,7 +131,7 @@ func (r *zoneResource) ValidateConfig(ctx context.Context, req resource.Validate
 		NegativeTTL:   checkSeconds(&resp.Diagnostics, "soa.negative_ttl", soa.NegativeTTL),
 		TTL:           checkSeconds(&resp.Diagnostics, "soa.ttl", soa.TTL),
 	}}
-	check(&resp.Diagnostics, zones.Change{Operation: zones.CreateZone, Zone: &wanted})
+	reportInvalid(&resp.Diagnostics, wanted.Check())
 }
 
 // ModifyPlan plans the default of each SOA setting that is left out. Without
@@ -138,15 +145,16 @@ func (r *zoneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	if resp.Diagnostics.HasError() || config.SOA.IsUnknown() {
 		return
 	}
-	var soa soaModel
-	if !config.SOA.IsNull() {
-		resp.Diagnostics.Append(config.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
-	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("soa"), soa.withDefaults(config.Name))...)
+	soa := config.soaWithDefaults(ctx, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("soa"), soa)...)
 }
 
-// withDefaults has the defaults of the API, which a test compares.
-func (s soaModel) withDefaults(zone types.String) soaModel {
+// soaWithDefaults has the default of each setting that is left out.
+func (m zoneModel) soaWithDefaults(ctx context.Context, diags *diag.Diagnostics) soaModel {
+	var soa soaModel
+	if !m.SOA.IsNull() {
+		diags.Append(m.SOA.As(ctx, &soa, basetypes.ObjectAsOptions{})...)
+	}
 	text := func(value *types.String, otherwise types.String) {
 		if value.IsNull() {
 			*value = otherwise
@@ -157,14 +165,14 @@ func (s soaModel) withDefaults(zone types.String) soaModel {
 			*value = types.Int32Value(otherwise)
 		}
 	}
-	text(&s.PrimaryServer, zone)
-	text(&s.Mailbox, types.StringValue("nobody.invalid."))
-	number(&s.Refresh, 3600)
-	number(&s.Retry, 1200)
-	number(&s.Expire, 604800)
-	number(&s.NegativeTTL, 300)
-	number(&s.TTL, 3600)
-	return s
+	text(&soa.PrimaryServer, m.Name)
+	text(&soa.Mailbox, types.StringValue(defaultMailbox))
+	number(&soa.Refresh, defaultRefresh)
+	number(&soa.Retry, defaultRetry)
+	number(&soa.Expire, defaultExpire)
+	number(&soa.NegativeTTL, defaultNegativeTTL)
+	number(&soa.TTL, defaultSOATTL)
+	return soa
 }
 
 func (r *zoneResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

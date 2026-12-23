@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -223,19 +224,55 @@ func TestTofuKeepsAnObjectWhoseReplacementIsInvalid(t *testing.T) {
 	t.Parallel()
 	node, tofu := startWithTofu(t, homeZone+www)
 	tofu.Apply()
-	for _, test := range []struct{ name, config, address string }{
-		{"a type", homeZone + strings.Replace(www, "\"A\"", "\"a\"", 1), "cadastre_record_set.www"},
-		{"values of another type", homeZone + strings.Replace(www, "\"A\"", "\"AAAA\"", 1), "cadastre_record_set.www"},
-		{"a new name and a bad value", homeZone + strings.NewReplacer("www.home", "web.home", "192.0.2.11", "x").Replace(www), "cadastre_record_set.www"},
-		{"a new zone with a bad SOA", strings.NewReplacer("home.example", "lab.example", "}", "  soa = { refresh = -1 }\n}").Replace(homeZone) + www, "cadastre_zone.home"},
+	for _, test := range []struct{ name, config, address, reason string }{
+		{"a type", homeZone + strings.Replace(www, "\"A\"", "\"a\"", 1), "cadastre_record_set.www", `"a" is not a supported record type`},
+		{"values of another type", homeZone + strings.Replace(www, "\"A\"", "\"AAAA\"", 1), "cadastre_record_set.www", "is not a valid AAAA value"},
+		{"a new name and a bad value", homeZone + strings.NewReplacer("www.home", "web.home", "192.0.2.11", "x").Replace(www), "cadastre_record_set.www", `"x" is not a valid A value`},
+		{"a new zone with a bad SOA", strings.NewReplacer("home.example", "lab.example", "}", "  soa = { refresh = -1 }\n}").Replace(homeZone) + www, "cadastre_zone.home", "soa.refresh: it cannot be negative"},
 	} {
 		tofu.Write(test.config)
-		if errs := tofu.Refused("plan"); len(errs) != 1 || errs[0].Address != test.address {
+		if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || errs[0].Address != test.address || !strings.Contains(errs[0].Detail, test.reason) {
 			t.Errorf("%s: %+v", test.name, errs)
 		}
 	}
 	if got := resolve(t, node, "www.home.example."); len(got) != 2 {
 		t.Errorf("the answer is %q", got)
+	}
+}
+
+func TestTofuPlansWithValuesThatAreNotKnownYet(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, homeZone+www)
+	tofu.Apply()
+	config := func(refresh, value string) string {
+		return `
+resource "terraform_data" "input" {
+  input = { name = "lab.example", refresh = ` + refresh + `, value = "` + value + `" }
+}
+resource "cadastre_zone" "home" {
+  name = terraform_data.input.output.name
+  soa  = { refresh = terraform_data.input.output.refresh }
+}
+` + strings.NewReplacer(`"www.home.example"`, `"www.${terraform_data.input.output.name}"`, `"192.0.2.10"`, "terraform_data.input.output.value").Replace(www)
+	}
+	tofu.Write(config("7", "192.0.2.12"))
+	requirePlan(t, tofu, map[string]string{"terraform_data.input": "create", "cadastre_zone.home": "delete create", "cadastre_record_set.www": "delete create"})
+	tofu.Apply()
+	if got := listZones(t, node); len(got) != 1 || got[0].Name != "lab.example" || *got[0].Soa.Refresh != 7 || *got[0].Soa.PrimaryServer != "lab.example" {
+		t.Errorf("the zones are %s", describe(got))
+	}
+	if got := resolve(t, node, "www.lab.example."); !slices.Equal(got, []string{"www.lab.example. 300 A 192.0.2.11", "www.lab.example. 300 A 192.0.2.12"}) {
+		t.Errorf("the answer is %q", got)
+	}
+
+	for _, test := range []struct{ name, config, address, code, reason string }{
+		{"an SOA setting", config("-1", "192.0.2.12"), "cadastre_zone.home", "soa ", "soa.refresh"},
+		{"a value", config("7", "x"), "cadastre_record_set.www", "values ", `"x" is not a valid A value`},
+	} {
+		tofu.Write(test.config)
+		if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || errs[0].Address != test.address || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), test.code) || !strings.Contains(errs[0].Detail, test.reason) {
+			t.Errorf("%s: %+v", test.name, errs)
+		}
 	}
 }
 
@@ -247,9 +284,15 @@ func TestTofuDoesNotAdoptWhatExists(t *testing.T) {
 		t.Errorf("creating the same zone: %+v", errs)
 	}
 	tofu.MustRun("import", "cadastre_zone.home", "home.example")
-	for _, values := range [][]string{{"192.0.2.10", "192.0.2.11"}, {"192.0.2.11", "192.0.2.10"}} {
-		set := createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 300, values...))
-		if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || errs[0].Address != "cadastre_record_set.www" || !strings.Contains(errs[0].Detail, "already") {
+	for _, test := range []struct {
+		values []string
+		reason string
+	}{
+		{[]string{"192.0.2.10", "192.0.2.11"}, "add a moved block"},
+		{[]string{"192.0.2.11", "192.0.2.10"}, "already has a A record set"},
+	} {
+		set := createRecordSet(t, node, zone.Id, recordSet("www.home.example", "A", 300, test.values...))
+		if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || errs[0].Address != "cadastre_record_set.www" || !strings.Contains(errs[0].Detail, test.reason) {
 			t.Errorf("creating the same record set: %+v", errs)
 		}
 		if _, err := node.AdminClient().DeleteRecordSetWithResponse(t.Context(), zone.Id, set.Id); err != nil {
@@ -258,13 +301,13 @@ func TestTofuDoesNotAdoptWhatExists(t *testing.T) {
 	}
 	tofu.Apply()
 
-	// OpenTofu may create the new block's object before it deletes the old one's.
-	tofu.Write(homeZone + strings.Replace(www, "\"www\"", "\"web\"", 1))
-	if result := tofu.Run("apply", "-auto-approve", "-no-color"); result.Code == 0 {
-		tofu.RequireEmptyPlan()
-	} else if !strings.Contains(result.Stderr, "moved") {
-		t.Errorf("renaming the block failed with %s", result.Stderr)
-	}
+	tofu.Write(homeZone + strings.Replace(www, "\"www\"", "\"web\"", 1) + `
+moved {
+  from = cadastre_record_set.www
+  to   = cadastre_record_set.web
+}
+`)
+	requirePlan(t, tofu, map[string]string{})
 	tofu.Apply()
 	if got := resolve(t, node, "www.home.example."); len(got) != 2 {
 		t.Errorf("after renaming the block the answer is %q", got)
@@ -282,7 +325,7 @@ func TestTofuNamesTheProviderSettingAtFault(t *testing.T) {
 		{"no password", "CADASTRE_PASSWORD", "", "CADASTRE_PASSWORD"},
 		{"a wrong password", "CADASTRE_PASSWORD", "wrong", "valid credentials are required"},
 		{"a CA file without certificates", "CADASTRE_CA_CERTIFICATE_FILE", tofu.Dir + "/empty.pem", "no PEM certificate"},
-		{"another CA", "CADASTRE_CA_CERTIFICATE_FILE", otherConfig.Path("tls.crt"), "certificate"},
+		{"another CA", "CADASTRE_CA_CERTIFICATE_FILE", otherConfig.Path("tls.crt"), "certificate signed by unknown authority"},
 	} {
 		good := map[string]string{"CADASTRE_URL": node.URL(), "CADASTRE_PASSWORD": harness.AdminPassword, "CADASTRE_CA_CERTIFICATE_FILE": node.Config.Path("tls.crt")}
 		tofu.Setenv(test.variable, test.value)
@@ -298,28 +341,32 @@ func TestTofuNamesTheProviderSettingAtFault(t *testing.T) {
 	tofu.Setenv("CADASTRE_URL", "")
 	tofu.Setenv("CADASTRE_PASSWORD", "")
 	tofu.Setenv("CADASTRE_CA_CERTIFICATE_FILE", "")
-	tofu.Write(homeZone + `
+	inBlock := homeZone + `
 provider "cadastre" {
   url                 = "` + node.URL() + `"
   password            = "` + harness.AdminPassword + `"
   ca_certificate_file = "` + node.Config.Path("tls.crt") + `"
 }
-`)
-	tofu.Apply()
+`
+	const unknown = `
+resource "terraform_data" "node" {
+  input = "%s"
 }
-
-func TestTofuKeepsObjectsWhenSomethingElseAnswers404(t *testing.T) {
-	t.Parallel()
-	node, tofu := startWithTofu(t, homeZone)
-	tofu.Apply()
-	stranger := httptest.NewUnstartedServer(http.NotFoundHandler())
-	stranger.TLS = serverTLS(t, node)
-	stranger.StartTLS()
-	defer stranger.Close()
-	tofu.Setenv("CADASTRE_URL", stranger.URL)
-	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "404") {
-		t.Errorf("the errors are %+v", errs)
+`
+	urlFromResource := strings.Replace(inBlock, `"`+node.URL()+`"`, "terraform_data.node.output", 1) + fmt.Sprintf(unknown, node.URL())
+	for _, test := range []struct{ name, config, code, reason string }{
+		{"an address without TLS", strings.Replace(inBlock, "https://", "http://", 1), "url ", "https://"},
+		{"an empty password", strings.Replace(inBlock, harness.AdminPassword, "", 1), "password ", "CADASTRE_PASSWORD"},
+		{"a CA file without certificates", strings.Replace(inBlock, node.Config.Path("tls.crt"), tofu.Dir+"/empty.pem", 1), "ca_certificate_file ", "no PEM certificate"},
+		{"an address that is not known yet", urlFromResource, "url ", "url depends on something that OpenTofu has not created"},
+	} {
+		tofu.Write(test.config)
+		if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), test.code) || !strings.Contains(errs[0].Detail, test.reason) {
+			t.Errorf("%s in the provider block: %+v", test.name, errs)
+		}
 	}
+	tofu.MustRun("apply", "-auto-approve", "-target=terraform_data.node")
+	tofu.Apply()
 }
 
 func TestTofuTrustsOnlyAnswersOfTheAPI(t *testing.T) {
@@ -347,6 +394,7 @@ func TestTofuTrustsOnlyAnswersOfTheAPI(t *testing.T) {
 		"a redirect": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
 		},
+		"a 404": http.NotFound,
 		"other JSON": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte("{\"status\":\"ok\"}"))
@@ -461,6 +509,11 @@ resource "cadastre_record_set" "copy" {
 		t.Errorf("without the zone: %+v", errs)
 	}
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
+	tofu.Write(strings.Replace(reads, "data.cadastre_zone.home.id", `"none"`, 1))
+	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no zone with the ID "none"`) || !strings.HasPrefix(strings.TrimSpace(errs[0].Snippet.Code), "zone_id ") {
+		t.Errorf("with an unknown zone: %+v", errs)
+	}
+	tofu.Write(reads)
 	if errs := tofu.Refused("plan"); len(errs) != 1 || !strings.Contains(errs[0].Detail, `no A record set for "WWW.home.example."`) {
 		t.Errorf("without the record set: %+v", errs)
 	}

@@ -117,6 +117,8 @@ mkdir -p "$dir"
 go build -o "$dir/" ./cmd/terraform-provider-cadastre
 ```
 
+Build it from the same version as the node, and again when you upgrade the node: an older provider refuses types and values that only a newer node knows.
+
 OpenTofu then uses that copy and never asks a registry for this provider. `.terraform.lock.hcl` holds its checksum, so after a new build with the same version, delete the provider's entry from that file and run `tofu init` again.
 
 Describe a zone and a record set in `main.tf`:
@@ -181,7 +183,7 @@ tofu import cadastre_record_set.www 'home.example www.home.example A'
 
 An ID works in place of the zone's name, and a record set's ID in place of its name and type. With `import` blocks, `tofu plan -generate-config-out=FILE` writes the configuration too.
 
-The provider never adopts an object that exists: creating it again is refused until you import it. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
+The provider never adopts an object that exists: creating it again is refused until you import it. This also happens when a node created an object but its answer was lost, in a timeout for example. After you rename a resource's block, add a `moved` block, or OpenTofu deletes the object and creates it again.
 
 ## Logs
 
