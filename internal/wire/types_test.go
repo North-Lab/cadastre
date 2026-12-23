@@ -27,12 +27,8 @@ func TestEveryTypeOfTheLibraryIsStoredOrRefusedWithAReason(t *testing.T) {
 
 func TestTheExampleForEachTypeIsValid(t *testing.T) {
 	t.Parallel()
-	for number, expected := range storedTypes {
-		_, example, ok := strings.Cut(expected, "such as ")
-		if !ok {
-			continue
-		}
-		if _, err := ParseData(Type(number), example); err != nil {
+	for recordType, help := range storedTypes {
+		if _, err := ParseData(recordType, help.example); err != nil {
 			t.Error(err)
 		}
 	}

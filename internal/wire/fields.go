@@ -14,13 +14,14 @@ const maxStringLength = 255
 func FormatText(text string) string {
 	var strs []string
 	for len(text) > maxStringLength {
-		strs = append(strs, quote(text[:maxStringLength]))
+		strs = append(strs, Quote(text[:maxStringLength]))
 		text = text[maxStringLength:]
 	}
-	return strings.Join(append(strs, quote(text)), " ")
+	return strings.Join(append(strs, Quote(text)), " ")
 }
 
-func quote(text string) string {
+// Quote writes any text as one string in zone-file syntax.
+func Quote(text string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, c := range []byte(text) {
@@ -77,9 +78,4 @@ func (d Data) SRV() (priority, weight, port uint16, target Name) {
 func (d Data) CAA() (flags uint8, tag, value string) {
 	rr := d.rr.(*dns.CAA)
 	return rr.Flag, rr.Tag, rr.Value
-}
-
-// FormatCAA writes a CAA value, whose text is one string of any length.
-func FormatCAA(flags int32, tag, value string) string {
-	return fmt.Sprintf("%d %s %s", flags, tag, quote(value))
 }

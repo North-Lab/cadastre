@@ -268,14 +268,22 @@ func (m *recordSetModel) atField(from diag.Diagnostics) diag.Diagnostics {
 	}
 	var moved diag.Diagnostics
 	for _, d := range from {
-		var located diag.DiagnosticWithPath
-		if at, ok := d.(diag.DiagnosticWithPath); ok {
-			located = at
-		}
-		if located != nil && (located.Path().Equal(path.Root("values")) && m.Values.IsNull() || located.Path().Equal(path.Root("type")) && m.Type.IsNull()) {
+		if at, ok := d.(diag.DiagnosticWithPath); ok && m.isLeftOut(at.Path()) {
 			d = diag.WithPath(path.Root(f.name), diag.NewErrorDiagnostic(d.Summary(), d.Detail()))
 		}
 		moved.Append(d)
 	}
 	return moved
+}
+
+// isLeftOut reports whether a path is the type or the values, and the
+// configuration does not have it.
+func (m *recordSetModel) isLeftOut(at path.Path) bool {
+	switch {
+	case at.Equal(path.Root("type")):
+		return m.Type.IsNull()
+	case at.Equal(path.Root("values")):
+		return m.Values.IsNull()
+	}
+	return false
 }

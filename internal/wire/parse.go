@@ -112,7 +112,7 @@ var errSyntax = errors.New("syntax")
 func ParseData(t Type, text string) (Data, error) {
 	data, err := parseData(t, text)
 	if errors.Is(err, errSyntax) {
-		err = fmt.Errorf("expected %s", storedTypes[uint16(t)])
+		err = fmt.Errorf("expected %s", storedTypes[t])
 	}
 	if err != nil {
 		return Data{}, fmt.Errorf("%q is not a valid %s value: %w", text, t, err)

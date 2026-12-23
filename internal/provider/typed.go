@@ -71,8 +71,7 @@ var typedFields = []typedField{
 		place: func(m *recordSetModel) any { return &m.CAA },
 		parts: caaParts,
 		write: func(v attr.Value) string {
-			attributes := v.(types.Object).Attributes()
-			return wire.FormatCAA(attributes["flags"].(types.Int32).ValueInt32(), partText(v, "tag"), partText(v, "value"))
+			return fmt.Sprintf("%s %s %s", partText(v, "flags"), partText(v, "tag"), wire.Quote(partText(v, "value")))
 		},
 		read: func(_ string, data wire.Data) attr.Value {
 			flags, tag, value := data.CAA()

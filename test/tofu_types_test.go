@@ -350,3 +350,21 @@ resource "terraform_data" "input" {
 		t.Errorf("another type: %+v", errs)
 	}
 }
+
+func TestTofuReplacesARecordSetWhoseTypeIsNotKnownYet(t *testing.T) {
+	t.Parallel()
+	node, tofu := startWithTofu(t, homeZone+block("www", "type = \"A\"\n  values = [\"192.0.2.1\"]"))
+	tofu.Apply()
+	tofu.Write(`
+resource "terraform_data" "input" {
+  input = "A"
+}
+` + homeZone + block("www", `type = terraform_data.input.output
+  values = ["192.0.2.1"]`))
+	requirePlan(t, tofu, map[string]string{"terraform_data.input": "create", "cadastre_record_set.www": "delete create"})
+	tofu.Apply()
+	if got := resolve(t, node, "www.home.example."); !slices.Equal(got, []string{"www.home.example. 60 A 192.0.2.1"}) {
+		t.Errorf("the answer is %q", got)
+	}
+	requirePlan(t, tofu, map[string]string{})
+}

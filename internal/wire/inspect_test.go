@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"codeberg.org/miekg/dns"
@@ -117,11 +116,10 @@ func TestEveryMailboxThatCanBeStoredPassesTheInspection(t *testing.T) {
 	t.Parallel()
 	const mailbox = `joe\.north.example.`
 	found := 0
-	for number, expected := range storedTypes {
-		_, example, _ := strings.Cut(expected, "such as ")
-		data, err := ParseData(Type(number), example)
+	for recordType, help := range storedTypes {
+		data, err := ParseData(recordType, help.example)
 		if err != nil {
-			continue
+			t.Fatal(err)
 		}
 		hasMailbox := false
 		eachName(data.rr, func(text string, isMailbox bool) (string, error) {
@@ -140,7 +138,7 @@ func TestEveryMailboxThatCanBeStoredPassesTheInspection(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := checkNames(m.Data); err != nil {
-			t.Errorf("%s: %v", Type(number), err)
+			t.Errorf("%s: %v", recordType, err)
 		}
 	}
 	if found == 0 {
