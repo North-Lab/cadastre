@@ -1,6 +1,6 @@
 # Cadastre
 
-> **Status: design.** Nothing here serves DNS yet.
+> **Status: early development.** A node runs and answers its API. Nothing here serves DNS yet.
 
 Cadastre is DNS, DHCP and IPAM (DDI) as one system, in one binary with no outside dependencies. It runs on a single node, or as a cluster of three that keeps answering and accepting changes when any one node is lost.
 
@@ -17,4 +17,6 @@ Public authoritative DNS is not a goal.
 
 - `GLOSSARY.md`: the words this project uses.
 - `docs/adr/`: the decisions, and why.
+- `docs/operating.md`: how to run it.
+- `api/openapi.yaml`: the API, generated from the code by `go generate ./...`.
 - GitHub Issues: the Spec for the current milestone, and its Tickets.
