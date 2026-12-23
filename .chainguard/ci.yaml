@@ -25,7 +25,8 @@ checks:
     description: All Go tests, including those that start the real binary and use it over the network and with OpenTofu.
     timeout: 20m
     network: *goproxy
-    cmd: [go, test, ./...]
+    # The package test alone takes more than 7 minutes on 2 processors, and Go's limit is 10.
+    cmd: [go, test, -timeout=15m, ./...]
   generated:
     description: The committed OpenAPI document and Go client are what the API's code generates.
     timeout: 10m

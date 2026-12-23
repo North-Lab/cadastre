@@ -118,6 +118,11 @@ func answers(address string) error {
 	return err
 }
 
+// framed puts the length in front of a message, as DNS over TCP does.
+func framed(packet []byte) []byte {
+	return append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)
+}
+
 func askOverTCP(address string, packet []byte) ([]byte, error) {
 	connection, err := net.DialTimeout("tcp", address, time.Second)
 	if err != nil {
@@ -125,7 +130,7 @@ func askOverTCP(address string, packet []byte) ([]byte, error) {
 	}
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(time.Second))
-	if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+	if _, err := connection.Write(framed(packet)); err != nil {
 		return nil, err
 	}
 	var length [2]byte

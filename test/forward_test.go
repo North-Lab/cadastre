@@ -599,7 +599,7 @@ func TestClientThatStopsSendingOverTCPStillGetsItsAnswers(t *testing.T) {
 	const questions = 3
 	for i := range questions {
 		packet := clientQuery{name: fmt.Sprintf("host%d.example.", i)}.pack(t)
-		if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+		if _, err := connection.Write(framed(packet)); err != nil {
 			t.Fatal(err)
 		}
 	}

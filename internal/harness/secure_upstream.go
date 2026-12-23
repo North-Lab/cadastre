@@ -148,7 +148,7 @@ func serveDoT(listener net.Listener, respond func(network string, connection int
 				}
 				go func() {
 					if response := respond("dot", numberOf(connection), query); response != nil {
-						connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(response))), response...))
+						connection.Write(framed(response))
 					}
 				}()
 			}

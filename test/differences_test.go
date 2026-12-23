@@ -25,7 +25,7 @@ type difference struct {
 }
 
 // yxDomain says that a DNAME leads to a name that is too long, so there is nothing more.
-const yxDomain = 6
+const yxDomain = dnsmessage.RCode(6)
 
 var extendedError = regexp.MustCompile(`, option 15 [0-9a-f]*`)
 
@@ -37,7 +37,7 @@ var differences = []difference{
 		reference: "RFC 6761, section 6.2; ADR 0007",
 		applies:   func(c comparison) bool { return c.name == "test." },
 		change: func(_ comparison, r *reply) {
-			r.code, r.aa = 0, true
+			r.code, r.aa = dnsmessage.RCodeSuccess, true
 			r.authority = []string{"test. 10800 soa test. nobody.invalid. 1 3600 1200 604800 10800"}
 		},
 	},
@@ -112,21 +112,21 @@ var differences = []difference{
 		reason:    "The counts and the length contradict each other, so the message is not what its sender meant.",
 		reference: "RFC 1035, section 4.1.1",
 		applies:   unusual("bytes after the message"),
-		change:    func(_ comparison, r *reply) { r.code, r.aa, r.answer = 1, false, nil },
+		change:    func(_ comparison, r *reply) { r.code, r.aa, r.answer = dnsmessage.RCodeFormatError, false, nil },
 	},
 	{
 		what:      "REFUSED for a compressed question that points into the header",
 		reason:    "The pointer goes back, as it must, and gives a readable name that no zone has.",
 		reference: "RFC 1035, section 4.1.4",
 		applies:   unusual("a compressed question"),
-		change:    func(_ comparison, r *reply) { r.code, r.question = 5, "www.TypeAClassINET" },
+		change:    func(_ comparison, r *reply) { r.code, r.question = dnsmessage.RCodeRefused, "www.TypeAClassINET" },
 	},
 	{
 		what:      "FORMERR for no question",
 		reason:    "The reference server ends the connection, or takes the message for a request for a cookie. Cadastre has no cookies.",
 		reference: "RFC 7873, section 5.4; RFC 9619, section 4",
 		applies:   unusual("no question", "no question, with EDNS"),
-		change:    func(_ comparison, r *reply) { *r = reply{id: 1, code: 1, edns: r.edns} },
+		change:    func(_ comparison, r *reply) { *r = reply{id: 1, code: dnsmessage.RCodeFormatError, edns: r.edns} },
 	},
 	{
 		what:      "an OPT record in the reply when that of the query has a mistake",
@@ -147,21 +147,21 @@ var differences = []difference{
 		reason:    "Cadastre is no secondary server of any zone, so it does not know NOTIFY at all.",
 		reference: "RFC 8906, section 3.1.4",
 		applies:   unusual("opcode NOTIFY"),
-		change:    func(_ comparison, r *reply) { r.code = 4 },
+		change:    func(_ comparison, r *reply) { r.code = dnsmessage.RCodeNotImplemented },
 	},
 	{
 		what:      "REFUSED for an update without a key",
 		reason:    "Cadastre knows UPDATE and the reference server does not.",
 		reference: "RFC 2136, section 3.3; RFC 3007, section 3",
 		applies:   unusual("opcode UPDATE"),
-		change:    func(_ comparison, r *reply) { r.code = 5 },
+		change:    func(_ comparison, r *reply) { r.code = dnsmessage.RCodeRefused },
 	},
 	{
 		what:      "NOTIMP for a DNS Stateful Operation",
 		reason:    "The reference server says nothing.",
 		reference: "RFC 8490, section 5.1.1",
 		applies:   unusual("opcode DSO"),
-		change:    func(_ comparison, r *reply) { *r = reply{id: 1, opcode: 6, code: 4} },
+		change:    func(_ comparison, r *reply) { *r = reply{id: 1, opcode: 6, code: dnsmessage.RCodeNotImplemented} },
 	},
 	{
 		what:      "the CD flag comes back",
@@ -175,7 +175,7 @@ var differences = []difference{
 		reason:    "The other classes have no zones, and the version of the server is nobody's business.",
 		reference: "RFC 1035, section 3.2.4; RFC 4892, section 2",
 		applies:   unusual("class ANY", "class CH, version.bind"),
-		change:    func(_ comparison, r *reply) { r.code, r.answer = 5, nil },
+		change:    func(_ comparison, r *reply) { r.code, r.answer = dnsmessage.RCodeRefused, nil },
 	},
 	{
 		what:      "no padding",
@@ -189,14 +189,14 @@ var differences = []difference{
 		reason:    "It is the same for every name and over UDP, so it does not tell which zones there are.",
 		reference: "RFC 5936, sections 2.2.1 and 5",
 		applies:   unusual("a transfer without a key", "a transfer of no zone", "IXFR without a key or serial"),
-		change:    func(_ comparison, r *reply) { r.code = 5 },
+		change:    func(_ comparison, r *reply) { r.code = dnsmessage.RCodeRefused },
 	},
 	{
 		what:      "NOTIMP for a type that no record can have",
 		reason:    "The reference server says that the name has none, which is allowed too.",
 		reference: "RFC 8906, section 7; RFC 6895, section 3.1",
 		applies:   unusual("type 0", "type 41", "type 128", "type 249", "type 250", "type 253", "type 254"),
-		change:    func(_ comparison, r *reply) { r.code, r.aa, r.authority = 4, false, nil },
+		change:    func(_ comparison, r *reply) { r.code, r.aa, r.authority = dnsmessage.RCodeNotImplemented, false, nil },
 	},
 }
 
@@ -230,7 +230,7 @@ func everyRecordSet(c comparison, r *reply) {
 		return
 	}
 	slices.Sort(all)
-	r.code, r.tc, r.answer, r.authority, r.additional = 0, false, all, nil, nil
+	r.code, r.tc, r.answer, r.authority, r.additional = dnsmessage.RCodeSuccess, false, all, nil, nil
 	if c.ours.tc && c.askNode("tcp", c.packet).size > c.limit {
 		r.tc, r.answer = true, nil
 	}

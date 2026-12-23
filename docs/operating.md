@@ -594,13 +594,14 @@ One client that is broken, slow or hostile cannot use up a node. No setting chan
 
 | Limit | What happens above it |
 |---|---|
-| 64 open connections from one address, for DNS over TCP and for the API, each counted by itself | The node closes a new one at once, and logs `a client has too many connections, and gets no more`. |
-| 256 open connections from one IPv6 network (`/64`), counted the same way, because one machine can use every address in it | The same. |
-| 512 open connections in all, for each address and port of DNS and the API | A new one waits until another ends. |
+| 64 open connections from one address, for DNS over TCP, for the API and for the metrics, each counted by itself | The node closes a new one at once, and logs `a client has too many connections, and gets no more`. |
+| 256 open connections from one IPv6 prefix (`/64`), counted the same way, because one machine can use every address in it | The same. |
+| 512 open connections in all, for each address and port of DNS, the API and the metrics | A new one waits until another ends. |
 | 128 connections to the cluster's port that have not shown a certificate yet, for 10 seconds each, and 16 of machines that want to join | The node closes a new one at once. |
 | 16 questions in progress on one DNS connection | The node reads the next one after an answer. |
 | 10 seconds without a question on a DNS connection | The node closes it, as RFC 7766 allows. |
 | 4 seconds for a client to take a DNS answer, or 30 seconds for each part of an API answer | The node closes the connection. |
+| 10 seconds for a client of the API to finish the TLS handshake, and then the header of its request | The node closes the connection. |
 
 All clients behind one router with NAT, or behind one proxy, share an address and so its 64 connections. DNS over UDP needs no connection and has no such limit.
 

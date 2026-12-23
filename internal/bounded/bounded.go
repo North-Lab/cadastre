@@ -19,13 +19,13 @@ const (
 	// maxOfOneClient leaves room for several clients that each open all they can. Many
 	// devices can share one address, such as those behind a Tailscale subnet router.
 	maxOfOneClient = 64
-	// maxOfOneNetwork is for the /64 network of an IPv6 address, all of which one machine
-	// can use. All machines of a network at home are in one too, so it is not lower.
-	maxOfOneNetwork = 256
+	// maxOfOnePrefix is for the /64 prefix of an IPv6 address, all of which one machine can
+	// use. All machines at home can be in one too, so it is not lower.
+	maxOfOnePrefix = 256
 )
 
-// Listener limits the connections in all, and those of each address and IPv6 network. One
-// more in all waits until another ends. One more of an address or network is closed, or
+// Listener limits the connections in all, and those of each address and IPv6 prefix. One
+// more in all waits until another ends. One more of an address or prefix is closed, or
 // that client could take every place that others wait for.
 type Listener struct {
 	net.Listener
@@ -34,13 +34,13 @@ type Listener struct {
 
 	mu       sync.Mutex
 	open     map[netip.Addr]int
-	networks map[netip.Prefix]int
+	prefixes map[netip.Prefix]int
 }
 
 func NewListener(listener net.Listener, log *slog.Logger) *Listener {
 	return &Listener{
 		Listener: netutil.LimitListener(listener, maxConnections), log: log,
-		open: map[netip.Addr]int{}, networks: map[netip.Prefix]int{},
+		open: map[netip.Addr]int{}, prefixes: map[netip.Prefix]int{},
 	}
 }
 
@@ -68,36 +68,36 @@ func addressOf(connection net.Conn) netip.Addr {
 	return netip.Addr{}
 }
 
-// networkOf returns the zero value for an IPv4 address, whose network is not limited.
-func networkOf(client netip.Addr) netip.Prefix {
-	const networkBits = 64
+// prefixOf returns the zero value for an IPv4 address, whose prefix is not limited.
+func prefixOf(client netip.Addr) netip.Prefix {
+	const prefixBits = 64
 	if !client.Is6() {
 		return netip.Prefix{}
 	}
-	return netip.PrefixFrom(client.WithZone(""), networkBits).Masked()
+	return netip.PrefixFrom(client.WithZone(""), prefixBits).Masked()
 }
 
 func (l *Listener) enter(client netip.Addr) bool {
-	network := networkOf(client)
+	prefix := prefixOf(client)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.open[client] >= maxOfOneClient || network.IsValid() && l.networks[network] >= maxOfOneNetwork {
+	if l.open[client] >= maxOfOneClient || prefix.IsValid() && l.prefixes[prefix] >= maxOfOnePrefix {
 		return false
 	}
 	l.open[client]++
-	l.networks[network]++
+	l.prefixes[prefix]++
 	return true
 }
 
 func (l *Listener) leave(client netip.Addr) {
-	network := networkOf(client)
+	prefix := prefixOf(client)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.open[client]--; l.open[client] == 0 {
 		delete(l.open, client)
 	}
-	if l.networks[network]--; l.networks[network] == 0 {
-		delete(l.networks, network)
+	if l.prefixes[prefix]--; l.prefixes[prefix] == 0 {
+		delete(l.prefixes, prefix)
 	}
 }
 

@@ -100,32 +100,46 @@ func TestClosingTwiceFreesOnePlace(t *testing.T) {
 	}
 }
 
-// One machine can use every address of an IPv6 network.
-func TestConnectionsOfOneIPv6NetworkAreLimited(t *testing.T) {
+// One machine can use every address of an IPv6 prefix.
+func TestConnectionsOfOneIPv6PrefixAreLimited(t *testing.T) {
 	t.Parallel()
-	clients := make(fakeListener, 2*maxOfOneNetwork)
+	clients := make(fakeListener, 2*maxOfOnePrefix)
 	listener := NewListener(clients, slog.New(slog.DiscardHandler))
-	address := func(network, host byte) net.IP { return net.IP{0x20, 1, 0xd, 0xb8, 0, 0, 0, network, 15: host} }
-	for i := range maxOfOneNetwork + 10 {
-		clients.connect(address(1, byte(i)))
+	address := func(prefix byte, host int) net.IP {
+		return net.IP{0x20, 1, 0xd, 0xb8, 0, 0, 0, prefix, 14: byte(host >> 8), 15: byte(host)}
 	}
-	clients.connect(address(2, 1))
-	clients.connect(net.IPv4(192, 0, 2, 1))
-	close(clients)
-	accepted := map[string]int{}
-	var last net.Conn
-	for {
+	accept := func(want net.IP) net.Conn {
+		t.Helper()
 		c, err := listener.Accept()
 		if err != nil {
-			break
+			t.Fatal(err)
 		}
-		last = c
-		accepted[c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap().String()[:3]]++
+		if got := c.RemoteAddr().(*net.TCPAddr).IP; !got.Equal(want) {
+			t.Fatalf("accepted %s, want %s", got, want)
+		}
+		return c
 	}
-	if accepted["200"] != maxOfOneNetwork+1 || accepted["192"] != 1 {
-		t.Errorf("accepted %v, want %d of the full network and one of each other", accepted, maxOfOneNetwork)
+	var last net.Conn
+	for i := range maxOfOnePrefix {
+		clients.connect(address(1, i))
+		last = accept(address(1, i))
+	}
+	others := []net.IP{address(2, 1), net.IPv4(192, 0, 2, 1)}
+	clients.connect(address(1, maxOfOnePrefix))
+	for _, other := range others {
+		clients.connect(other)
+	}
+	for _, other := range others {
+		accept(other)
 	}
 	last.Close()
+	clients.connect(address(1, maxOfOnePrefix+1))
+	clients.connect(address(1, maxOfOnePrefix+2))
+	close(clients)
+	accept(address(1, maxOfOnePrefix+1))
+	if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("one more than the place that became free gives %v", err)
+	}
 }
 
 func TestSoonerWriteDeadlineStays(t *testing.T) {

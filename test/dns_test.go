@@ -91,7 +91,7 @@ func exchangeFrom(t *testing.T, source, network, address string, packet []byte) 
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
 	if network == "tcp" {
-		packet = append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)
+		packet = framed(packet)
 	}
 	if _, err := connection.Write(packet); err != nil {
 		t.Fatal(err)

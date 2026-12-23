@@ -143,7 +143,7 @@ type reply struct {
 	// none is set when the server ends the connection or says nothing.
 	none                          bool
 	id                            uint16
-	code                          int
+	code                          dnsmessage.RCode
 	opcode                        int
 	aa, tc, rd, ra, ad, cd        bool
 	question                      string
@@ -163,7 +163,7 @@ func readReply(t *testing.T, packet []byte) reply {
 		return reply{none: true}
 	}
 	r := reply{
-		id: m.ID, code: int(m.RCode), opcode: int(m.OpCode), aa: m.Authoritative, tc: m.Truncated, rd: m.RecursionDesired,
+		id: m.ID, code: m.RCode, opcode: int(m.OpCode), aa: m.Authoritative, tc: m.Truncated, rd: m.RecursionDesired,
 		ra: m.RecursionAvailable, ad: m.AuthenticData, cd: m.CheckingDisabled, size: len(packet),
 	}
 	if !m.Response {
@@ -172,7 +172,7 @@ func readReply(t *testing.T, packet []byte) reply {
 	for _, q := range m.Questions {
 		r.question += strings.ToLower(q.Name.String()) + q.Type.String() + q.Class.String()
 	}
-	r.answer, r.authority = comparable(m.Answers), comparable(m.Authorities)
+	r.answer, r.authority = normalized(m.Answers), normalized(m.Authorities)
 	var additionals []dnsmessage.Resource
 	for _, a := range m.Additionals {
 		opt, ok := a.Body.(*dnsmessage.OPTResource)
@@ -180,17 +180,18 @@ func readReply(t *testing.T, packet []byte) reply {
 			additionals = append(additionals, a)
 			continue
 		}
-		r.code |= int(a.Header.TTL>>24) << 4
+		r.code |= dnsmessage.RCode(a.Header.TTL>>24) << 4
 		r.edns = fmt.Sprintf("version %d, DO %v, size %d", a.Header.TTL>>16&0xFF, a.Header.DNSSECAllowed(), a.Header.Class)
 		for _, option := range opt.Options {
 			r.edns += fmt.Sprintf(", option %d %x", option.Code, option.Data)
 		}
 	}
-	r.additional = comparable(additionals)
+	r.additional = normalized(additionals)
 	return r
 }
 
-func comparable(records []dnsmessage.Resource) []string {
+// normalized returns sorted text, with names in lower case.
+func normalized(records []dnsmessage.Resource) []string {
 	if len(records) == 0 {
 		return nil
 	}
@@ -347,7 +348,7 @@ func exchangeOrNothing(network, address string, packet []byte) ([]byte, error) {
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
 	if network == "tcp" {
-		if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packet))), packet...)); err != nil {
+		if _, err := connection.Write(framed(packet)); err != nil {
 			return nil, err
 		}
 		response, err := readFrame(connection)

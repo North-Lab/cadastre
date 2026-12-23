@@ -52,8 +52,9 @@ var (
 	strs    = valueHelp{"one or more strings, each in double quotes", `"one" "two"`}
 )
 
-// storedTypes has every type that a record set can have. A node must always
-// load what it once accepted, so a type can be added but not removed.
+// storedTypes has every type that a record set can have. A node must always load what a
+// released version accepted, so a type can be added but not removed. ADR 0002 has the one
+// exception, DELEG and DELEGPARAM, from before the first release.
 var storedTypes = map[Type]valueHelp{
 	TypeA:                    {"an IPv4 address", "192.0.2.1"},
 	TypeAAAA:                 {"an IPv6 address", "2001:db8::1"},

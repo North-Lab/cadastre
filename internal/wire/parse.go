@@ -366,8 +366,7 @@ func checkAndSortService(s *rdata.SVCB) error {
 	if s.Priority == 0 && len(s.Value) > 0 {
 		return errors.New("a priority of 0 makes an alias, which has no parameters")
 	}
-	name := svcbutil.KeyToString
-	if err := sortParameters(s.Value, svcbutil.PairToKey, name); err != nil {
+	if err := sortParameters(s.Value); err != nil {
 		return err
 	}
 	given := func(key uint16) bool {
@@ -406,11 +405,12 @@ func checkAndSortService(s *rdata.SVCB) error {
 	return nil
 }
 
-func sortParameters[P any](parameters []P, key func(P) uint16, name func(uint16) string) error {
-	slices.SortStableFunc(parameters, func(a, b P) int { return cmp.Compare(key(a), key(b)) })
+func sortParameters(parameters []svcb.Pair) error {
+	key := svcbutil.PairToKey
+	slices.SortStableFunc(parameters, func(a, b svcb.Pair) int { return cmp.Compare(key(a), key(b)) })
 	for i := 1; i < len(parameters); i++ {
 		if k := key(parameters[i]); k == key(parameters[i-1]) {
-			return fmt.Errorf("the parameter %s is there more than once", name(k))
+			return fmt.Errorf("the parameter %s is there more than once", svcbutil.KeyToString(k))
 		}
 	}
 	return nil

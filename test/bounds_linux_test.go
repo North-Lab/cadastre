@@ -3,8 +3,11 @@ package test
 import (
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -39,7 +42,7 @@ func TestOneClientHasALimitedNumberOfConnections(t *testing.T) {
 		works   func(net.Conn) bool
 	}{
 		"DNS": {node.DNSAddresses[0], func(connection net.Conn) bool {
-			if _, err := connection.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(query))), query...)); err != nil {
+			if _, err := connection.Write(framed(query)); err != nil {
 				return false
 			}
 			_, err := readFrame(connection)
@@ -81,7 +84,9 @@ func TestOneClientHasALimitedNumberOfConnections(t *testing.T) {
 // Every answer here is the largest that there is, and none is read.
 func TestMemoryIsBoundedWhenClientsDoNotReadTheirAnswers(t *testing.T) {
 	t.Parallel()
-	const clients, queries, limit = 4 * connectionsOfOneClient, 200, 350 << 20
+	const clients, queries = 4 * connectionsOfOneClient, 200
+	// It takes about 300 MiB, and 800 if every waiting reply is packed.
+	const limit = 500 << 20
 	node := harness.Start(t, harness.NewConfig(t))
 	zone := createZone(t, node, client.ZoneSettings{Name: "home.example"})
 	createRecordSet(t, node, zone.Id, recordSet("big.home.example", "TXT", 60, largeValues()...))
@@ -90,17 +95,31 @@ func TestMemoryIsBoundedWhenClientsDoNotReadTheirAnswers(t *testing.T) {
 	for range queries {
 		all = append(binary.BigEndian.AppendUint16(all, uint16(len(packet))), packet...)
 	}
+	var open []net.Conn
 	for i := range clients {
 		connection := dialFrom(t, net.IPv4(127, 0, 1, byte(i/connectionsOfOneClient)).String(), node.DNSAddresses[0])
 		connection.(*net.TCPConn).SetReadBuffer(4 << 10)
 		if _, err := connection.Write(all); err != nil {
 			t.Fatal(err)
 		}
+		open = append(open, connection)
 	}
 	// The node gives up on them after a few seconds, and meanwhile answers others.
 	got := ask(t, node, "tcp", question{name: "home.example.", recordType: dnsmessage.TypeSOA})
 	if got.RCode != dnsmessage.RCodeSuccess {
 		t.Errorf("another client is answered %s", got.RCode)
+	}
+	// Until then the memory can still grow. Reading would let the node go on.
+	for i, connection := range open {
+		connection.SetDeadline(time.Now().Add(30 * time.Second))
+		for {
+			if _, err := connection.Write([]byte{0}); errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("connection %d is still open", i)
+			} else if err != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	if peak := peakMemory(t, node); peak > limit {
 		t.Errorf("the node used %d MiB", peak>>20)
@@ -109,17 +128,27 @@ func TestMemoryIsBoundedWhenClientsDoNotReadTheirAnswers(t *testing.T) {
 	}
 }
 
-func TestAPIStaysUsableWhileClientsNeverFinishTheirRequests(t *testing.T) {
+// Together they take every place that the API has, so others wait until the node closes them.
+func TestAPIClosesConnectionsThatNeverFinishTheirRequests(t *testing.T) {
 	t.Parallel()
+	const connectionsInAll, wait = 512, 45 * time.Second
 	node := harness.Start(t, harness.NewConfig(t))
-	for i := range 2 * connectionsOfOneClient {
-		connection := dialFrom(t, net.IPv4(127, 0, 2, byte(i%4)).String(), node.Address)
+	var open []net.Conn
+	for i := range connectionsInAll {
+		connection := dialFrom(t, net.IPv4(127, 0, 2, byte(1+i/connectionsOfOneClient)).String(), node.Address)
+		open = append(open, connection)
 		if i%2 == 0 {
 			continue
 		}
 		secured := tls.Client(connection, &tls.Config{InsecureSkipVerify: true})
 		if _, err := secured.Write([]byte("GET /v1/health HTTP/1.1\r\nHost: x\r\nX-Slow: ")); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for i, connection := range open {
+		connection.SetDeadline(time.Now().Add(wait))
+		if _, err := io.Copy(io.Discard, connection); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("connection %d is still open", i)
 		}
 	}
 	requireStatus(t, "health", http.StatusOK, "")(node.Client().GetHealthWithResponse(t.Context()))
