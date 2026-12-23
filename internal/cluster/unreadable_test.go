@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/North-Lab/cadastre/internal/access"
+	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -60,6 +62,11 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown address of a list": `{"filtering":{"operation":"create-blocklist","blocklist":{"id":"l","name":"l","url":"ftp://lists.example/ads"}}}`,
 		"no groups":                 `{"identity":{"operation":"replace-provider","provider":{"issuer":"https://id.example.com","client_id":"c"}}}`,
 		"session without a hash":    `{"identity":{"operation":"create-session","session":{"id":"s"}}}`,
+		"unknown node operation":    `{"nodes":{"operation":"rename-node","node":{"id":"n"}}}`,
+		"missing node":              `{"nodes":{"operation":"remove-node"}}`,
+		"unknown node ID":           `{"nodes":{"operation":"join-node","node":{"id":"a b"},"join_token":{"hash":"1"}}}`,
+		"unknown authority":         `{"nodes":{"operation":"create-cluster-ca","node":{"id":"n"},"authority":{"certificate":"AAAA","sealed_key":"s"}}}`,
+		"join token without a hash": `{"nodes":{"operation":"create-join-token","join_token":{"id":"t","expires_at":"2027-01-31T00:00:00Z"}}}`,
 
 		"not only JSON":                   zone + `{}`,
 		"unknown field beside a kind":     `{"future":true,` + zone[1:],
@@ -82,6 +89,9 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 		"unknown field in a login change": `{"identity":{"future":true,"operation":"delete-provider"}}`,
 		"unknown field in a provider":     `{"identity":{"operation":"create-provider","provider":{"future":true,"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"]}}}`,
 		"unknown field in a session":      `{"identity":{"operation":"create-session","session":{"future":true,"id":"s","hash":"1"}}}`,
+		"unknown field in a node change":  `{"nodes":{"future":true,"operation":"remove-node","node":{"id":"n"}}}`,
+		"unknown field in a node":         `{"nodes":{"operation":"remove-node","node":{"future":true,"id":"n"}}}`,
+		"unknown field in a join token":   `{"nodes":{"operation":"delete-join-token","join_token":{"future":true,"id":"t"}}}`,
 		"unknown field in a writer":       `{"writer":{"future":true,"kind":"api-token","name":"t"},` + zone[1:],
 		"unknown field in an owner":       `{"zones":{"operation":"create-zone","zone":{"id":"f","name":"f.example","soa":{"primary_server":"f.example","mailbox":"nobody.invalid"},"owner":{"future":true,"kind":"api-token","name":"t"}}}}`,
 	} {
@@ -118,7 +128,11 @@ func TestStateStopsAtAChangeItCannotRead(t *testing.T) {
 
 func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 	t.Parallel()
-	const known = `{"zones":[{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"owner":{"name":"of-zone","kind":"api-token"}},` +
+	certificate, _, err := link.NewAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := `{"zones":[{"zone":{"id":"z","name":"home.example","soa":{"primary_server":"home.example","mailbox":"nobody.invalid"},"owner":{"name":"of-zone","kind":"api-token"}},` +
 		`"record_sets":[{"id":"r","zone_id":"z","name":"a.home.example","type":"A","ttl":60,"values":["192.0.2.1"],"owner":{"name":"of-set","kind":"api-token"}}]}],` +
 		`"settings":{"upstreams":[{"id":"u","name":"u","address":"192.0.2.1","owner":{"name":"of-upstream","kind":"api-token"}}],` +
 		`"forwarding_rules":[{"id":"r1","domain":"ts.net","upstream_ids":["u"],"owner":{"name":"of-rule","kind":"api-token"}}],` +
@@ -130,7 +144,10 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		`"update_keys":{"keys":[{"id":"k","name":"k","algorithm":"hmac-sha256","zones":["home.example"],"sealed_secret":"s","secret_version":1,"owner":{"name":"of-key","kind":"api-token"}}],` +
 		`"used_signatures":[{"signature":"aa","until":1}]},` +
 		`"identity":{"provider":{"issuer":"https://id.example.com","client_id":"c","admin_groups":["a"],"owner":{"name":"of-provider","kind":"api-token"}},` +
-		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]}}`
+		`"sessions":[{"id":"s","issuer":"https://id.example.com","subject":"u","client_id":"c","groups":["a"],"expires_at":"2027-01-31T00:00:00Z","hash":"1"}]},` +
+		`"nodes":{"roster":{"authority":{"certificate":"` + base64.StdEncoding.EncodeToString(certificate) + `","sealed_key":"s"},` +
+		`"nodes":[{"id":"n","number":1,"joined_at":"2027-01-01T00:00:00Z"}],"revision":1},` +
+		`"join_tokens":[{"id":"j","hash":"1","expires_at":"2027-01-31T00:00:00Z"}]}}`
 	if err := newState().Restore(io.NopCloser(strings.NewReader(known))); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +184,11 @@ func TestSnapshotWithAnUnknownFieldIsRefused(t *testing.T) {
 		"a provider":                 `{"issuer":`,
 		"a session":                  `{"id":"s"`,
 		"a provider's owner":         `{"name":"of-provider"`,
+		"the nodes":                  `{"roster":`,
+		"the roster":                 `{"authority":`,
+		"the certificate authority":  `{"certificate":`,
+		"a node":                     `{"id":"n"`,
+		"a join token":               `{"id":"j"`,
 	} {
 		if strings.Count(known, object) != 1 {
 			t.Fatalf("%s is not in the snapshot once", what)
@@ -213,7 +235,7 @@ func TestLaterFieldsAreNotWrittenWithoutNeed(t *testing.T) {
 	if err := json.NewEncoder(&written).Encode(state.current()); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "update_keys", "identity", "networks", "filtering", "time", "route", "client", "login", "audit_retention", "audit_history"} {
+	for _, field := range []string{"overlay", "writer", "owner", "force", "protocol", "tls_name", "path", "mix_with_encrypted", "only_for_rules", "forwarding_rules", "stale_answers", "update_keys", "identity", "networks", "filtering", "nodes", "time", "route", "client", "login", "audit_retention", "audit_history"} {
 		for line := range strings.Lines(written.String()) {
 			if strings.Contains(line, `"`+field+`":`) {
 				t.Errorf("%q is written: %s", field, line)

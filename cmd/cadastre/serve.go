@@ -93,16 +93,24 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 		dnsListeners = append(dnsListeners, listener)
 	}
 
+	var clusterListener net.Listener
+	if address := settings.Cluster.Address; address != "" {
+		if clusterListener, err = net.Listen("tcp", address); err != nil {
+			return fmt.Errorf("cluster.address: %w", err)
+		}
+		defer clusterListener.Close()
+		log.Info("cluster listening", "address", clusterListener.Addr().String())
+	}
+
 	secrets, err := sealed.NewBox(settings.EncryptionKey)
 	if err != nil {
 		return fmt.Errorf("encryption_key_file: %w", err)
 	}
-	node, err := cluster.Open(settings.DataDir, settings.Node.ID, secrets, log)
-	if errors.Is(err, cluster.ErrOtherNode) {
-		return fmt.Errorf("node.id: %w", err)
-	}
+	node, err := cluster.Open(cluster.Options{
+		DataDir: settings.DataDir, ID: settings.Node.ID, Secrets: secrets, Log: log, Listener: clusterListener,
+	})
 	if err != nil {
-		return fmt.Errorf("data_dir: %w", err)
+		return startError(err)
 	}
 	defer func() { err = errors.Join(err, node.Close()) }()
 
@@ -140,15 +148,41 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 	select {
 	case err := <-stopped:
 		return err
+	case <-node.Removed():
+		stopDNS()
+		stopServing(server, log)
+		return errRemoved
 	case <-ctx.Done():
 	}
 	log.Info("stopping")
+	stopServing(server, log)
+	return nil
+}
+
+var errRemoved = fmt.Errorf("%w; to bring it back, empty data_dir and join with a new join token", cluster.ErrRemoved)
+
+// startError names the setting that is at fault.
+func startError(err error) error {
+	switch {
+	case errors.Is(err, cluster.ErrRemoved):
+		return errRemoved
+	case errors.Is(err, cluster.ErrOtherNode):
+		return fmt.Errorf("node.id: %w", err)
+	case errors.Is(err, cluster.ErrNoAddress):
+		return fmt.Errorf("cluster.address: %w", err)
+	case errors.Is(err, cluster.ErrWrongKey):
+		return fmt.Errorf("encryption_key_file: %w; start with the key that data_dir was written with", err)
+	default:
+		return fmt.Errorf("data_dir: %w", err)
+	}
+}
+
+func stopServing(server *http.Server, log *slog.Logger) {
 	shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
 		log.Warn("closed API connections that were still busy", "error", err)
 	}
-	return nil
 }
 
 // serveDNS answers queries until the context ends. It starts when the node has
@@ -157,10 +191,8 @@ func serve(ctx context.Context, bootstrapFile string, log *slog.Logger) (err err
 func serveDNS(ctx context.Context, node *cluster.Node, nodeID string, listeners []*wire.Listener, own *ownResolver, lists *blocklists.Keeper, log *slog.Logger) error {
 	if err := node.WaitUntilReady(ctx); ctx.Err() != nil {
 		return nil
-	} else if errors.Is(err, cluster.ErrWrongKey) {
-		return fmt.Errorf("encryption_key_file: %w; start with the key that data_dir was written with", err)
 	} else if err != nil {
-		return fmt.Errorf("data_dir: %w", err)
+		return startError(err)
 	}
 	zones, err := node.Zones()
 	if err != nil {
