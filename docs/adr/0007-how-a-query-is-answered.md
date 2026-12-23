@@ -29,3 +29,13 @@ A zone is authoritative or an overlay. An overlay exists because the same domain
 A local CNAME or DNAME, in either kind of zone, is followed through the local zones and then upstream. An upstream's answer is final: CNAMEs in it are not looked up locally.
 
 There is one exception. When an upstream says that a name does not exist, but a local zone has that name or one below it, the answer becomes "no data", still with the public SOA and without the AD flag. A resolver may take "does not exist" to deny everything below the name too (RFC 8020), which would hide the local names. An error that comes with CNAMEs is about the name that they lead to, so it stays.
+
+## Filtering
+
+A client has one filtering policy: that of the client group with the most specific address range that holds it, or else the default one. Two groups with the same range would make that ambiguous, so a change that leads to it is refused, instead of a hidden order deciding.
+
+- **The question decides what is local.** A name that a local zone answers is never filtered, and neither is the public name that its CNAME or DNAME leads to: someone wrote that record on purpose. A name that falls through an overlay is filtered.
+- **Filtering looks at answers after the cache.** The cache holds what upstreams said, the same for every client, and each client's policy is applied to what comes out of it. A blocked question never reaches the cache or an upstream.
+- **Every CNAME target in an upstream's answer is checked**, and a blocked one blocks the answer. An allow entry for the question skips this check, so allowing a name is enough to make it work. An allow entry for a target covers only that target, and the check goes on behind it. Otherwise, allowing a shared name, such as a CDN's, would allow everything that any name reaches through it. For a single name, any allow entry wins over any block entry.
+- **A blocked NXDOMAIN has the same exception as an upstream's.** It becomes "no data" when a local zone or an allow entry has a name below it.
+- **Blocked answers live for 10 seconds**, so that an allow entry fixes a false positive almost at once. Those without a record come with a made-up SOA, or clients would ask again every time.

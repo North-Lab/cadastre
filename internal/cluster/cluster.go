@@ -20,7 +20,9 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -191,6 +193,22 @@ func (n *Node) Settings() (settings.Reader, error) {
 	return n.state.settings, nil
 }
 
+// Networks returns the networks and client groups as this node knows them.
+func (n *Node) Networks() (networks.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.networks, nil
+}
+
+// Filtering returns the filtering policies as this node knows them.
+func (n *Node) Filtering() (filtering.Reader, error) {
+	if err := n.checkLoaded(); err != nil {
+		return nil, err
+	}
+	return n.state.filtering, nil
+}
+
 // Tokens returns the API tokens as this node knows them.
 func (n *Node) Tokens() (tokens.Reader, error) {
 	if err := n.checkLoaded(); err != nil {
@@ -232,6 +250,24 @@ func (n *Node) ChangeSettings(writer owners.Owner, change settings.Change) (sett
 		return settings.Change{}, err
 	}
 	return apply[settings.Change](n, logEntry{Writer: writer, Settings: &change})
+}
+
+// ChangeNetworks does for the networks and client groups what ChangeZones does
+// for the zones.
+func (n *Node) ChangeNetworks(writer owners.Owner, change networks.Change) (networks.Change, error) {
+	if err := change.Check(); err != nil {
+		return networks.Change{}, err
+	}
+	return apply[networks.Change](n, logEntry{Writer: writer, Networks: &change})
+}
+
+// ChangeFiltering does for the filtering policies what ChangeZones does for the
+// zones.
+func (n *Node) ChangeFiltering(writer owners.Owner, change filtering.Change) (filtering.Change, error) {
+	if err := change.Check(); err != nil {
+		return filtering.Change{}, err
+	}
+	return apply[filtering.Change](n, logEntry{Writer: writer, Filtering: &change})
 }
 
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It

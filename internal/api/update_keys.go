@@ -59,15 +59,9 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, operation("list-update-keys", http.MethodGet, keysURL, "Every update key"),
 		func(context.Context, *struct{}) (*body[UpdateKeyList], error) {
-			store, err := node.UpdateKeys()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			list := UpdateKeyList{UpdateKeys: []UpdateKey{}}
-			for _, k := range store.Keys() {
-				list.UpdateKeys = append(list.UpdateKeys, fromUpdateKey(k))
-			}
-			return &body[UpdateKeyList]{list}, nil
+			return readFrom(node.UpdateKeys, func(store updatekeys.Reader) (UpdateKeyList, error) {
+				return UpdateKeyList{convert(store.Keys(), fromUpdateKey)}, nil
+			})
 		})
 
 	registerProtected(api, creation[UpdateKey](api, operation("create-update-key", http.MethodPost, keysURL, "Create an update key", http.StatusConflict)),
@@ -82,15 +76,10 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, operation("get-update-key", http.MethodGet, keyURL, "One update key", http.StatusNotFound),
 		func(_ context.Context, in *UpdateKeyPath) (*body[UpdateKey], error) {
-			store, err := node.UpdateKeys()
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			k, err := store.Key(in.UpdateKeyID)
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[UpdateKey]{fromUpdateKey(k)}, nil
+			return readFrom(node.UpdateKeys, func(store updatekeys.Reader) (UpdateKey, error) {
+				key, err := store.Key(in.UpdateKeyID)
+				return fromUpdateKey(key), err
+			})
 		})
 
 	registerProtected(api, described(operation("replace-update-key", http.MethodPut, keyURL, "Replace an update key's settings", http.StatusNotFound, http.StatusConflict),
@@ -111,11 +100,7 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 
 	registerProtected(api, described(operation("take-over-update-key", http.MethodPost, takeoverURL, "Become an update key's owner", http.StatusNotFound), takeoverText),
 		func(ctx context.Context, in *UpdateKeyPath) (*body[UpdateKey], error) {
-			applied, err := node.ChangeUpdateKeys(writerOf(ctx), updatekeys.Change{Operation: updatekeys.TakeOverKey, Key: &updatekeys.Key{ID: in.UpdateKeyID}}, "")
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[UpdateKey]{fromUpdateKey(*applied.Key)}, nil
+			return changeUpdateKey(ctx, node, updatekeys.TakeOverKey, in.UpdateKeyID, UpdateKeySettings{}, "")
 		})
 }
 

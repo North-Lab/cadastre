@@ -8,9 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -18,7 +16,24 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-type updateKeyResource struct{ configured }
+type updateKeyResource struct {
+	namedResource[updateKeyModel, client.NewUpdateKey, client.UpdateKey, client.UpdateKeyList]
+}
+
+func newUpdateKeyResource() resource.Resource {
+	return &updateKeyResource{named[updateKeyModel](namedAPI[client.NewUpdateKey, client.UpdateKey, client.UpdateKeyList]{
+		kind:     "update key",
+		create:   (*client.Client).CreateUpdateKey,
+		replace:  replaceUpdateKey,
+		get:      (*client.Client).GetUpdateKey,
+		delete:   (*client.Client).DeleteUpdateKey,
+		takeOver: (*client.Client).TakeOverUpdateKey,
+		list:     (*client.Client).ListUpdateKeys,
+		items:    func(l client.UpdateKeyList) []client.UpdateKey { return l.UpdateKeys },
+		keys:     func(o client.UpdateKey) (id, name string) { return o.Id, o.Name },
+		sameName: sameName,
+	})}
+}
 
 type updateKeyModel struct {
 	ID            types.String `tfsdk:"id"`
@@ -40,11 +55,7 @@ func (r *updateKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "A TSIG key that signs DNS updates (RFC 2136), and what those may change.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "The key's ID in Cadastre, which never changes.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"id":   idAttribute("The key's ID in Cadastre, which never changes."),
 			"name": schema.StringAttribute{Required: true, Description: "The name that DNS software sends with a signature. No other update key can have the same name."},
 			"algorithm": schema.StringAttribute{
 				Optional: true, Computed: true, Default: stringdefault.StaticString(string(wire.HMACSHA256)),
@@ -58,10 +69,6 @@ func (r *updateKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"takeover":       takeoverAttribute(),
 		},
 	}
-}
-
-func (r *updateKeyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.use(req.ProviderData, &resp.Diagnostics)
 }
 
 func (r *updateKeyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -89,102 +96,14 @@ func (r *updateKeyResource) ValidateConfig(ctx context.Context, req resource.Val
 	reportInvalid(&resp.Diagnostics, err)
 }
 
-func (r *updateKeyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan updateKeyModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	key, err := call[client.UpdateKey](r.api.CreateUpdateKey(ctx, wanted))
-	if err != nil {
-		report(&resp.Diagnostics, "The update key was not created", hintedImport(err, func() error {
-			_, err := findUpdateKeyByIDOrName(ctx, r.api, plan.Name.ValueString())
-			return err
-		}))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpdateKeyModel(key, plan.Secret, plan.Takeover))...)
+func replaceUpdateKey(api *client.Client, ctx context.Context, id string, wanted client.NewUpdateKey, editors ...client.RequestEditorFn) (*http.Response, error) {
+	return api.ReplaceUpdateKey(ctx, id, client.ChangedUpdateKey{
+		Name: wanted.Name, Algorithm: (*client.ChangedUpdateKeyAlgorithm)(wanted.Algorithm), Secret: &wanted.Secret,
+		Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types,
+	}, editors...)
 }
 
-// Read forgets the secret when it is no longer the node's, so that the plan
-// shows a change.
-func (r *updateKeyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state updateKeyModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	key, err := call[client.UpdateKey](r.api.GetUpdateKey(ctx, state.ID.ValueString()))
-	if isMissing(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		report(&resp.Diagnostics, "The update key was not read", err)
-		return
-	}
-	secret := state.Secret
-	if key.SecretVersion != state.SecretVersion.ValueInt64() {
-		secret = types.StringNull()
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpdateKeyModel(key, secret, state.Takeover))...)
-}
-
-func (r *updateKeyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan updateKeyModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	wanted := plan.settings(ctx, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	key, err := changeOwned[client.UpdateKey](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
-		return r.api.ReplaceUpdateKey(ctx, plan.ID.ValueString(), client.ChangedUpdateKey{
-			Name: wanted.Name, Algorithm: (*client.ChangedUpdateKeyAlgorithm)(wanted.Algorithm), Secret: &wanted.Secret,
-			Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types,
-		})
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The update key was not changed", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpdateKeyModel(key, plan.Secret, plan.Takeover))...)
-}
-
-func (r *updateKeyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state updateKeyModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
-		return r.api.DeleteUpdateKey(ctx, state.ID.ValueString())
-	})
-	if err != nil {
-		report(&resp.Diagnostics, "The update key was not deleted", err)
-	}
-}
-
-func (r *updateKeyResource) takeOver(ctx context.Context, m updateKeyModel) request {
-	return func() (*http.Response, error) { return r.api.TakeOverUpdateKey(ctx, m.ID.ValueString()) }
-}
-
-func (r *updateKeyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	key, err := findUpdateKeyByIDOrName(ctx, r.api, req.ID)
-	if err != nil {
-		report(&resp.Diagnostics, "The update key was not imported", err)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newUpdateKeyModel(key, types.StringNull(), types.BoolNull()))...)
-}
-
-func findUpdateKeyByIDOrName(ctx context.Context, api *client.Client, text string) (client.UpdateKey, error) {
-	list, err := call[client.UpdateKeyList](api.ListUpdateKeys(ctx))
-	if err != nil {
-		return client.UpdateKey{}, err
-	}
-	return findByIDOrName(list.UpdateKeys, "update key", text, func(k client.UpdateKey) (id, name string) { return k.Id, k.Name }, sameName)
-}
+func (m updateKeyModel) keys() modelKeys { return modelKeys{m.ID, m.Name, m.Takeover} }
 
 func (m updateKeyModel) settings(ctx context.Context, diags *diag.Diagnostics) client.NewUpdateKey {
 	wanted := client.NewUpdateKey{
@@ -214,12 +133,17 @@ func textSet(list *[]string) types.Set {
 	return types.SetValueMust(types.StringType, elements)
 }
 
-// newUpdateKeyModel takes the secret apart from the key, because the API never
-// shows it.
-func newUpdateKeyModel(k client.UpdateKey, secret types.String, takeover types.Bool) updateKeyModel {
+// showing forgets the secret when it is no longer the node's, so that the plan
+// shows a change. The version is unknown while a plan is applied, which sends
+// the secret.
+func (m updateKeyModel) showing(_ context.Context, k client.UpdateKey, _ *diag.Diagnostics) updateKeyModel {
+	secret := m.Secret
+	if !m.SecretVersion.IsUnknown() && m.SecretVersion.ValueInt64() != k.SecretVersion {
+		secret = types.StringNull()
+	}
 	return updateKeyModel{
 		ID: types.StringValue(k.Id), Name: types.StringValue(k.Name), Algorithm: types.StringPointerValue((*string)(k.Algorithm)),
 		Secret: secret, SecretVersion: types.Int64Value(k.SecretVersion),
-		Zones: textSet(&k.Zones), Names: textSet(k.Names), Types: textSet(k.Types), Takeover: takeover,
+		Zones: textSet(&k.Zones), Names: textSet(k.Names), Types: textSet(k.Types), Takeover: m.Takeover,
 	}
 }

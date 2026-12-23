@@ -11,7 +11,9 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/identity"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
@@ -27,17 +29,20 @@ import (
 type replicatedState struct {
 	zones      *zones.Store
 	settings   *settings.Store
+	networks   *networks.Store
+	filtering  *filtering.Store
 	tokens     *tokens.Store
 	updateKeys *updatekeys.Store
-	log        *slog.Logger
 	identity   *identity.Store
+	log        *slog.Logger
 	fault      atomic.Pointer[error]
 }
 
 func newReplicatedState(log *slog.Logger) *replicatedState {
+	groups := networks.NewStore()
 	return &replicatedState{
-		zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(),
-		updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), log: log,
+		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
+		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), log: log,
 	}
 }
 
@@ -58,11 +63,12 @@ type logEntry struct {
 	Writer     owners.Owner       `json:"writer,omitzero"`
 	Zones      *zones.Change      `json:"zones,omitempty"`
 	Settings   *settings.Change   `json:"settings,omitempty"`
+	Networks   *networks.Change   `json:"networks,omitempty"`
+	Filtering  *filtering.Change  `json:"filtering,omitempty"`
 	Tokens     *tokens.Change     `json:"api_tokens,omitempty"`
 	UpdateKeys *updatekeys.Change `json:"update_keys,omitempty"`
 	Update     *signedUpdate      `json:"update,omitempty"`
-
-	Identity *identity.Change `json:"identity,omitempty"`
+	Identity   *identity.Change   `json:"identity,omitempty"`
 }
 
 // result holds the change as it was applied, whose type depends on its kind.
@@ -74,10 +80,11 @@ type result struct {
 type snapshot struct {
 	Zones      zones.Snapshot      `json:"zones"`
 	Settings   settings.Snapshot   `json:"settings"`
+	Networks   networks.Snapshot   `json:"networks,omitzero"`
+	Filtering  filtering.Snapshot  `json:"filtering,omitzero"`
 	Tokens     tokens.Snapshot     `json:"api_tokens"`
 	UpdateKeys updatekeys.Snapshot `json:"update_keys,omitzero"`
-
-	Identity identity.Snapshot `json:"identity,omitzero"`
+	Identity   identity.Snapshot   `json:"identity,omitzero"`
 }
 
 func (s *replicatedState) Apply(log *raft.Log) any {
@@ -121,6 +128,10 @@ func (s *replicatedState) apply(data []byte) (any, error) {
 		return s.zones.Apply(entry.Writer, *entry.Zones)
 	case entry.Settings != nil:
 		return s.settings.Apply(entry.Writer, *entry.Settings)
+	case entry.Networks != nil:
+		return s.networks.Apply(entry.Writer, *entry.Networks, s.filtering.CheckPolicy)
+	case entry.Filtering != nil:
+		return s.filtering.Apply(entry.Writer, *entry.Filtering)
 	case entry.Tokens != nil:
 		return s.applyToTokens(entry.Writer, *entry.Tokens)
 	case entry.UpdateKeys != nil:
@@ -146,7 +157,6 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 		return applied, err
 	}
 	s.renameOwner(before.Identity(), applied.Token.Identity())
-
 	renamed, err := s.tokens.Token(applied.Token.ID)
 	applied.Token = &renamed
 	return applied, err
@@ -155,6 +165,8 @@ func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Chang
 func (s *replicatedState) renameOwner(from, to owners.Owner) {
 	s.zones.RenameOwner(from, to)
 	s.settings.RenameOwner(from, to)
+	s.networks.RenameOwner(from, to)
+	s.filtering.RenameOwner(from, to)
 	s.tokens.RenameOwner(from, to)
 	s.updateKeys.RenameOwner(from, to)
 	s.identity.RenameOwner(from, to)
@@ -203,7 +215,10 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 }
 
 func (s *replicatedState) held() snapshot {
-	return snapshot{s.zones.Snapshot(), s.settings.Snapshot(), s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot()}
+	return snapshot{
+		s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
+		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(),
+	}
 }
 
 func (s *replicatedState) Restore(from io.ReadCloser) error {
@@ -216,14 +231,18 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	// hold a state that was never committed.
 	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
 	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
+	replaceNetworks, networksErr := s.networks.PrepareRestore(saved.Networks)
+	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering, saved.Networks.ClientGroups)
 	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
 	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
 	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	if err := errors.Join(zonesErr, settingsErr, tokensErr, updateKeysErr, identityErr); err != nil {
+	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr); err != nil {
 		return err
 	}
 	replaceZones()
 	replaceSettings()
+	replaceNetworks()
+	replaceFiltering()
 	replaceTokens()
 	replaceUpdateKeys()
 	replaceIdentity()
