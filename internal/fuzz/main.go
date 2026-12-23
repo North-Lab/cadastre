@@ -61,6 +61,10 @@ func (f fuzzer) String() string { return f.name + " in " + f.importPath }
 func (f fuzzer) inputs() string { return filepath.Join(f.dir, "testdata", "fuzz", f.name) }
 
 func run(ctx context.Context, dir string, o options, out io.Writer) error {
+	dir, err := moduleRoot(ctx, dir)
+	if err != nil {
+		return err
+	}
 	all, err := find(ctx, dir)
 	if err != nil {
 		return err
@@ -104,6 +108,20 @@ func run(ctx context.Context, dir string, o options, out io.Writer) error {
 		fmt.Fprintf(out, "\nThe report is in %s.\n", o.report)
 	}
 	return failed
+}
+
+func moduleRoot(ctx context.Context, dir string) (string, error) {
+	command := exec.CommandContext(ctx, "go", "env", "GOMOD")
+	command.Dir = dir
+	file, err := command.Output()
+	if err != nil {
+		return "", err
+	}
+	root, name := filepath.Split(strings.TrimSpace(string(file)))
+	if name != "go.mod" {
+		return "", errors.New("this is not in a Go module")
+	}
+	return filepath.Clean(root), nil
 }
 
 func announce(ctx context.Context, r report, out io.Writer) error {

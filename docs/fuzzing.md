@@ -27,7 +27,7 @@ After an upgrade of the DNS library or of Go, every fuzzer runs, because `go.mod
 - **`-report <file>`** writes a report in Markdown: the commit, the base, the machine, what each fuzzer did, each failure with its input, and which fuzzers were left out and why.
 - **`-list`** only prints the fuzzers that would run.
 
-**A fuzzer that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. The slowest healthy one tries RATE. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
+**A fuzzer that tries fewer than 100 inputs a second fails the run,** on average over the whole run, because it proves nothing. The slowest healthy one is `FuzzJoinRequest`, with about 2000 on two processors. In the first long run `FuzzJoinRequest` tried 52, and spent nearly all of the time on making a few inputs smaller. So the limit is above what a broken fuzzer did, and far enough below the others for a busy machine. If a fuzzer falls below it, find out what it waits for.
 
 ## What it keeps
 

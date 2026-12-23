@@ -136,6 +136,16 @@ func TestListRunsNothing(t *testing.T) {
 	}
 }
 
+func TestAFolderOfTheModuleDoesNotHideChangesElsewhere(t *testing.T) {
+	t.Parallel()
+	dir, _ := newRepository(t)
+	write(t, dir, map[string]string{"shared/new.go": "package shared\n"})
+	var out strings.Builder
+	if err := run(t.Context(), filepath.Join(dir, "user"), options{since: "main", list: true}, &out); err != nil || out.String() != "FuzzIt in example/user\n" {
+		t.Errorf("the error is %v, and the output\n%s", err, &out)
+	}
+}
+
 func TestUnknownRefIsAnError(t *testing.T) {
 	t.Parallel()
 	dir, _ := newRepository(t)
