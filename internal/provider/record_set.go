@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -11,10 +12,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/North-Lab/cadastre/internal/client"
-	"github.com/North-Lab/cadastre/internal/zones"
 )
 
 type recordSetResource struct{ configured }
@@ -26,6 +27,25 @@ type recordSetModel struct {
 	Type   types.String `tfsdk:"type"`
 	TTL    types.Int32  `tfsdk:"ttl"`
 	Values types.Set    `tfsdk:"values"`
+
+	// Each typed field is another view of Values.
+	A     types.Set    `tfsdk:"a"`
+	AAAA  types.Set    `tfsdk:"aaaa"`
+	CAA   types.Set    `tfsdk:"caa"`
+	CNAME types.String `tfsdk:"cname"`
+	MX    types.Set    `tfsdk:"mx"`
+	SRV   types.Set    `tfsdk:"srv"`
+	TXT   types.Set    `tfsdk:"txt"`
+}
+
+type recordSetResourceModel struct {
+	recordSetModel
+	Takeover types.Bool `tfsdk:"takeover"`
+}
+
+type recordSetDataModel struct {
+	recordSetModel
+	Owner types.Object `tfsdk:"owner"`
 }
 
 const (
@@ -51,12 +71,16 @@ func (r *recordSetResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description:   recordSetIDText,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"zone_id": schema.StringAttribute{Required: true, Description: recordZoneText, PlanModifiers: replace},
-			"name":    schema.StringAttribute{Required: true, Description: recordNameText, PlanModifiers: []planmodifier.String{replaceIfOtherName()}},
-			"type":    schema.StringAttribute{Required: true, Description: recordTypeText, PlanModifiers: replace},
-			"ttl":     schema.Int32Attribute{Required: true, Description: recordTTLText},
-			"values":  schema.SetAttribute{Required: true, ElementType: types.StringType, Description: valuesText},
+			"zone_id":  schema.StringAttribute{Required: true, Description: recordZoneText, PlanModifiers: replace},
+			"name":     schema.StringAttribute{Required: true, Description: recordNameText, PlanModifiers: []planmodifier.String{replaceIfOtherName()}},
+			"type":     schema.StringAttribute{Optional: true, Computed: true, Description: recordTypeText + " Needed with values. Another type replaces the record set."},
+			"ttl":      schema.Int32Attribute{Required: true, Description: recordTTLText},
+			"values":   schema.SetAttribute{Optional: true, Computed: true, ElementType: types.StringType, Description: valuesText + " Use this for types that have no field of their own."},
+			"takeover": takeoverAttribute(),
 		},
+	}
+	for _, f := range typedFields {
+		resp.Schema.Attributes[f.name] = f.attribute()
 	}
 }
 
@@ -67,28 +91,26 @@ func (r *recordSetResource) Configure(_ context.Context, req resource.ConfigureR
 // ValidateConfig finds mistakes before a replacement deletes the old record
 // set. The zone is often not known yet, and these checks do not need it.
 func (r *recordSetResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config recordSetModel
+	var config recordSetResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	values, err := config.Values.ToTerraformValue(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError(invalidConfiguration, err.Error())
-	}
-	if resp.Diagnostics.HasError() || config.Name.IsUnknown() || config.Type.IsUnknown() || config.TTL.IsUnknown() || !values.IsFullyKnown() {
-		return
-	}
-	settings := config.settings(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	wanted := zones.RecordSet{
-		Name: settings.Name, Type: string(settings.Type), Values: settings.Values,
-		TTL: checkSeconds(&resp.Diagnostics, "ttl", config.TTL),
+	config.checkForm(ctx, &resp.Diagnostics)
+	wanted, known := config.written(ctx)
+	if resp.Diagnostics.HasError() || !known || config.Name.IsUnknown() || config.TTL.IsUnknown() {
+		return
 	}
-	reportInvalid(&resp.Diagnostics, wanted.Check())
+	var problems diag.Diagnostics
+	wanted.Name = config.Name.ValueString()
+	wanted.TTL = checkSeconds(&problems, "ttl", config.TTL)
+	reportInvalid(&problems, wanted.Check())
+	resp.Diagnostics.Append(config.atField(problems)...)
 }
 
 func (r *recordSetResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan recordSetModel
+	var config, plan recordSetResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	settings := plan.settings(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -101,14 +123,17 @@ func (r *recordSetResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 	if err != nil {
-		report(&resp.Diagnostics, summary, err)
+		config.reportAtField(&resp.Diagnostics, summary, hintedImport(err, func() error {
+			_, err := findRecordSet(ctx, r.api, plan.ZoneID.ValueString(), settings.Name, settings.Type)
+			return err
+		}))
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newRecordSetModel(ctx, set, &resp.Diagnostics))...)
+	keepRecordSet(ctx, &resp.State, set, plan, &resp.Diagnostics)
 }
 
 func (r *recordSetResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state recordSetModel
+	var state recordSetResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -122,39 +147,59 @@ func (r *recordSetResource) Read(ctx context.Context, req resource.ReadRequest, 
 		report(&resp.Diagnostics, "The record set was not read", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newRecordSetModel(ctx, set, &resp.Diagnostics))...)
+	keepRecordSet(ctx, &resp.State, set, state, &resp.Diagnostics)
 }
 
 func (r *recordSetResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan recordSetModel
+	var config, plan recordSetResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	settings := plan.settings(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	set, err := call[client.RecordSet](r.api.ReplaceRecordSet(ctx, plan.ZoneID.ValueString(), plan.ID.ValueString(), settings))
+	set, err := changeOwned[client.RecordSet](plan.Takeover, r.takeOver(ctx, plan), func() (*http.Response, error) {
+		return r.api.ReplaceRecordSet(ctx, plan.ZoneID.ValueString(), plan.ID.ValueString(), settings)
+	})
 	if err != nil {
-		report(&resp.Diagnostics, "The record set was not changed", err)
+		config.reportAtField(&resp.Diagnostics, "The record set was not changed", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newRecordSetModel(ctx, set, &resp.Diagnostics))...)
+	keepRecordSet(ctx, &resp.State, set, plan, &resp.Diagnostics)
+}
+
+// keepRecordSet puts what the API answered in the state, in the spelling of the
+// earlier plan or state.
+func keepRecordSet(ctx context.Context, state *tfsdk.State, set client.RecordSet, earlier recordSetResourceModel, diags *diag.Diagnostics) {
+	model := newRecordSetModel(ctx, set, diags)
+	model.keepSpelling(earlier.recordSetModel)
+	diags.Append(state.Set(ctx, recordSetResourceModel{model, earlier.Takeover})...)
 }
 
 func (r *recordSetResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state recordSetModel
+	var state recordSetResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := read(r.api.DeleteRecordSet(ctx, state.ZoneID.ValueString(), state.ID.ValueString())); err != nil && !isMissing(err) {
+	err := deleteOwned(state.Takeover, r.takeOver(ctx, state), func() (*http.Response, error) {
+		return r.api.DeleteRecordSet(ctx, state.ZoneID.ValueString(), state.ID.ValueString())
+	})
+	if err != nil {
 		report(&resp.Diagnostics, "The record set was not deleted", err)
+	}
+}
+
+func (r *recordSetResource) takeOver(ctx context.Context, m recordSetResourceModel) request {
+	return func() (*http.Response, error) {
+		return r.api.TakeOverRecordSet(ctx, m.ZoneID.ValueString(), m.ID.ValueString())
 	}
 }
 
 func (m recordSetModel) settings(ctx context.Context, diags *diag.Diagnostics) client.RecordSetSettings {
 	settings := client.RecordSetSettings{
 		Name: m.Name.ValueString(),
-		Type: client.RecordSetSettingsType(m.Type.ValueString()),
+		Type: m.Type.ValueString(),
 		Ttl:  m.TTL.ValueInt32(),
 	}
 	diags.Append(m.Values.ElementsAs(ctx, &settings.Values, false)...)
@@ -164,14 +209,16 @@ func (m recordSetModel) settings(ctx context.Context, diags *diag.Diagnostics) c
 func newRecordSetModel(ctx context.Context, set client.RecordSet, diags *diag.Diagnostics) recordSetModel {
 	values, problems := types.SetValueFrom(ctx, types.StringType, set.Values)
 	diags.Append(problems...)
-	return recordSetModel{
+	model := recordSetModel{
 		ID:     types.StringValue(set.Id),
 		ZoneID: types.StringValue(set.ZoneId),
 		Name:   types.StringValue(set.Name),
-		Type:   types.StringValue(string(set.Type)),
+		Type:   types.StringValue(set.Type),
 		TTL:    types.Int32Value(set.Ttl),
 		Values: values,
 	}
+	model.show(set.Values)
+	return model
 }
 
 // ImportState separates the parts of the ID with spaces, because a name can
@@ -182,7 +229,7 @@ func (r *recordSetResource) ImportState(ctx context.Context, req resource.Import
 		report(&resp.Diagnostics, "The record set was not imported", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, newRecordSetModel(ctx, set, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, recordSetResourceModel{recordSetModel: newRecordSetModel(ctx, set, &resp.Diagnostics)})...)
 }
 
 func (r *recordSetResource) findImport(ctx context.Context, parts []string) (client.RecordSet, error) {

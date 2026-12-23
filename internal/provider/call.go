@@ -12,19 +12,30 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 
 	"github.com/North-Lab/cadastre/internal/client"
+	"github.com/North-Lab/cadastre/internal/problem"
 )
 
 // refusal is an answer from the API that says why it did not do as asked.
 type refusal struct {
 	status  int
 	problem client.ErrorModel
+	// hint is what to do about it in OpenTofu, or empty.
+	hint string
 }
 
 func (r *refusal) Error() string {
+	reason := http.StatusText(r.status)
 	if r.problem.Detail != nil {
-		return *r.problem.Detail
+		reason = *r.problem.Detail
 	}
-	return http.StatusText(r.status)
+	return r.withHint(reason)
+}
+
+func (r *refusal) withHint(reason string) string {
+	if r.hint == "" {
+		return reason
+	}
+	return reason + ". " + r.hint
 }
 
 // object is what the API answers with. isComplete needs a case for each.
@@ -91,23 +102,31 @@ func read(response *http.Response, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	method := response.Request.Method
+	if method == http.MethodPost && response.StatusCode == http.StatusOK {
+		response.Body.Close()
+		return nil, errExists
+	}
+	return readWithStatus(successes[method], response)
+}
+
+func readWithStatus(success int, response *http.Response) ([]byte, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, err
 	}
-	method := response.Request.Method
-	if response.StatusCode == successes[method] {
+	if response.StatusCode == success {
 		return body, nil
-	}
-	if method == http.MethodPost && response.StatusCode == http.StatusOK {
-		return nil, errExists
 	}
 	refused := &refusal{status: response.StatusCode}
 	// Something in front of the API, or a wrong address, can answer too. Its
 	// 404 must not look like an object that was deleted.
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "application/problem+json") || json.Unmarshal(body, &refused.problem) != nil {
 		return nil, notFromAPI(response)
+	}
+	if refused.problem.Type != nil {
+		refused.hint = hints[problem.Type(*refused.problem.Type)]
 	}
 	return nil, refused
 }
@@ -131,7 +150,7 @@ func report(diags *diag.Diagnostics, summary string, err error) {
 	for _, fault := range *refused.problem.Errors {
 		reason := refused.Error()
 		if fault.Message != nil {
-			reason = *fault.Message
+			reason = refused.withHint(*fault.Message)
 		}
 		var field string
 		if fault.Location != nil {

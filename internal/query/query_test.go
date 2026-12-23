@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -21,7 +22,7 @@ func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()
 	local := zones.NewStore()
-	if _, err := local.Apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+	if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}}); err != nil {
 		t.Fatal(err)

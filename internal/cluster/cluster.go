@@ -18,6 +18,7 @@ import (
 	"go.etcd.io/bbolt"
 	bbolterrors "go.etcd.io/bbolt/errors"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -200,37 +201,37 @@ func (n *Node) checkLoaded() error {
 
 // ChangeZones returns once the change is committed and this node has applied
 // it. A refusal is a *problem.Problem.
-func (n *Node) ChangeZones(change zones.Change) (zones.Change, error) {
+func (n *Node) ChangeZones(writer owners.Owner, change zones.Change) (zones.Change, error) {
 	if err := change.Check(); err != nil {
 		return zones.Change{}, err
 	}
-	return apply[zones.Change](n, logEntry{Zones: &change})
+	return apply[zones.Change](n, logEntry{Writer: writer, Zones: &change})
 }
 
 // ChangeSettings does for the settings what ChangeZones does for the zones.
-func (n *Node) ChangeSettings(change settings.Change) (settings.Change, error) {
+func (n *Node) ChangeSettings(writer owners.Owner, change settings.Change) (settings.Change, error) {
 	if err := change.Check(); err != nil {
 		return settings.Change{}, err
 	}
-	return apply[settings.Change](n, logEntry{Settings: &change})
+	return apply[settings.Change](n, logEntry{Writer: writer, Settings: &change})
 }
 
 // ChangeTokens does for the API tokens what ChangeZones does for the zones. It
 // also refuses a new or changed expiry that has passed, which a node that
 // applies the change later cannot check.
-func (n *Node) ChangeTokens(change tokens.Change) (tokens.Change, error) {
+func (n *Node) ChangeTokens(writer owners.Owner, change tokens.Change) (tokens.Change, error) {
 	if err := change.Check(); err != nil {
 		return tokens.Change{}, err
 	}
 	if err := n.checkNewExpiry(change); err != nil {
 		return tokens.Change{}, err
 	}
-	return apply[tokens.Change](n, logEntry{Tokens: &change})
+	return apply[tokens.Change](n, logEntry{Writer: writer, Tokens: &change})
 }
 
 func (n *Node) checkNewExpiry(change tokens.Change) error {
 	switch change.Operation {
-	case tokens.DeleteToken:
+	case tokens.DeleteToken, tokens.TakeOverToken:
 		return nil
 	case tokens.ReplaceToken:
 		store, err := n.Tokens()
@@ -252,6 +253,9 @@ func (n *Node) checkNewExpiry(change tokens.Change) error {
 // that the entry sets.
 func apply[C any](n *Node, entry logEntry) (C, error) {
 	var none C
+	if entry.Writer == (owners.Owner{}) {
+		return none, errors.New("the change has no writer")
+	}
 	if err := n.state.unreadable(); err != nil {
 		return none, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}

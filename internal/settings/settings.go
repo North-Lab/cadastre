@@ -12,24 +12,30 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Upstream is an upstream as it was written. An empty protocol means plain DNS.
+// Upstream is an upstream as it was written. An empty protocol means plain DNS,
+// as versions without a choice wrote it. A Store always returns one.
 type Upstream struct {
-	ID               string
-	Name             string
-	Address          string
-	Protocol         wire.Protocol
-	TLSName          string
-	Path             string
-	MixWithEncrypted bool
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Address          string        `json:"address"`
+	Protocol         wire.Protocol `json:"protocol,omitempty"`
+	TLSName          string        `json:"tls_name,omitempty"`
+	Path             string        `json:"path,omitempty"`
+	MixWithEncrypted bool          `json:"mix_with_encrypted,omitempty"`
+	// Owner, here and below, is the only one who may change the object.
+	Owner owners.Owner `json:"owner,omitzero"`
 }
 
 // ClientAccess is which clients may ask, as it was written.
 type ClientAccess struct {
 	AllowedRanges []string `json:"allowed_ranges"`
+	// Owner is zero while the defaults apply, which anyone may replace.
+	Owner owners.Owner `json:"owner,omitzero"`
 }
 
 // defaultAllowedRanges are the private, loopback, link-local and Tailscale
@@ -97,13 +103,13 @@ func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.access == nil {
-		return ClientAccess{defaultAllowedRanges()}
+		return ClientAccess{AllowedRanges: defaultAllowedRanges()}
 	}
 	return *s.access
 }
 
-// Servers returns the upstreams in use, in the order to ask them. While there is
-// an encrypted one, a plain one is only in use if it says that it may be mixed.
+// Servers returns the upstreams to ask, in their order. While there is an
+// encrypted one, a plain one is left out unless it says that it may be mixed.
 // The slice changes only when the upstreams do.
 func (s *Store) Servers() []wire.Server {
 	s.mu.RLock()
@@ -140,7 +146,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 		}
 	}
 	if snapshot.ClientAccess != nil {
-		if _, err := restored.replaceClientAccess(*snapshot.ClientAccess); err != nil {
+		if _, err := restored.setClientAccess(*snapshot.ClientAccess); err != nil {
 			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}
@@ -156,14 +162,14 @@ func (s *Store) setUpstreams(upstreams []Upstream) {
 	slices.SortFunc(upstreams, func(a, b Upstream) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
-	s.upstreams, s.servers = upstreams, serversInUse(upstreams)
+	s.upstreams, s.servers = upstreams, serversToAsk(upstreams)
 }
 
-func serversInUse(upstreams []Upstream) []wire.Server {
-	encrypted := slices.ContainsFunc(upstreams, func(u Upstream) bool { return u.protocol() != wire.Plain })
+func serversToAsk(upstreams []Upstream) []wire.Server {
+	encrypted := slices.ContainsFunc(upstreams, func(u Upstream) bool { return u.Protocol != wire.Plain })
 	servers := make([]wire.Server, 0, len(upstreams))
 	for _, u := range upstreams {
-		if encrypted && u.protocol() == wire.Plain && !u.MixWithEncrypted {
+		if encrypted && u.Protocol == wire.Plain && !u.MixWithEncrypted {
 			continue
 		}
 		server, _ := u.server()

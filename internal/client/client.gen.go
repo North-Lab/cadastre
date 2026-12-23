@@ -98,66 +98,6 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
-// Defines values for RecordSetType.
-const (
-	RecordSetTypeA     RecordSetType = "A"
-	RecordSetTypeAAAA  RecordSetType = "AAAA"
-	RecordSetTypeCNAME RecordSetType = "CNAME"
-	RecordSetTypeMX    RecordSetType = "MX"
-	RecordSetTypeNS    RecordSetType = "NS"
-	RecordSetTypeTXT   RecordSetType = "TXT"
-)
-
-// Valid indicates whether the value is a known member of the RecordSetType enum.
-func (e RecordSetType) Valid() bool {
-	switch e {
-	case RecordSetTypeA:
-		return true
-	case RecordSetTypeAAAA:
-		return true
-	case RecordSetTypeCNAME:
-		return true
-	case RecordSetTypeMX:
-		return true
-	case RecordSetTypeNS:
-		return true
-	case RecordSetTypeTXT:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RecordSetSettingsType.
-const (
-	RecordSetSettingsTypeA     RecordSetSettingsType = "A"
-	RecordSetSettingsTypeAAAA  RecordSetSettingsType = "AAAA"
-	RecordSetSettingsTypeCNAME RecordSetSettingsType = "CNAME"
-	RecordSetSettingsTypeMX    RecordSetSettingsType = "MX"
-	RecordSetSettingsTypeNS    RecordSetSettingsType = "NS"
-	RecordSetSettingsTypeTXT   RecordSetSettingsType = "TXT"
-)
-
-// Valid indicates whether the value is a known member of the RecordSetSettingsType enum.
-func (e RecordSetSettingsType) Valid() bool {
-	switch e {
-	case RecordSetSettingsTypeA:
-		return true
-	case RecordSetSettingsTypeAAAA:
-		return true
-	case RecordSetSettingsTypeCNAME:
-		return true
-	case RecordSetSettingsTypeMX:
-		return true
-	case RecordSetSettingsTypeNS:
-		return true
-	case RecordSetSettingsTypeTXT:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for UpstreamProtocol.
 const (
 	UpstreamProtocolDoh   UpstreamProtocol = "doh"
@@ -215,6 +155,9 @@ type APIToken struct {
 	// Examples: opentofu
 	Name string `json:"name"`
 
+	// Owner Who created the token or took it over. Nobody else can change or revoke it.
+	Owner *Owner `json:"owner,omitempty"`
+
 	// Role An admin token can do everything. A read-only token can change nothing.
 	Role APITokenRole `json:"role"`
 }
@@ -255,6 +198,9 @@ type ClientAccess struct {
 
 	// Id Always the same, because there is only one.
 	Id ClientAccessId `json:"id"`
+
+	// Owner Who set the ranges or took them over. Nobody else can change or reset them. The defaults have no owner, and anyone can replace them.
+	Owner *Owner `json:"owner,omitempty"`
 }
 
 // ClientAccessId Always the same, because there is only one.
@@ -282,6 +228,9 @@ type CreatedAPIToken struct {
 	//
 	// Examples: opentofu
 	Name string `json:"name"`
+
+	// Owner Who created the token or took it over. Nobody else can change or revoke it.
+	Owner *Owner `json:"owner,omitempty"`
 
 	// Role An admin token can do everything. A read-only token can change nothing.
 	Role CreatedAPITokenRole `json:"role"`
@@ -349,6 +298,19 @@ type NodeStatus struct {
 	Id string `json:"id"`
 }
 
+// Owner defines model for Owner.
+type Owner struct {
+	// Kind What the owner is: emergency-admin or api-token. Later versions have more kinds.
+	//
+	// Examples: api-token
+	Kind string `json:"kind"`
+
+	// Name Which one of its kind, such as the name of the API token.
+	//
+	// Examples: opentofu
+	Name string `json:"name"`
+}
+
 // RecordSet defines model for RecordSet.
 type RecordSet struct {
 	// Id Never changes.
@@ -359,11 +321,16 @@ type RecordSet struct {
 	// Examples: www.home.example.
 	Name string `json:"name"`
 
+	// Owner Who created the record set or took it over. Nobody else can change or delete it.
+	Owner *Owner `json:"owner,omitempty"`
+
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
 
-	// Type It cannot be changed.
-	Type RecordSetType `json:"type"`
+	// Type The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+	//
+	// Examples: A
+	Type string `json:"type"`
 
 	// Values Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
 	//
@@ -371,9 +338,6 @@ type RecordSet struct {
 	Values []string `json:"values"`
 	ZoneId string   `json:"zone_id"`
 }
-
-// RecordSetType It cannot be changed.
-type RecordSetType string
 
 // RecordSetList defines model for RecordSetList.
 type RecordSetList struct {
@@ -390,17 +354,16 @@ type RecordSetSettings struct {
 	// Ttl Seconds for which clients may remember the values.
 	Ttl int32 `json:"ttl"`
 
-	// Type It cannot be changed.
-	Type RecordSetSettingsType `json:"type"`
+	// Type The name of a record type, such as A, SRV or HTTPS, in capitals. It cannot be changed. Types that only exist in messages, that signing makes or that Cadastre makes itself are refused.
+	//
+	// Examples: A
+	Type string `json:"type"`
 
 	// Values Each value in zone-file syntax, such as 10 mail.home.example. for MX. Names in it must be full, with the trailing dot. TXT strings must be in double quotes.
 	//
 	// Examples: ["192.0.2.1"]
 	Values []string `json:"values"`
 }
-
-// RecordSetSettingsType It cannot be changed.
-type RecordSetSettingsType string
 
 // SOA defines model for SOA.
 type SOA struct {
@@ -450,13 +413,16 @@ type Upstream struct {
 	// Id Never changes.
 	Id string `json:"id"`
 
-	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is not in use as long as there is one. An encrypted upstream cannot set it.
+	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
 	MixWithEncrypted *bool `json:"mix_with_encrypted,omitempty"`
 
 	// Name What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
 	//
 	// Examples: quad9
 	Name string `json:"name"`
+
+	// Owner Who created the upstream or took it over. Nobody else can change or delete it.
+	Owner *Owner `json:"owner,omitempty"`
 
 	// Path The path of the server's URL, for doh only. Left out, it is /dns-query.
 	//
@@ -487,7 +453,7 @@ type UpstreamSettings struct {
 	// Examples: 9.9.9.9
 	Address string `json:"address"`
 
-	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is not in use as long as there is one. An encrypted upstream cannot set it.
+	// MixWithEncrypted Whether to ask this plain upstream even while there are encrypted ones. Otherwise it is left out as long as there is one. An encrypted upstream cannot set it.
 	MixWithEncrypted *bool `json:"mix_with_encrypted,omitempty"`
 
 	// Name What people call the upstream. No other upstream has it. Upstreams are asked in the order of their names.
@@ -528,6 +494,9 @@ type Zone struct {
 	// Examples: home.example.
 	Name string `json:"name"`
 
+	// Owner Who created the zone or took it over. Nobody else can change or delete it, but others can have record sets in it.
+	Owner *Owner `json:"owner,omitempty"`
+
 	// Serial Increases with every change to the zone or its record sets.
 	Serial int32 `json:"serial"`
 
@@ -549,6 +518,12 @@ type ZoneSettings struct {
 
 	// Soa The settings of the zone's SOA record.
 	Soa *SOA `json:"soa,omitempty"`
+}
+
+// DeleteZoneParams defines parameters for DeleteZone.
+type DeleteZoneParams struct {
+	// Force Also delete the record sets that belong to others. Without it, a zone that has any is not deleted.
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
 
 // CreateApiTokenJSONRequestBody defines body for CreateApiToken for application/json ContentType.
@@ -682,7 +657,7 @@ type ClientInterface interface {
 
 	// DeleteApiToken Revoke an API token
 	//
-	// The token stops working at once.
+	// The token stops working at once. A new token of the same name owns what this one did.
 	//
 	// Corresponds with DELETE /v1/api-tokens/{token_id} (the `DeleteApiToken` operationId).
 	DeleteApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -694,7 +669,7 @@ type ClientInterface interface {
 
 	// ReplaceApiTokenWithBody Replace an API token's settings
 	//
-	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+	// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -703,12 +678,19 @@ type ClientInterface interface {
 
 	// ReplaceApiToken Replace an API token's settings
 	//
-	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+	// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /v1/api-tokens/{token_id} (the `ReplaceApiToken` operationId).
 	ReplaceApiToken(ctx context.Context, tokenId string, body ReplaceApiTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverApiToken Become an API token's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
+	TakeOverApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ResetClientAccess Allow the default clients again
 	//
@@ -754,6 +736,13 @@ type ClientInterface interface {
 	// Corresponds with PUT /v1/client-access (the `ReplaceClientAccess` operationId).
 	ReplaceClientAccess(ctx context.Context, body ReplaceClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// TakeOverClientAccess Become the owner of client access
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	//
+	// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
+	TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetHealth Whether the node is working
 	//
 	// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -773,7 +762,7 @@ type ClientInterface interface {
 
 	// CreateUpstreamWithBody Create an upstream
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -782,7 +771,7 @@ type ClientInterface interface {
 
 	// CreateUpstream Create an upstream
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -813,6 +802,13 @@ type ClientInterface interface {
 	// Corresponds with PUT /v1/upstreams/{upstream_id} (the `ReplaceUpstream` operationId).
 	ReplaceUpstream(ctx context.Context, upstreamId string, body ReplaceUpstreamJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// TakeOverUpstream Become an upstream's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
+	TakeOverUpstream(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetVersion The version of Cadastre the node runs
 	//
 	// Corresponds with GET /v1/version (the `GetVersion` operationId).
@@ -825,7 +821,7 @@ type ClientInterface interface {
 
 	// CreateZoneWithBody Create a zone
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -834,7 +830,7 @@ type ClientInterface interface {
 
 	// CreateZone Create a zone
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -844,7 +840,7 @@ type ClientInterface interface {
 	// DeleteZone Delete a zone and its record sets
 	//
 	// Corresponds with DELETE /v1/zones/{zone_id} (the `DeleteZone` operationId).
-	DeleteZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	DeleteZone(ctx context.Context, zoneId string, params *DeleteZoneParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetZone One zone
 	//
@@ -872,7 +868,7 @@ type ClientInterface interface {
 
 	// CreateRecordSetWithBody Create a record set
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -881,7 +877,7 @@ type ClientInterface interface {
 
 	// CreateRecordSet Create a record set
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -911,6 +907,20 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /v1/zones/{zone_id}/record-sets/{record_set_id} (the `ReplaceRecordSet` operationId).
 	ReplaceRecordSet(ctx context.Context, zoneId string, recordSetId string, body ReplaceRecordSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverRecordSet Become a record set's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
+	TakeOverRecordSet(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TakeOverZone Become a zone's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
+	//
+	// Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
+	TakeOverZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // ListApiTokens Every API token
@@ -970,7 +980,7 @@ func (c *Client) CreateApiToken(ctx context.Context, body CreateApiTokenJSONRequ
 
 // DeleteApiToken Revoke an API token
 //
-// The token stops working at once.
+// The token stops working at once. A new token of the same name owns what this one did.
 //
 // Corresponds with DELETE /v1/api-tokens/{token_id} (the `DeleteApiToken` operationId).
 func (c *Client) DeleteApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1002,7 +1012,7 @@ func (c *Client) GetApiToken(ctx context.Context, tokenId string, reqEditors ...
 
 // ReplaceApiTokenWithBody Replace an API token's settings
 //
-// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1021,13 +1031,30 @@ func (c *Client) ReplaceApiTokenWithBody(ctx context.Context, tokenId string, co
 
 // ReplaceApiToken Replace an API token's settings
 //
-// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /v1/api-tokens/{token_id} (the `ReplaceApiToken` operationId).
 func (c *Client) ReplaceApiToken(ctx context.Context, tokenId string, body ReplaceApiTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReplaceApiTokenRequest(c.Server, tokenId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverApiToken Become an API token's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
+func (c *Client) TakeOverApiToken(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverApiTokenRequest(c.Server, tokenId)
 	if err != nil {
 		return nil, err
 	}
@@ -1142,6 +1169,23 @@ func (c *Client) ReplaceClientAccess(ctx context.Context, body ReplaceClientAcce
 	return c.Client.Do(req)
 }
 
+// TakeOverClientAccess Become the owner of client access
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+//
+// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
+func (c *Client) TakeOverClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverClientAccessRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetHealth Whether the node is working
 //
 // About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -1191,7 +1235,7 @@ func (c *Client) ListUpstreams(ctx context.Context, reqEditors ...RequestEditorF
 
 // CreateUpstreamWithBody Create an upstream
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1210,7 +1254,7 @@ func (c *Client) CreateUpstreamWithBody(ctx context.Context, contentType string,
 
 // CreateUpstream Create an upstream
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1291,6 +1335,23 @@ func (c *Client) ReplaceUpstream(ctx context.Context, upstreamId string, body Re
 	return c.Client.Do(req)
 }
 
+// TakeOverUpstream Become an upstream's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
+func (c *Client) TakeOverUpstream(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverUpstreamRequest(c.Server, upstreamId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetVersion The version of Cadastre the node runs
 //
 // Corresponds with GET /v1/version (the `GetVersion` operationId).
@@ -1323,7 +1384,7 @@ func (c *Client) ListZones(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // CreateZoneWithBody Create a zone
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1342,7 +1403,7 @@ func (c *Client) CreateZoneWithBody(ctx context.Context, contentType string, bod
 
 // CreateZone Create a zone
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1362,8 +1423,8 @@ func (c *Client) CreateZone(ctx context.Context, body CreateZoneJSONRequestBody,
 // DeleteZone Delete a zone and its record sets
 //
 // Corresponds with DELETE /v1/zones/{zone_id} (the `DeleteZone` operationId).
-func (c *Client) DeleteZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteZoneRequest(c.Server, zoneId)
+func (c *Client) DeleteZone(ctx context.Context, zoneId string, params *DeleteZoneParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteZoneRequest(c.Server, zoneId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1440,7 +1501,7 @@ func (c *Client) ListRecordSets(ctx context.Context, zoneId string, reqEditors .
 
 // CreateRecordSetWithBody Create a record set
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1459,7 +1520,7 @@ func (c *Client) CreateRecordSetWithBody(ctx context.Context, zoneId string, con
 
 // CreateRecordSet Create a record set
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1530,6 +1591,40 @@ func (c *Client) ReplaceRecordSetWithBody(ctx context.Context, zoneId string, re
 // Corresponds with PUT /v1/zones/{zone_id}/record-sets/{record_set_id} (the `ReplaceRecordSet` operationId).
 func (c *Client) ReplaceRecordSet(ctx context.Context, zoneId string, recordSetId string, body ReplaceRecordSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReplaceRecordSetRequest(c.Server, zoneId, recordSetId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverRecordSet Become a record set's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
+func (c *Client) TakeOverRecordSet(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverRecordSetRequest(c.Server, zoneId, recordSetId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TakeOverZone Become a zone's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
+//
+// Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
+func (c *Client) TakeOverZone(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTakeOverZoneRequest(c.Server, zoneId)
 	if err != nil {
 		return nil, err
 	}
@@ -1722,6 +1817,40 @@ func NewReplaceApiTokenRequestWithBody(server string, tokenId string, contentTyp
 	return req, nil
 }
 
+// NewTakeOverApiTokenRequest constructs an http.Request for the TakeOverApiToken method
+func NewTakeOverApiTokenRequest(server string, tokenId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "token_id", tokenId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/api-tokens/" + pathParam0 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewResetClientAccessRequest constructs an http.Request for the ResetClientAccess method
 func NewResetClientAccessRequest(server string) (*http.Request, error) {
 	var err error
@@ -1852,6 +1981,33 @@ func NewReplaceClientAccessRequestWithBody(server string, contentType string, bo
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewTakeOverClientAccessRequest constructs an http.Request for the TakeOverClientAccess method
+func NewTakeOverClientAccessRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/client-access/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -2092,6 +2248,40 @@ func NewReplaceUpstreamRequestWithBody(server string, upstreamId string, content
 	return req, nil
 }
 
+// NewTakeOverUpstreamRequest constructs an http.Request for the TakeOverUpstream method
+func NewTakeOverUpstreamRequest(server string, upstreamId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "upstream_id", upstreamId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/upstreams/" + pathParam0 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetVersionRequest constructs an http.Request for the GetVersion method
 func NewGetVersionRequest(server string) (*http.Request, error) {
 	var err error
@@ -2187,7 +2377,7 @@ func NewCreateZoneRequestWithBody(server string, contentType string, body io.Rea
 }
 
 // NewDeleteZoneRequest constructs an http.Request for the DeleteZone method
-func NewDeleteZoneRequest(server string, zoneId string) (*http.Request, error) {
+func NewDeleteZoneRequest(server string, zoneId string, params *DeleteZoneParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -2210,6 +2400,33 @@ func NewDeleteZoneRequest(server string, zoneId string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Force != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "force", *params.Force, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
@@ -2518,6 +2735,81 @@ func NewReplaceRecordSetRequestWithBody(server string, zoneId string, recordSetI
 	return req, nil
 }
 
+// NewTakeOverRecordSetRequest constructs an http.Request for the TakeOverRecordSet method
+func NewTakeOverRecordSetRequest(server string, zoneId string, recordSetId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "zone_id", zoneId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "record_set_id", recordSetId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/zones/" + pathParam0 + "/record-sets/" + pathParam1 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTakeOverZoneRequest constructs an http.Request for the TakeOverZone method
+func NewTakeOverZoneRequest(server string, zoneId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "zone_id", zoneId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/zones/" + pathParam0 + "/takeover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -2591,7 +2883,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteApiTokenWithResponse Revoke an API token
 	//
-	// The token stops working at once.
+	// The token stops working at once. A new token of the same name owns what this one did.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2607,7 +2899,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceApiTokenWithBodyWithResponse Replace an API token's settings
 	//
-	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+	// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2616,12 +2908,21 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceApiTokenWithResponse Replace an API token's settings
 	//
-	// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+	// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /v1/api-tokens/{token_id} (the `ReplaceApiToken` operationId).
 	ReplaceApiTokenWithResponse(ctx context.Context, tokenId string, body ReplaceApiTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceApiTokenResponse, error)
+
+	// TakeOverApiTokenWithResponse Become an API token's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
+	TakeOverApiTokenWithResponse(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*TakeOverApiTokenResponse, error)
 
 	// ResetClientAccessWithResponse Allow the default clients again
 	//
@@ -2671,6 +2972,15 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /v1/client-access (the `ReplaceClientAccess` operationId).
 	ReplaceClientAccessWithResponse(ctx context.Context, body ReplaceClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceClientAccessResponse, error)
 
+	// TakeOverClientAccessWithResponse Become the owner of client access
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
+	TakeOverClientAccessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeOverClientAccessResponse, error)
+
 	// GetHealthWithResponse Whether the node is working
 	//
 	// About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -2696,7 +3006,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateUpstreamWithBodyWithResponse Create an upstream
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2705,7 +3015,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateUpstreamWithResponse Create an upstream
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2740,6 +3050,15 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /v1/upstreams/{upstream_id} (the `ReplaceUpstream` operationId).
 	ReplaceUpstreamWithResponse(ctx context.Context, upstreamId string, body ReplaceUpstreamJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceUpstreamResponse, error)
 
+	// TakeOverUpstreamWithResponse Become an upstream's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
+	TakeOverUpstreamWithResponse(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*TakeOverUpstreamResponse, error)
+
 	// GetVersionWithResponse The version of Cadastre the node runs
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -2756,7 +3075,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateZoneWithBodyWithResponse Create a zone
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2765,7 +3084,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateZoneWithResponse Create a zone
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2777,7 +3096,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /v1/zones/{zone_id} (the `DeleteZone` operationId).
-	DeleteZoneWithResponse(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*DeleteZoneResponse, error)
+	DeleteZoneWithResponse(ctx context.Context, zoneId string, params *DeleteZoneParams, reqEditors ...RequestEditorFn) (*DeleteZoneResponse, error)
 
 	// GetZoneWithResponse One zone
 	//
@@ -2809,7 +3128,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRecordSetWithBodyWithResponse Create a record set
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2818,7 +3137,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRecordSetWithResponse Create a record set
 	//
-	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+	// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2852,6 +3171,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /v1/zones/{zone_id}/record-sets/{record_set_id} (the `ReplaceRecordSet` operationId).
 	ReplaceRecordSetWithResponse(ctx context.Context, zoneId string, recordSetId string, body ReplaceRecordSetJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceRecordSetResponse, error)
+
+	// TakeOverRecordSetWithResponse Become a record set's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
+	TakeOverRecordSetWithResponse(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*TakeOverRecordSetResponse, error)
+
+	// TakeOverZoneWithResponse Become a zone's owner
+	//
+	// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
+	TakeOverZoneWithResponse(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*TakeOverZoneResponse, error)
 }
 
 type ListApiTokensResponse struct {
@@ -3022,6 +3359,8 @@ type DeleteApiTokenResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -3045,6 +3384,11 @@ func (r DeleteApiTokenResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r DeleteApiTokenResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteApiTokenResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -3276,6 +3620,96 @@ func (r ReplaceApiTokenResponse) ContentType() string {
 	return ""
 }
 
+type TakeOverApiTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *APIToken
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverApiTokenResponse) GetJSON200() *APIToken {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverApiTokenResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverApiTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverApiTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverApiTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverApiTokenResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ResetClientAccessResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -3283,6 +3717,8 @@ type ResetClientAccessResponse struct {
 	ApplicationproblemJSON401 *ErrorModel
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
@@ -3299,6 +3735,11 @@ func (r ResetClientAccessResponse) GetApplicationproblemJSON401() *ErrorModel {
 // GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
 func (r ResetClientAccessResponse) GetApplicationproblemJSON403() *ErrorModel {
 	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ResetClientAccessResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
@@ -3513,6 +3954,8 @@ type ReplaceClientAccessResponse struct {
 	ApplicationproblemJSON401 *ErrorModel
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -3536,6 +3979,11 @@ func (r ReplaceClientAccessResponse) GetApplicationproblemJSON401() *ErrorModel 
 // GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
 func (r ReplaceClientAccessResponse) GetApplicationproblemJSON403() *ErrorModel {
 	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceClientAccessResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -3581,6 +4029,89 @@ func (r ReplaceClientAccessResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ReplaceClientAccessResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverClientAccessResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ClientAccess
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverClientAccessResponse) GetJSON200() *ClientAccess {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverClientAccessResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverClientAccessResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverClientAccessResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverClientAccessResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverClientAccessResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -3879,6 +4410,8 @@ type DeleteUpstreamResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -3902,6 +4435,11 @@ func (r DeleteUpstreamResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r DeleteUpstreamResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteUpstreamResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -4133,6 +4671,96 @@ func (r ReplaceUpstreamResponse) ContentType() string {
 	return ""
 }
 
+type TakeOverUpstreamResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Upstream
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverUpstreamResponse) GetJSON200() *Upstream {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverUpstreamResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverUpstreamResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverUpstreamResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverUpstreamResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverUpstreamResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetVersionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4356,6 +4984,8 @@ type DeleteZoneResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -4379,6 +5009,11 @@ func (r DeleteZoneResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r DeleteZoneResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteZoneResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -4524,6 +5159,8 @@ type ReplaceZoneResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -4552,6 +5189,11 @@ func (r ReplaceZoneResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r ReplaceZoneResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceZoneResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -4799,6 +5441,8 @@ type DeleteRecordSetResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -4822,6 +5466,11 @@ func (r DeleteRecordSetResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r DeleteRecordSetResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteRecordSetResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -4967,6 +5616,8 @@ type ReplaceRecordSetResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -4995,6 +5646,11 @@ func (r ReplaceRecordSetResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r ReplaceRecordSetResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceRecordSetResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -5040,6 +5696,186 @@ func (r ReplaceRecordSetResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ReplaceRecordSetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverRecordSetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RecordSet
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverRecordSetResponse) GetJSON200() *RecordSet {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverRecordSetResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverRecordSetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverRecordSetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverRecordSetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverRecordSetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TakeOverZoneResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Zone
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TakeOverZoneResponse) GetJSON200() *Zone {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TakeOverZoneResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TakeOverZoneResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TakeOverZoneResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TakeOverZoneResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TakeOverZoneResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5093,7 +5929,7 @@ func (c *ClientWithResponses) CreateApiTokenWithResponse(ctx context.Context, bo
 
 // DeleteApiTokenWithResponse Revoke an API token
 //
-// The token stops working at once.
+// The token stops working at once. A new token of the same name owns what this one did.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -5121,7 +5957,7 @@ func (c *ClientWithResponses) GetApiTokenWithResponse(ctx context.Context, token
 
 // ReplaceApiTokenWithBodyWithResponse Replace an API token's settings
 //
-// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5136,7 +5972,7 @@ func (c *ClientWithResponses) ReplaceApiTokenWithBodyWithResponse(ctx context.Co
 
 // ReplaceApiTokenWithResponse Replace an API token's settings
 //
-// The token keeps its value. A new expiry must be in the future; delete the token to revoke it.
+// The token keeps its value, and what it owns. A new expiry must be in the future; delete the token to revoke it.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5147,6 +5983,21 @@ func (c *ClientWithResponses) ReplaceApiTokenWithResponse(ctx context.Context, t
 		return nil, err
 	}
 	return ParseReplaceApiTokenResponse(rsp)
+}
+
+// TakeOverApiTokenWithResponse Become an API token's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/api-tokens/{token_id}/takeover (the `TakeOverApiToken` operationId).
+func (c *ClientWithResponses) TakeOverApiTokenWithResponse(ctx context.Context, tokenId string, reqEditors ...RequestEditorFn) (*TakeOverApiTokenResponse, error) {
+	rsp, err := c.TakeOverApiToken(ctx, tokenId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverApiTokenResponse(rsp)
 }
 
 // ResetClientAccessWithResponse Allow the default clients again
@@ -5233,6 +6084,21 @@ func (c *ClientWithResponses) ReplaceClientAccessWithResponse(ctx context.Contex
 	return ParseReplaceClientAccessResponse(rsp)
 }
 
+// TakeOverClientAccessWithResponse Become the owner of client access
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. It is not found while the defaults apply, because they have no owner.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/client-access/takeover (the `TakeOverClientAccess` operationId).
+func (c *ClientWithResponses) TakeOverClientAccessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*TakeOverClientAccessResponse, error) {
+	rsp, err := c.TakeOverClientAccess(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverClientAccessResponse(rsp)
+}
+
 // GetHealthWithResponse Whether the node is working
 //
 // About this node only. A node without a leader still answers from its last known state, so it is healthy; `/v1/status` names the leader.
@@ -5276,7 +6142,7 @@ func (c *ClientWithResponses) ListUpstreamsWithResponse(ctx context.Context, req
 
 // CreateUpstreamWithBodyWithResponse Create an upstream
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5291,7 +6157,7 @@ func (c *ClientWithResponses) CreateUpstreamWithBodyWithResponse(ctx context.Con
 
 // CreateUpstreamWithResponse Create an upstream
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5356,6 +6222,21 @@ func (c *ClientWithResponses) ReplaceUpstreamWithResponse(ctx context.Context, u
 	return ParseReplaceUpstreamResponse(rsp)
 }
 
+// TakeOverUpstreamWithResponse Become an upstream's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/upstreams/{upstream_id}/takeover (the `TakeOverUpstream` operationId).
+func (c *ClientWithResponses) TakeOverUpstreamWithResponse(ctx context.Context, upstreamId string, reqEditors ...RequestEditorFn) (*TakeOverUpstreamResponse, error) {
+	rsp, err := c.TakeOverUpstream(ctx, upstreamId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverUpstreamResponse(rsp)
+}
+
 // GetVersionWithResponse The version of Cadastre the node runs
 //
 // Returns a wrapper object for the known response body format(s).
@@ -5384,7 +6265,7 @@ func (c *ClientWithResponses) ListZonesWithResponse(ctx context.Context, reqEdit
 
 // CreateZoneWithBodyWithResponse Create a zone
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5399,7 +6280,7 @@ func (c *ClientWithResponses) CreateZoneWithBodyWithResponse(ctx context.Context
 
 // CreateZoneWithResponse Create a zone
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5417,8 +6298,8 @@ func (c *ClientWithResponses) CreateZoneWithResponse(ctx context.Context, body C
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /v1/zones/{zone_id} (the `DeleteZone` operationId).
-func (c *ClientWithResponses) DeleteZoneWithResponse(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*DeleteZoneResponse, error) {
-	rsp, err := c.DeleteZone(ctx, zoneId, reqEditors...)
+func (c *ClientWithResponses) DeleteZoneWithResponse(ctx context.Context, zoneId string, params *DeleteZoneParams, reqEditors ...RequestEditorFn) (*DeleteZoneResponse, error) {
+	rsp, err := c.DeleteZone(ctx, zoneId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -5479,7 +6360,7 @@ func (c *ClientWithResponses) ListRecordSetsWithResponse(ctx context.Context, zo
 
 // CreateRecordSetWithBodyWithResponse Create a record set
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5494,7 +6375,7 @@ func (c *ClientWithResponses) CreateRecordSetWithBodyWithResponse(ctx context.Co
 
 // CreateRecordSetWithResponse Create a record set
 //
-// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name is a conflict.
+// Repeating the request changes nothing, and answers 200 with the object that exists. A different object of the same name, or one of another owner, is a conflict.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5557,6 +6438,36 @@ func (c *ClientWithResponses) ReplaceRecordSetWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseReplaceRecordSetResponse(rsp)
+}
+
+// TakeOverRecordSetWithResponse Become a record set's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/zones/{zone_id}/record-sets/{record_set_id}/takeover (the `TakeOverRecordSet` operationId).
+func (c *ClientWithResponses) TakeOverRecordSetWithResponse(ctx context.Context, zoneId string, recordSetId string, reqEditors ...RequestEditorFn) (*TakeOverRecordSetResponse, error) {
+	rsp, err := c.TakeOverRecordSet(ctx, zoneId, recordSetId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverRecordSetResponse(rsp)
+}
+
+// TakeOverZoneWithResponse Become a zone's owner
+//
+// Makes the sender the owner, whoever that was before, and changes nothing else. Only the owner can change or delete the object: anyone else gets 409 with the `type` `urn:cadastre:problem:not-owner`. Repeating the request changes nothing. The record sets in the zone keep their owners.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/zones/{zone_id}/takeover (the `TakeOverZone` operationId).
+func (c *ClientWithResponses) TakeOverZoneWithResponse(ctx context.Context, zoneId string, reqEditors ...RequestEditorFn) (*TakeOverZoneResponse, error) {
+	rsp, err := c.TakeOverZone(ctx, zoneId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTakeOverZoneResponse(rsp)
 }
 
 // ParseListApiTokensResponse parses an HTTP response from a ListApiTokensWithResponse call
@@ -5725,6 +6636,13 @@ func ParseDeleteApiTokenResponse(rsp *http.Response) (*DeleteApiTokenResponse, e
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
@@ -5909,6 +6827,81 @@ func ParseReplaceApiTokenResponse(rsp *http.Response) (*ReplaceApiTokenResponse,
 	return response, nil
 }
 
+// ParseTakeOverApiTokenResponse parses an HTTP response from a TakeOverApiTokenWithResponse call
+func ParseTakeOverApiTokenResponse(rsp *http.Response) (*TakeOverApiTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverApiTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest APIToken
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseResetClientAccessResponse parses an HTTP response from a ResetClientAccessWithResponse call
 func ParseResetClientAccessResponse(rsp *http.Response) (*ResetClientAccessResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -5939,6 +6932,13 @@ func ParseResetClientAccessResponse(rsp *http.Response) (*ResetClientAccessRespo
 			return nil, err
 		}
 		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest ErrorModel
@@ -6130,12 +7130,87 @@ func ParseReplaceClientAccessResponse(rsp *http.Response) (*ReplaceClientAccessR
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverClientAccessResponse parses an HTTP response from a TakeOverClientAccessWithResponse call
+func ParseTakeOverClientAccessResponse(rsp *http.Response) (*TakeOverClientAccessResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverClientAccessResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ClientAccess
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest ErrorModel
@@ -6424,6 +7499,13 @@ func ParseDeleteUpstreamResponse(rsp *http.Response) (*DeleteUpstreamResponse, e
 		}
 		response.ApplicationproblemJSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6573,6 +7655,81 @@ func ParseReplaceUpstreamResponse(rsp *http.Response) (*ReplaceUpstreamResponse,
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverUpstreamResponse parses an HTTP response from a TakeOverUpstreamWithResponse call
+func ParseTakeOverUpstreamResponse(rsp *http.Response) (*TakeOverUpstreamResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverUpstreamResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Upstream
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
@@ -6814,6 +7971,13 @@ func ParseDeleteZoneResponse(rsp *http.Response) (*DeleteZoneResponse, error) {
 		}
 		response.ApplicationproblemJSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6956,6 +8120,13 @@ func ParseReplaceZoneResponse(rsp *http.Response) (*ReplaceZoneResponse, error) 
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
@@ -7185,6 +8356,13 @@ func ParseDeleteRecordSetResponse(rsp *http.Response) (*DeleteRecordSetResponse,
 		}
 		response.ApplicationproblemJSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -7302,6 +8480,163 @@ func ParseReplaceRecordSetResponse(rsp *http.Response) (*ReplaceRecordSetRespons
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest RecordSet
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverRecordSetResponse parses an HTTP response from a TakeOverRecordSetWithResponse call
+func ParseTakeOverRecordSetResponse(rsp *http.Response) (*TakeOverRecordSetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverRecordSetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RecordSet
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTakeOverZoneResponse parses an HTTP response from a TakeOverZoneWithResponse call
+func ParseTakeOverZoneResponse(rsp *http.Response) (*TakeOverZoneResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TakeOverZoneResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Zone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

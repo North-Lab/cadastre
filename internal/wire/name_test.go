@@ -72,3 +72,23 @@ func TestLabelsBelow(t *testing.T) {
 		}
 	}
 }
+
+func TestMove(t *testing.T) {
+	t.Parallel()
+	label := strings.Repeat("a", 63)
+	longest := Name(strings.Repeat(label+".", 3) + strings.Repeat("a", 61) + ".")
+	for _, test := range []struct {
+		name, from, to, want Name
+		fits                 bool
+	}{
+		{"A.b.Example.", "example.", "test.", "A.b.test.", true},
+		{"a.example.", "example.", ".", "a.", true},
+		{"a.example.", ".", "test.", "a.example.test.", true},
+		{longest, longest[62:], longest[62:], longest, true},
+		{longest, longest[62:], "a." + longest[62:], "", false},
+	} {
+		if got, fits := test.name.Move(test.from, test.to); fits != test.fits || got != test.want {
+			t.Errorf("%q from %q to %q: %q, %v", test.name, test.from, test.to, got, fits)
+		}
+	}
+}

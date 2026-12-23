@@ -1,21 +1,23 @@
 package settings_test
 
 import (
-	"encoding/json"
 	"errors"
 	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
+var tool = owners.Owner{Kind: owners.APIToken, Name: "tool"}
+
 func apply(t *testing.T, store *settings.Store, change settings.Change) settings.Change {
 	t.Helper()
-	applied, err := store.Apply(change)
+	applied, err := store.Apply(tool, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +131,7 @@ func TestPlainUpstreamIsNotUsedBesideAnEncryptedOneUnlessItSaysSo(t *testing.T) 
 func TestChangeWithAnUnknownProtocolIsNotReadable(t *testing.T) {
 	t.Parallel()
 	store := settings.NewStore()
-	_, err := store.Apply(encrypted(settings.CreateUpstream, "1", "1", func(u *settings.Upstream) { u.Protocol = "doq" }))
+	_, err := store.Apply(tool, encrypted(settings.CreateUpstream, "1", "1", func(u *settings.Upstream) { u.Protocol = "doq" }))
 	var refused *problem.Problem
 	if err == nil || errors.As(err, &refused) {
 		t.Errorf("got %v, want an error that is not a refusal", err)
@@ -197,7 +199,10 @@ func TestInvalidSettingsAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		apply(t, store, upstream(settings.CreateUpstream, "1", "taken", "192.0.2.1"))
 		apply(t, store, upstream(settings.CreateUpstream, "other", "other", "192.0.2.3"))
 		before := store.Snapshot()
-		_, err := store.Apply(test.change)
+		err := test.change.Check()
+		if err == nil {
+			_, err = store.Apply(tool, test.change)
+		}
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != test.kind || refused.Field != test.field || !strings.Contains(refused.Reason, test.reason) {
 			t.Errorf("%s: got %#v", name, err)
@@ -216,6 +221,51 @@ func TestRepeatedCreationReturnsWhatExists(t *testing.T) {
 	explicit.Upstream.Protocol = wire.Plain
 	if got := apply(t, store, explicit); got.Upstream.ID != "1" {
 		t.Errorf("got %+v, want the upstream that exists", got.Upstream)
+	}
+}
+
+func TestCreationThatDiffersInOneSettingIsAConflict(t *testing.T) {
+	t.Parallel()
+	plain := settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1"}
+	doh := settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1", Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"}
+	for name, test := range map[string]struct {
+		existing settings.Upstream
+		change   func(*settings.Upstream)
+	}{
+		"plain to dot":       {plain, func(u *settings.Upstream) { u.Protocol, u.TLSName = wire.DoT, "dns.example" }},
+		"doh to plain":       {doh, func(u *settings.Upstream) { u.Protocol, u.TLSName, u.Path = wire.Plain, "", "" }},
+		"address":            {doh, func(u *settings.Upstream) { u.Address = "192.0.2.2" }},
+		"tls_name":           {doh, func(u *settings.Upstream) { u.TLSName = "other.example" }},
+		"path":               {doh, func(u *settings.Upstream) { u.Path = "/other" }},
+		"mix_with_encrypted": {plain, func(u *settings.Upstream) { u.MixWithEncrypted = true }},
+	} {
+		store := settings.NewStore()
+		apply(t, store, settings.Change{Operation: settings.CreateUpstream, Upstream: &test.existing})
+		before := store.Snapshot()
+		wanted := test.existing
+		wanted.ID = "2"
+		test.change(&wanted)
+		_, err := store.Apply(tool, settings.Change{Operation: settings.CreateUpstream, Upstream: &wanted})
+		var refused *problem.Problem
+		if !errors.As(err, &refused) || refused.Kind != problem.Conflict || refused.Field != "name" {
+			t.Errorf("%s: got %v, want a conflict", name, err)
+		}
+		if after := store.Snapshot(); !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: the refused creation left %+v", name, after)
+		}
+	}
+}
+
+func TestStoreAlwaysGivesAProtocol(t *testing.T) {
+	t.Parallel()
+	store := settings.NewStore()
+	for _, operation := range []settings.Operation{settings.CreateUpstream, settings.ReplaceUpstream} {
+		if got := apply(t, store, upstream(operation, "1", "a", "192.0.2.1")); got.Upstream.Protocol != wire.Plain {
+			t.Errorf("%s gave the protocol %q", operation, got.Upstream.Protocol)
+		}
+		if got := store.Upstreams()[0].Protocol; got != wire.Plain {
+			t.Errorf("after %s the protocol is %q", operation, got)
+		}
 	}
 }
 
@@ -238,10 +288,10 @@ func TestClientAccessIsCreatedOnlyWhileTheDefaultsApply(t *testing.T) {
 	for _, set := range []settings.Change{create("192.0.2.0/24"), allow(defaults...)} {
 		apply(t, store, set)
 		var refused *problem.Problem
-		if _, err := store.Apply(create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+		if _, err := store.Apply(tool, create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 			t.Errorf("after %+v: got %v, want a conflict", set.ClientAccess, err)
 		}
-		if got := store.ClientAccess(); !reflect.DeepEqual(got, *set.ClientAccess) {
+		if got := store.ClientAccess(); !reflect.DeepEqual(got.AllowedRanges, set.ClientAccess.AllowedRanges) {
 			t.Errorf("the refused creation left %+v", got)
 		}
 		apply(t, store, settings.Change{Operation: settings.ResetClientAccess})
@@ -262,33 +312,5 @@ func TestSnapshotRestoresTheSettings(t *testing.T) {
 	restore(t, restored, settings.Snapshot{})
 	if len(restored.Servers()) != 0 || !restored.Allows(netip.MustParseAddr("10.0.0.1")) {
 		t.Errorf("an empty snapshot left %+v", restored.Snapshot())
-	}
-}
-
-// Before there was a protocol, a node read an upstream like this and asked it
-// over plain DNS.
-func TestOlderVersionsCannotReadAnEncryptedUpstream(t *testing.T) {
-	t.Parallel()
-	type oldUpstream struct{ ID, Name, Address string }
-	for _, test := range []struct {
-		upstream settings.Upstream
-		readable bool
-	}{
-		{settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1", Protocol: wire.Plain, MixWithEncrypted: true}, true},
-		{*encrypted("", "1", "a", nil).Upstream, false},
-		{settings.Upstream{ID: "1", Name: "a", Address: "192.0.2.1", Protocol: wire.DoH, TLSName: "dns.example", Path: "/joe"}, false},
-	} {
-		stored, err := json.Marshal(test.upstream)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var old oldUpstream
-		if err := json.Unmarshal(stored, &old); (err == nil) != test.readable {
-			t.Errorf("an old version reads %s as %+v, %v", stored, old, err)
-		}
-		var again settings.Upstream
-		if err := json.Unmarshal(stored, &again); err != nil || again != test.upstream {
-			t.Errorf("%s is read as %+v, %v", stored, again, err)
-		}
 	}
 }

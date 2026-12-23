@@ -2,22 +2,27 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/raft"
 
+	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
+
+var writer = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func newState() *replicatedState {
 	return &replicatedState{zones: zones.NewStore(), settings: settings.NewStore(), tokens: tokens.NewStore(), log: slog.New(slog.DiscardHandler)}
@@ -47,7 +52,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 	node := openReady(t, dataDir)
 	change := func(c zones.Change) {
 		t.Helper()
-		if _, err := node.ChangeZones(c); err != nil {
+		if _, err := node.ChangeZones(writer, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -55,7 +60,7 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
 	}})
 	change(address("1", "before.home.example", "192.0.2.1"))
-	if _, err := node.ChangeTokens(tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
+	if _, err := node.ChangeTokens(writer, tokens.Change{Operation: tokens.CreateToken, Token: &tokens.Token{
 		ID: "t", Name: "tool", Role: tokens.Admin, ExpiresAt: "2999-01-01T00:00:00Z", Hash: tokens.Hash("value"),
 	}}); err != nil {
 		t.Fatal(err)
@@ -168,6 +173,11 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for i, u := range want.Settings.Upstreams {
+		// Versions that knew only plain DNS wrote no protocol.
+		want.Settings.Upstreams[i].Protocol = cmp.Or(u.Protocol, wire.Plain)
+	}
+
 	replayed := newState()
 	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
 		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil {
@@ -185,7 +195,7 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		if got := state.settings.Snapshot(); !reflect.DeepEqual(got, want.Settings) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Settings)
 		}
-		checkStoredAnswers(t, from, state.zones)
+		checkStoredAnswers(t, from, state.zones, slices.Concat(firstAnswers, laterAnswers))
 		if got := state.tokens.Snapshot(); !reflect.DeepEqual(got, want.Tokens) {
 			t.Errorf("from the %s: %+v, want %+v", from, got, want.Tokens)
 		}
@@ -202,6 +212,74 @@ func checkStoredToken(t *testing.T, from string, store tokens.Reader) {
 	}
 	if _, ok := store.Authenticate(value, expiry); ok {
 		t.Errorf("from the %s, the token works after its expiry", from)
+	}
+}
+
+func applyEntry(t *testing.T, state *replicatedState, entry logEntry) error {
+	t.Helper()
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Apply(&raft.Log{Index: 1, Data: encoded}).(result).err
+}
+
+func TestObjectFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	state := newState()
+	apply := func(c zones.Change, from owners.Owner) error {
+		t.Helper()
+		return applyEntry(t, state, logEntry{Writer: from, Zones: &c})
+	}
+	old := owners.Owner{}
+	if err := apply(zones.Change{Operation: zones.CreateZone, Zone: &zones.Zone{
+		ID: "z", Name: "home.example", SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"},
+	}}, old); err != nil {
+		t.Fatal(err)
+	}
+	deletion := zones.Change{Operation: zones.DeleteZone, Zone: &zones.Zone{ID: "z"}}
+	if err := apply(deletion, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+		t.Errorf("deleting it without a takeover gave %v", err)
+	}
+	if err := apply(zones.Change{Operation: zones.TakeOverZone, Zone: &zones.Zone{ID: "z"}}, writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(deletion, writer); err != nil {
+		t.Errorf("after a takeover, deleting it gave %v", err)
+	}
+}
+
+// The defaults have no owner either, but anyone may replace those.
+func TestClientAccessFromBeforeThereWereOwnersNeedsATakeover(t *testing.T) {
+	t.Parallel()
+	set := func(operation settings.Operation, ranges string) settings.Change {
+		return settings.Change{Operation: operation, ClientAccess: &settings.ClientAccess{AllowedRanges: []string{ranges}}}
+	}
+	for name, change := range map[string]settings.Change{
+		"replacement": set(settings.ReplaceClientAccess, "198.51.100.0/24"),
+		"reset":       {Operation: settings.ResetClientAccess},
+	} {
+		state := newState()
+		apply := func(c settings.Change, from owners.Owner) error {
+			t.Helper()
+			return applyEntry(t, state, logEntry{Writer: from, Settings: &c})
+		}
+		if err := apply(set(settings.CreateClientAccess, "192.0.2.0/24"), owners.Owner{}); err != nil {
+			t.Fatal(err)
+		}
+		before := state.settings.Snapshot()
+		if err := apply(change, writer); err == nil || !strings.Contains(err.Error(), "belongs to nobody yet") {
+			t.Errorf("a %s without a takeover gave %v", name, err)
+		}
+		if after := state.settings.Snapshot(); !reflect.DeepEqual(after, before) {
+			t.Errorf("a refused %s left %+v, want %+v", name, after, before)
+		}
+		if err := apply(settings.Change{Operation: settings.TakeOverClientAccess}, writer); err != nil {
+			t.Fatal(err)
+		}
+		if err := apply(change, writer); err != nil {
+			t.Errorf("after a takeover, a %s gave %v", name, err)
+		}
 	}
 }
 
@@ -224,7 +302,7 @@ func TestSnapshotsOfOlderVersionsLoad(t *testing.T) {
 		if got := state.zones.Snapshot(); len(got) == 0 || !reflect.DeepEqual(got, want.Zones) {
 			t.Errorf("%s: %+v, want %+v", file, got, want.Zones)
 		}
-		checkStoredAnswers(t, file, state.zones)
+		checkStoredAnswers(t, file, state.zones, firstAnswers)
 		if got := state.settings.Upstreams(); len(got) != 0 {
 			t.Errorf("%s: there are upstreams: %+v", file, got)
 		}

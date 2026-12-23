@@ -3,6 +3,7 @@ package test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,8 +51,8 @@ func TestTofuManagesTokens(t *testing.T) {
   role`, "2999", "2998", "read-only", "admin").Replace(dashboardToken))
 	requirePlan(t, tofu, map[string]string{"cadastre_api_token.dashboard": "update"})
 	tofu.Apply()
-	want := client.APIToken{Id: before[0].Id, Name: "grafana", Role: "admin", ExpiresAt: "2998-01-31T00:00:00.0+01:00"}
-	if after, _ := listTokens(t, node); len(after) != 1 || after[0] != want {
+	want := client.APIToken{Id: before[0].Id, Name: "grafana", Role: "admin", ExpiresAt: "2998-01-31T00:00:00.0+01:00", Owner: emergencyAdmin}
+	if after, _ := listTokens(t, node); len(after) != 1 || !reflect.DeepEqual(after[0], want) {
 		t.Errorf("the tokens are %+v, want %+v", after, want)
 	}
 	if tokenOutput(t, tofu) != value {
@@ -113,7 +114,7 @@ func TestTofuFindsMistakesInATokenBeforeItAppliesThem(t *testing.T) {
 			t.Errorf("%s: %+v", test.new, errs)
 		}
 	}
-	if after, _ := listTokens(t, node); len(after) != 1 || after[0] != before[0] {
+	if after, _ := listTokens(t, node); len(after) != 1 || !reflect.DeepEqual(after[0], before[0]) {
 		t.Errorf("the tokens are %+v, want %+v", after, before)
 	}
 }
