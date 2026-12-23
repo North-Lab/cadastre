@@ -64,8 +64,6 @@ var storedTypes = map[Type]valueHelp{
 	Type(dns.TypeCLA):        strs,
 	TypeCNAME:                oneName,
 	Type(dns.TypeCSYNC):      {"a serial number, flags and record types", "66 3 A NS AAAA"},
-	Type(dns.TypeDELEG):      {"parameters", "server-name=ns1.example.net."},
-	Type(dns.TypeDELEGPARAM): {"parameters", "server-ipv4=192.0.2.1"},
 	Type(dns.TypeDHCID):      {"data in base64", "AQID"},
 	Type(dns.TypeDLV):        {"a key tag, an algorithm, a digest type and a digest in hexadecimal", "60485 13 2 0123ab"},
 	TypeDNAME:                oneName,
@@ -130,6 +128,9 @@ var refusedTypes = func() map[uint16]string {
 		dns.TypeSOA:    "the zone's own soa settings make that record",
 		dns.TypeNULL:   "RFC 1035 does not allow that type in a zone",
 		dns.TypeZONEMD: "it is a digest of one version of the zone, and storing it already makes a new version",
+		// The library would serve these with private numbers, which it has from drafts.
+		dns.TypeDELEG:      "the DNS library does not have its assigned number, 61440, yet",
+		dns.TypeDELEGPARAM: "the DNS library does not have its assigned number, 54, yet",
 	}
 	for reason, types := range map[string][]uint16{
 		"that type only exists in a question": {dns.TypeANY, dns.TypeAXFR, dns.TypeIXFR},

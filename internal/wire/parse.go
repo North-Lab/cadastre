@@ -12,8 +12,6 @@ import (
 	"strings"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/deleg"
-	"codeberg.org/miekg/dns/deleg/delegutil"
 	"codeberg.org/miekg/dns/rdata"
 	"codeberg.org/miekg/dns/svcb"
 	"codeberg.org/miekg/dns/svcb/svcbutil"
@@ -63,14 +61,6 @@ var rules = func() map[Type]rule {
 			csync.TypeBitMap = slices.Compact(csync.TypeBitMap)
 			return nil
 		}},
-		Type(dns.TypeDELEG): {
-			keyName: delegutil.KeyToString, startsWithData: true,
-			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortDelegation(&rr.(*dns.DELEG).DELEG) },
-		},
-		Type(dns.TypeDELEGPARAM): {
-			keyName: delegutil.KeyToString, startsWithData: true,
-			checkAndSort: func(rr dns.RR, _ []string) error { return checkAndSortDelegation(&rr.(*dns.DELEGPARAM).DELEG.DELEG) },
-		},
 		Type(dns.TypeDHCID): {startsWithData: true},
 		Type(dns.TypeEID):   {startsWithData: true},
 		Type(dns.TypeGPOS):  {form: regexp.MustCompile(`^` + number + ` ` + number + ` ` + number + `$`)},
@@ -414,17 +404,6 @@ func checkAndSortService(s *rdata.SVCB) error {
 		}
 	}
 	return nil
-}
-
-func checkAndSortDelegation(d *rdata.DELEG) error {
-	for _, info := range d.Value {
-		if addresses, ok := info.(*deleg.SERVERIPV6); ok {
-			if slices.ContainsFunc(addresses.IPs, hasZone) {
-				return errAddressZone
-			}
-		}
-	}
-	return sortParameters(d.Value, delegutil.InfoToKey, delegutil.KeyToString)
 }
 
 func sortParameters[P any](parameters []P, key func(P) uint16, name func(uint16) string) error {

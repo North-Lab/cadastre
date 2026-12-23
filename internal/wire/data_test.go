@@ -47,7 +47,6 @@ var refusedValues = []struct {
 	{Type(dns.TypeSVCB), `1 . key1=\002h2`, "write alpn instead of key1"},
 	{Type(dns.TypeSVCB), "1 . key900 key1=h2", "write alpn instead of key1"},
 	{Type(dns.TypeSVCB), `1 . port=1 key3="\001\187"`, "write port instead of key3"},
-	{Type(dns.TypeDELEG), "key1=192.0.2.1", "instead of key1"},
 	{TypeCAA, `0 is-sue "ca.example"`, "letters and digits"},
 	{TypeCAA, `256 issue "ca.example"`, "flags"},
 	{TypeCAA, `0 issue ca.example extra`, "double quotes"},
@@ -89,9 +88,6 @@ var refusedValues = []struct {
 	{Type(dns.TypeSVCB), "1 . key65539=1", "up to 65534"},
 	{Type(dns.TypeSVCB), "1 . port=1 mandatory=key65539", "up to 65534"},
 	{Type(dns.TypeHTTPS), "1 . ipv6hint=fe80::1%eth0", "no zone"},
-	{Type(dns.TypeDELEG), "server-name=a.example. server-name=b.example.", "server-name is there more than once"},
-	{Type(dns.TypeDELEG), `server-name=a\.b.example.`, "dot inside a label"},
-	{Type(dns.TypeDELEG), "server-ipv6=fe80::1%eth0", "no zone"},
 }
 
 func TestParseDataRefusesMistakes(t *testing.T) {
@@ -135,7 +131,6 @@ var comparedValues = []struct {
 	{Type(dns.TypeCSYNC), "1 3 A NS AAAA", "1 3 AAAA A NS NS", true},
 	{Type(dns.TypeHTTPS), `1 . alpn=h2 port=443 mandatory=port,alpn`, `1 . mandatory="alpn,key3" port=443 alpn="h2"`, true},
 	{Type(dns.TypeHTTPS), "1 . alpn=h2,h3", "1 . alpn=h3,h2", false},
-	{Type(dns.TypeDELEG), "server-name=A.example. server-ipv4=192.0.2.1", "server-ipv4=192.0.2.1 server-name=a.example.", true},
 	{TypeTXT, `"` + strings.Repeat("a", 300) + `"`, `"` + strings.Repeat("a", 255) + `" "` + strings.Repeat("a", 45) + `"`, true},
 }
 
