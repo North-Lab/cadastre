@@ -94,9 +94,15 @@ func (s *replicatedState) Restore(from io.ReadCloser) error {
 	if err := json.NewDecoder(from).Decode(&saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
-	if err := errors.Join(s.zones.Restore(saved.Zones), s.settings.Restore(saved.Settings)); err != nil {
+	// Nothing is replaced until every store can read its part, or the node would
+	// hold a state that was never committed.
+	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
+	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
+	if err := errors.Join(zonesErr, settingsErr); err != nil {
 		return err
 	}
+	replaceZones()
+	replaceSettings()
 	s.fault.Store(nil)
 	return nil
 }

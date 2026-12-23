@@ -9,16 +9,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
-// Problem is a refusal that the person who asked can act on.
-type Problem = problem.Problem
-
-const (
-	Invalid  = problem.Invalid
-	Conflict = problem.Conflict
-	NotFound = problem.NotFound
-)
-
-func invalid(field string, err error) error { return problem.New(Invalid, field, err.Error()) }
+func invalid(field string, err error) error { return problem.New(problem.Invalid, field, err.Error()) }
 
 type Operation string
 
@@ -89,7 +80,8 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // Apply makes a change, or refuses it and changes nothing. It returns the
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
-// *Problem, and any other error means that this version cannot read the change.
+// *problem.Problem, and any other error means that this version cannot read the
+// change.
 func (s *Store) Apply(c Change) (Change, error) {
 	if err := c.checkForm(); err != nil {
 		return Change{}, err
@@ -127,10 +119,10 @@ func (s *Store) createZone(wanted Zone) (Zone, error) {
 		if existing.Name == wanted.Name && existing.SOA == wanted.SOA {
 			return existing.Zone, nil
 		}
-		return Zone{}, problem.New(Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
+		return Zone{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already exists with other settings and the ID %q", existing.ID))
 	}
 	if _, taken := s.byID[wanted.ID]; taken {
-		return Zone{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+		return Zone{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	wanted.Serial = 1
 	z := &zone{Zone: wanted, parsed: parsed, sets: map[string]*recordSet{}, apex: &heldName{}}
@@ -149,7 +141,7 @@ func (s *Store) replaceZone(wanted Zone) (Zone, error) {
 		return Zone{}, err
 	}
 	if parsed.key != z.parsed.key {
-		return Zone{}, problem.New(Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
+		return Zone{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a zone keeps its name, which is %q; create another zone instead", z.Name))
 	}
 	if z.Name == wanted.Name && z.SOA == wanted.SOA {
 		return z.Zone, nil
@@ -180,7 +172,7 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 	}
 	labels, ok := parsed.key.LabelsBelow(z.parsed.key)
 	if !ok {
-		return RecordSet{}, problem.New(Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name))
+		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("%q is not in the zone %q", wanted.Name, z.Name))
 	}
 	place := z.apex.find(labels)
 	if place != nil {
@@ -188,14 +180,14 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 			if existing.sameSettings(wanted) {
 				return existing.RecordSet, nil
 			}
-			return RecordSet{}, problem.New(Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID))
+			return RecordSet{}, problem.New(problem.Conflict, "name", fmt.Sprintf("the zone already has a %s record set for %q, with the ID %q", wanted.Type, wanted.Name, existing.ID))
 		}
 	}
 	if err := checkCNAME(place, len(labels) == 0, parsed.recordType); err != nil {
 		return RecordSet{}, err
 	}
 	if _, taken := z.sets[wanted.ID]; taken {
-		return RecordSet{}, &Problem{Kind: Conflict, Reason: fmt.Sprintf("the ID %q is taken", wanted.ID)}
+		return RecordSet{}, problem.New(problem.Conflict, "", fmt.Sprintf("the ID %q is taken", wanted.ID))
 	}
 	set := &recordSet{wanted, parsed}
 	z.sets[set.ID] = set
@@ -208,13 +200,13 @@ func (s *Store) createRecordSet(wanted RecordSet) (RecordSet, error) {
 func checkCNAME(place *heldName, atApex bool, wanted wire.Type) error {
 	switch {
 	case wanted == wire.TypeCNAME && atApex:
-		return problem.New(Conflict, "type", "a zone's own name cannot have a CNAME, because it has an SOA")
+		return problem.New(problem.Conflict, "type", "a zone's own name cannot have a CNAME, because it has an SOA")
 	case place == nil:
 		return nil
 	case wanted == wire.TypeCNAME && len(place.sets) > 0:
-		return problem.New(Conflict, "type", "a name with other record sets cannot have a CNAME")
+		return problem.New(problem.Conflict, "type", "a name with other record sets cannot have a CNAME")
 	case place.sets[wire.TypeCNAME] != nil:
-		return problem.New(Conflict, "type", "a name with a CNAME cannot have other record sets")
+		return problem.New(problem.Conflict, "type", "a name with a CNAME cannot have other record sets")
 	}
 	return nil
 }
@@ -233,10 +225,10 @@ func (s *Store) replaceRecordSet(wanted RecordSet) (RecordSet, error) {
 		return RecordSet{}, err
 	}
 	if parsed.key != set.parsed.key {
-		return RecordSet{}, problem.New(Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name))
+		return RecordSet{}, problem.New(problem.Invalid, "name", fmt.Sprintf("a record set keeps its name, which is %q; create another one instead", set.Name))
 	}
 	if parsed.recordType != set.parsed.recordType {
-		return RecordSet{}, problem.New(Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type))
+		return RecordSet{}, problem.New(problem.Invalid, "type", fmt.Sprintf("a record set keeps its type, which is %s; create another one instead", set.Type))
 	}
 	if set.sameSettings(wanted) {
 		return set.RecordSet, nil

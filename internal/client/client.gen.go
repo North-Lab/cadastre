@@ -346,6 +346,9 @@ type ZoneSettings struct {
 	Soa *SOA `json:"soa,omitempty"`
 }
 
+// CreateClientAccessJSONRequestBody defines body for CreateClientAccess for application/json ContentType.
+type CreateClientAccessJSONRequestBody = ClientAccessSettings
+
 // ReplaceClientAccessJSONRequestBody defines body for ReplaceClientAccess for application/json ContentType.
 type ReplaceClientAccessJSONRequestBody = ClientAccessSettings
 
@@ -452,6 +455,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /v1/client-access (the `GetClientAccess` operationId).
 	GetClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateClientAccessWithBody Set which clients may ask, unless it is already set
+	//
+	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+	CreateClientAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateClientAccess Set which clients may ask, unless it is already set
+	//
+	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+	CreateClientAccess(ctx context.Context, body CreateClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReplaceClientAccessWithBody Replace which clients may ask
 	//
@@ -648,6 +669,44 @@ func (c *Client) ResetClientAccess(ctx context.Context, reqEditors ...RequestEdi
 // Corresponds with GET /v1/client-access (the `GetClientAccess` operationId).
 func (c *Client) GetClientAccess(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetClientAccessRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateClientAccessWithBody Set which clients may ask, unless it is already set
+//
+// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+func (c *Client) CreateClientAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateClientAccessRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateClientAccess Set which clients may ask, unless it is already set
+//
+// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+func (c *Client) CreateClientAccess(ctx context.Context, body CreateClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateClientAccessRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1140,6 +1199,46 @@ func NewGetClientAccessRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewCreateClientAccessRequest calls the generic CreateClientAccess builder with application/json body
+func NewCreateClientAccessRequest(server string, body CreateClientAccessJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateClientAccessRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateClientAccessRequestWithBody constructs an http.Request for the CreateClientAccess method, with any body, and a specified content type
+func NewCreateClientAccessRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/client-access"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -1906,6 +2005,24 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /v1/client-access (the `GetClientAccess` operationId).
 	GetClientAccessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetClientAccessResponse, error)
 
+	// CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
+	//
+	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+	CreateClientAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateClientAccessResponse, error)
+
+	// CreateClientAccessWithResponse Set which clients may ask, unless it is already set
+	//
+	// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+	CreateClientAccessWithResponse(ctx context.Context, body CreateClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateClientAccessResponse, error)
+
 	// ReplaceClientAccessWithBodyWithResponse Replace which clients may ask
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -2214,6 +2331,82 @@ func (r GetClientAccessResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetClientAccessResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateClientAccessResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *ClientAccess
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateClientAccessResponse) GetJSON201() *ClientAccess {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateClientAccessResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateClientAccessResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateClientAccessResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateClientAccessResponse) GetApplicationproblemJSON500() *ErrorModel {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateClientAccessResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateClientAccessResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateClientAccessResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateClientAccessResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateClientAccessResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -3594,6 +3787,36 @@ func (c *ClientWithResponses) GetClientAccessWithResponse(ctx context.Context, r
 	return ParseGetClientAccessResponse(rsp)
 }
 
+// CreateClientAccessWithBodyWithResponse Set which clients may ask, unless it is already set
+//
+// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+func (c *ClientWithResponses) CreateClientAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateClientAccessResponse, error) {
+	rsp, err := c.CreateClientAccessWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateClientAccessResponse(rsp)
+}
+
+// CreateClientAccessWithResponse Set which clients may ask, unless it is already set
+//
+// Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/client-access (the `CreateClientAccess` operationId).
+func (c *ClientWithResponses) CreateClientAccessWithResponse(ctx context.Context, body CreateClientAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateClientAccessResponse, error) {
+	rsp, err := c.CreateClientAccess(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateClientAccessResponse(rsp)
+}
+
 // ReplaceClientAccessWithBodyWithResponse Replace which clients may ask
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -4016,6 +4239,67 @@ func ParseGetClientAccessResponse(rsp *http.Response) (*GetClientAccessResponse,
 			return nil, err
 		}
 		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateClientAccessResponse parses an HTTP response from a CreateClientAccessWithResponse call
+func ParseCreateClientAccessResponse(rsp *http.Response) (*CreateClientAccessResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateClientAccessResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest ClientAccess
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest ErrorModel

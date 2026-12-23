@@ -2,6 +2,7 @@ package forward
 
 import (
 	"container/list"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -16,6 +17,11 @@ type key struct {
 	name                     wire.Name
 	recordType               wire.Type
 	dnssec, checkingDisabled bool
+}
+
+// String is another text for every other key.
+func (k key) String() string {
+	return fmt.Sprintf("%d %t %t %s", k.recordType, k.dnssec, k.checkingDisabled, k.name)
 }
 
 func keyOf(q wire.Query) key { return key{q.Name.Key(), q.Type, q.DNSSEC, q.CheckingDisabled} }

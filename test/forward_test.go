@@ -22,6 +22,7 @@ const (
 	typeDNAME = dnsmessage.Type(39)
 	typeRRSIG = dnsmessage.Type(46)
 	typeNSEC  = dnsmessage.Type(47)
+	typeNSEC3 = dnsmessage.Type(50)
 )
 
 // clientQuery is a question with the flags that matter when it is forwarded.
@@ -194,21 +195,20 @@ func TestSimultaneousIdenticalQuestionsCauseOneUpstreamQuery(t *testing.T) {
 		// A TTL of 0 rules out that the cache answered.
 		return q.reply(addressRecord(q.name(), 0, 1))
 	})
-	var asking sync.WaitGroup
+	var asking, sending sync.WaitGroup
+	sending.Add(clients)
 	for range clients {
 		asking.Go(func() {
 			packet := clientQuery{name: "slow.example."}.pack(t)
 			var got dnsmessage.Message
-			if err := got.Unpack(exchange(t, "udp", node.DNSAddresses[0], packet)); err != nil || len(got.Answers) != 1 {
+			if err := got.Unpack(exchangeAfter(t, "udp", node.DNSAddresses[0], packet, sending.Done)); err != nil || len(got.Answers) != 1 {
 				t.Errorf("answered %+v, %v", got, err)
 			}
 		})
 	}
-	// The node reads its packets in order, so once it has answered this the
-	// questions before it are being handled.
-	for len(upstream.queries()) == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	sending.Wait()
+	// The node reads its packets in order, so once it has answered these the
+	// questions before them are being handled.
 	for i := range 50 {
 		clientQuery{name: fmt.Sprintf("after%d.example.", i)}.ask(t, node)
 	}
@@ -363,6 +363,60 @@ func TestDNSSECPassesThroughToClientsThatAskForIt(t *testing.T) {
 		if got.RCode != dnsmessage.RCodeNameError || !got.AuthenticData || !slices.Equal(types(got.Authorities), want) {
 			t.Errorf("a signed name error from the %s: %+v", from, got)
 		}
+	}
+}
+
+func TestSignedProofsAndChainsPassThrough(t *testing.T) {
+	t.Parallel()
+	signed := func(owner string, covered dnsmessage.Type) dnsmessage.Resource {
+		return rawRecord(owner, typeRRSIG, 60, signature(covered, "example."))
+	}
+	const hash = "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example."
+	nsec3 := rawRecord(hash, typeNSEC3, 60, "\x01\x00\x00\x00\x00\x14"+strings.Repeat("h", 20)+"\x00\x01\x40")
+	nsec := rawRecord("f.example.", typeNSEC, 60, labels("z", "example")+"\x00\x01\x40")
+	soa := soaRecord("example.", 60, 60)
+	node, upstream := startForwarding(t, func(q upstreamQuery) *dnsmessage.Message {
+		var m *dnsmessage.Message
+		switch q.name() {
+		case "gone.example.":
+			m = q.negative(dnsmessage.RCodeNameError, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
+		case "empty.example.":
+			m = q.negative(dnsmessage.RCodeSuccess, soa, signed("example.", dnsmessage.TypeSOA), nsec3, signed(hash, typeNSEC3))
+		case "wild.example.":
+			m = q.reply(addressRecord("wild.example.", 60, 1), signed("wild.example.", dnsmessage.TypeA))
+			m.Authorities = []dnsmessage.Resource{nsec, signed("f.example.", typeNSEC)}
+		default:
+			m = q.reply(cname("alias.example.", 60, "real.example."), signed("alias.example.", dnsmessage.TypeCNAME),
+				addressRecord("real.example.", 60, 1), signed("real.example.", dnsmessage.TypeA))
+		}
+		m.AuthenticData = true
+		return m
+	})
+	summary := func(records []dnsmessage.Resource) string {
+		var all []string
+		for _, r := range records {
+			all = append(all, fmt.Sprintf("%s %d", r.Header.Name, r.Header.Type))
+		}
+		return strings.Join(all, ", ")
+	}
+	const denial = "example. 6, example. 46, " + hash + " 50, " + hash + " 46"
+	for i, test := range []struct {
+		name               string
+		code               dnsmessage.RCode
+		answers, authority string
+	}{
+		{"gone.example.", dnsmessage.RCodeNameError, "", denial},
+		{"empty.example.", dnsmessage.RCodeSuccess, "", denial},
+		{"wild.example.", dnsmessage.RCodeSuccess, "wild.example. 1, wild.example. 46", "f.example. 47, f.example. 46"},
+		{"alias.example.", dnsmessage.RCodeSuccess, "alias.example. 5, alias.example. 46, real.example. 1, real.example. 46", ""},
+	} {
+		for _, from := range []string{"upstream", "cache"} {
+			got := clientQuery{name: test.name, do: true}.ask(t, node)
+			if got.RCode != test.code || !got.AuthenticData || summary(got.Answers) != test.answers || summary(got.Authorities) != test.authority {
+				t.Errorf("%s from the %s: %s, AD %v, answers %s, authority %s", test.name, from, got.RCode, got.AuthenticData, summary(got.Answers), summary(got.Authorities))
+			}
+		}
+		upstream.requireQueries(t, test.name, i+1)
 	}
 }
 

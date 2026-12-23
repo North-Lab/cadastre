@@ -31,29 +31,31 @@ const (
 	logEvery   = time.Minute
 )
 
-type Forwarder struct {
+// Answerer answers questions about names that are in no local zone.
+type Answerer struct {
 	// ctx ends when the node stops.
-	ctx     context.Context
-	servers func() []netip.AddrPort
-	log     *slog.Logger
-	cache   *cache
-	flights singleflight.Group
-	waiting chan struct{}
-	logged  atomic.Pointer[time.Time]
+	ctx            context.Context
+	servers        func() []netip.AddrPort
+	log            *slog.Logger
+	cache          *cache
+	flights        singleflight.Group
+	waiting        chan struct{}
+	tooManyWaiting throttle
+	noneAnswered   throttle
 }
 
-// New returns a Forwarder that asks the servers in their order until ctx ends.
-func New(ctx context.Context, servers func() []netip.AddrPort, log *slog.Logger) *Forwarder {
-	return &Forwarder{ctx: ctx, servers: servers, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting)}
+// New returns an Answerer that asks the servers in their order until ctx ends.
+func New(ctx context.Context, servers func() []netip.AddrPort, log *slog.Logger) *Answerer {
+	return &Answerer{ctx: ctx, servers: servers, log: log, cache: newCache(cacheLimit), waiting: make(chan struct{}, maxWaiting)}
 }
 
 // Enabled reports whether there is an upstream to ask.
-func (f *Forwarder) Enabled() bool { return len(f.servers()) > 0 }
+func (a *Answerer) Enabled() bool { return len(a.servers()) > 0 }
 
 // Answer answers from the cache, or else asks the upstreams. Simultaneous
 // identical questions share one query.
-func (f *Forwarder) Answer(q wire.Query) wire.Response {
-	if response, ok := f.cached(q); ok {
+func (a *Answerer) Answer(q wire.Query) wire.Response {
+	if response, ok := a.cached(q); ok {
 		return response
 	}
 	if !q.RecursionDesired {
@@ -61,59 +63,59 @@ func (f *Forwarder) Answer(q wire.Query) wire.Response {
 	}
 	failure := wire.Response{Code: wire.ServerFailure}
 	select {
-	case f.waiting <- struct{}{}:
-		defer func() { <-f.waiting }()
+	case a.waiting <- struct{}{}:
+		defer func() { <-a.waiting }()
 	default:
-		f.warn("too many questions are waiting for upstreams", nil)
+		a.warn(&a.tooManyWaiting, "too many questions are waiting for upstreams")
 		return failure
 	}
 	k := keyOf(q)
-	response, err, _ := f.flights.Do(fmt.Sprintf("%d %t %t %s", k.recordType, k.dnssec, k.checkingDisabled, k.name), func() (any, error) {
+	response, err, _ := a.flights.Do(k.String(), func() (any, error) {
 		// Another flight may have landed since this question looked.
-		if response, ok := f.cached(q); ok {
+		if response, ok := a.cached(q); ok {
 			return response, nil
 		}
-		response, err := f.ask(q)
+		response, err := a.ask(q)
 		if err != nil {
-			f.cache.put(k, failure, failureSeconds)
+			a.cache.put(k, failure, failureSeconds)
 		}
 		return response, err
 	})
 	if err != nil {
-		f.warn("no upstream answered", err)
+		a.warn(&a.noneAnswered, "no upstream answered", "error", err)
 		return failure
 	}
 	return response.(wire.Response)
 }
 
-func (f *Forwarder) cached(q wire.Query) (wire.Response, bool) {
+func (a *Answerer) cached(q wire.Query) (wire.Response, bool) {
 	k := keyOf(q)
-	if response, ok := f.cache.get(k); ok {
+	if response, ok := a.cache.get(k); ok {
 		return response, true
 	}
-	return f.cache.get(k.forEveryType())
+	return a.cache.get(k.forEveryType())
 }
 
-func (f *Forwarder) keep(q wire.Query, response wire.Response, seconds uint32) {
+func (a *Answerer) keep(q wire.Query, response wire.Response, seconds uint32) {
 	k := keyOf(q)
 	if response.Code == wire.NameError && len(response.Answer) == 0 {
 		k = k.forEveryType()
 	}
-	f.cache.put(k, response, seconds)
+	a.cache.put(k, response, seconds)
 }
 
 // ask tries each upstream in turn, and then again those that were silent.
-func (f *Forwarder) ask(q wire.Query) (wire.Response, error) {
-	ctx, cancel := context.WithTimeout(f.ctx, answerTimeout)
+func (a *Answerer) ask(q wire.Query) (wire.Response, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, answerTimeout)
 	defer cancel()
 	failures := errors.New("asking every upstream failed")
-	servers := f.servers()
+	servers := a.servers()
 	for range rounds {
 		var silent []netip.AddrPort
 		for i, server := range servers {
 			response, seconds, err := exchange(ctx, share(ctx, len(servers)-i), server, q)
 			if err == nil {
-				f.keep(q, response, seconds)
+				a.keep(q, response, seconds)
 				return response, nil
 			}
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", server, err))
@@ -151,15 +153,18 @@ func exchange(ctx context.Context, timeout time.Duration, server netip.AddrPort,
 	return relevant(q, response)
 }
 
-// warn logs at most one problem in a while, because each client can cause many.
-func (f *Forwarder) warn(message string, err error) {
-	now, last := time.Now(), f.logged.Load()
-	if last != nil && now.Sub(*last) < logEvery || f.ctx.Err() != nil || !f.logged.CompareAndSwap(last, &now) {
-		return
+// warn logs a problem unless its throttle says that it was logged lately.
+func (a *Answerer) warn(t *throttle, message string, attributes ...any) {
+	if a.ctx.Err() == nil && t.allows(time.Now()) {
+		a.log.Warn(message, attributes...)
 	}
-	attributes := []any{}
-	if err != nil {
-		attributes = append(attributes, "error", err)
-	}
-	f.log.Warn(message, attributes...)
+}
+
+// throttle limits how often one problem is logged, because each client can
+// cause many. Each problem needs its own, or one would hide another.
+type throttle struct{ last atomic.Pointer[time.Time] }
+
+func (t *throttle) allows(now time.Time) bool {
+	last := t.last.Load()
+	return (last == nil || now.Sub(*last) >= logEvery) && t.last.CompareAndSwap(last, &now)
 }

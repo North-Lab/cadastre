@@ -18,6 +18,7 @@ const (
 	CreateUpstream      Operation = "create-upstream"
 	ReplaceUpstream     Operation = "replace-upstream"
 	DeleteUpstream      Operation = "delete-upstream"
+	CreateClientAccess  Operation = "create-client-access"
 	ReplaceClientAccess Operation = "replace-client-access"
 	ResetClientAccess   Operation = "reset-client-access"
 )
@@ -39,7 +40,7 @@ func (c Change) Check() error {
 	switch c.Operation {
 	case CreateUpstream, ReplaceUpstream:
 		return c.Upstream.Check()
-	case ReplaceClientAccess:
+	case CreateClientAccess, ReplaceClientAccess:
 		return c.ClientAccess.Check()
 	}
 	return nil
@@ -51,7 +52,7 @@ func (c Change) checkForm() error {
 	switch c.Operation {
 	case CreateUpstream, ReplaceUpstream, DeleteUpstream:
 		hasObject = c.Upstream != nil
-	case ReplaceClientAccess:
+	case CreateClientAccess, ReplaceClientAccess:
 		hasObject = c.ClientAccess != nil
 	case ResetClientAccess:
 	default:
@@ -85,6 +86,9 @@ func (s *Store) Apply(c Change) (Change, error) {
 		return Change{Operation: c.Operation, Upstream: &u}, err
 	case DeleteUpstream:
 		return Change{Operation: c.Operation}, s.deleteUpstream(c.Upstream.ID)
+	case CreateClientAccess:
+		access, err := s.createClientAccess(*c.ClientAccess)
+		return Change{Operation: c.Operation, ClientAccess: &access}, err
 	case ReplaceClientAccess:
 		access, err := s.replaceClientAccess(*c.ClientAccess)
 		return Change{Operation: c.Operation, ClientAccess: &access}, err
@@ -147,6 +151,18 @@ func (s *Store) nameTaken(by int) error {
 	return problem.New(problem.Conflict, "name", fmt.Sprintf("another upstream has this name, with the ID %q", s.upstreams[by].ID))
 }
 
+// createClientAccess refuses even the ranges that are already set, because
+// client access has no ID that tells the writer whether it set them.
+func (s *Store) createClientAccess(wanted ClientAccess) (ClientAccess, error) {
+	if err := wanted.Check(); err != nil {
+		return ClientAccess{}, err
+	}
+	if s.access != nil {
+		return ClientAccess{}, problem.New(problem.Conflict, "", "client access is already set, so the defaults no longer apply")
+	}
+	return s.replaceClientAccess(wanted)
+}
+
 func (s *Store) replaceClientAccess(wanted ClientAccess) (ClientAccess, error) {
 	allowed, err := parseRanges(wanted.AllowedRanges)
 	if err != nil {
@@ -158,7 +174,7 @@ func (s *Store) replaceClientAccess(wanted ClientAccess) (ClientAccess, error) {
 
 func (s *Store) resetClientAccess() {
 	s.access = nil
-	s.allowed, _ = parseRanges(DefaultAllowedRanges())
+	s.allowed, _ = parseRanges(defaultAllowedRanges())
 }
 
 func invalid(field string, err error) error {

@@ -17,3 +17,5 @@
 {"settings":{"operation":"delete-upstream","upstream":{"id":"u2","name":"","address":""}}}
 {"settings":{"operation":"reset-client-access"}}
 {"settings":{"operation":"replace-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}
+{"settings":{"operation":"reset-client-access"}}
+{"settings":{"operation":"create-client-access","client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}}}

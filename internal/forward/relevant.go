@@ -25,9 +25,11 @@ func relevant(q wire.Query, response wire.Response) (wire.Response, uint32, erro
 	chain, answered := follow(q, response.Answer)
 	last := chain[len(chain)-1]
 	kept := wire.Response{Code: response.Code, AuthenticatedData: response.AuthenticatedData}
-	kept.Answer = slices.DeleteFunc(slices.Clone(response.Answer), func(r wire.Record) bool {
-		return !answers(r, q, chain)
-	})
+	for _, r := range response.Answer {
+		if answers(r, q, chain) {
+			kept.Answer = append(kept.Answer, r)
+		}
+	}
 
 	soa := slices.IndexFunc(response.Authority, func(r wire.Record) bool {
 		return r.Data.Type() == wire.TypeSOA && isIn(last, r.Name.Key())
@@ -48,6 +50,8 @@ func relevant(q wire.Query, response wire.Response) (wire.Response, uint32, erro
 	if q.DNSSEC {
 		kept.Authority = append(kept.Authority, proofs(response.Authority, chain, kept.Authority)...)
 	}
+	// The cache counts records, and not the spare room that append leaves.
+	kept.Answer, kept.Authority = slices.Clone(kept.Answer), slices.Clone(kept.Authority)
 	return kept, shortestTTL(kept), nil
 }
 

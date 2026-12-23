@@ -138,21 +138,47 @@ func TestRepeatedCreationReturnsWhatExists(t *testing.T) {
 	}
 }
 
+func restore(t *testing.T, store *settings.Store, snapshot settings.Snapshot) {
+	t.Helper()
+	replace, err := store.PrepareRestore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace()
+}
+
+func TestClientAccessIsCreatedOnlyWhileTheDefaultsApply(t *testing.T) {
+	t.Parallel()
+	store := settings.NewStore()
+	create := func(ranges ...string) settings.Change {
+		return settings.Change{Operation: settings.CreateClientAccess, ClientAccess: &settings.ClientAccess{AllowedRanges: ranges}}
+	}
+	defaults := store.ClientAccess().AllowedRanges
+	for _, set := range []settings.Change{create("192.0.2.0/24"), allow(defaults...)} {
+		apply(t, store, set)
+		var refused *problem.Problem
+		if _, err := store.Apply(create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+			t.Errorf("after %+v: got %v, want a conflict", set.ClientAccess, err)
+		}
+		if got := store.ClientAccess(); !reflect.DeepEqual(got, *set.ClientAccess) {
+			t.Errorf("the refused creation left %+v", got)
+		}
+		apply(t, store, settings.Change{Operation: settings.ResetClientAccess})
+	}
+	apply(t, store, create("192.0.2.0/24"))
+}
+
 func TestSnapshotRestoresTheSettings(t *testing.T) {
 	t.Parallel()
 	store := settings.NewStore()
 	apply(t, store, upstream(settings.CreateUpstream, "1", "a", "192.0.2.1"))
 	apply(t, store, allow("192.0.2.0/24"))
 	restored := settings.NewStore()
-	if err := restored.Restore(store.Snapshot()); err != nil {
-		t.Fatal(err)
-	}
+	restore(t, restored, store.Snapshot())
 	if !reflect.DeepEqual(restored.Snapshot(), store.Snapshot()) || len(restored.Servers()) != 1 || restored.Allows(netip.MustParseAddr("10.0.0.1")) {
 		t.Errorf("restored %+v", restored.Snapshot())
 	}
-	if err := restored.Restore(settings.Snapshot{}); err != nil {
-		t.Fatal(err)
-	}
+	restore(t, restored, settings.Snapshot{})
 	if len(restored.Servers()) != 0 || !restored.Allows(netip.MustParseAddr("10.0.0.1")) {
 		t.Errorf("an empty snapshot left %+v", restored.Snapshot())
 	}

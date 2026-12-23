@@ -26,9 +26,9 @@ type ClientAccess struct {
 	AllowedRanges []string `json:"allowed_ranges"`
 }
 
-// DefaultAllowedRanges are the private, loopback, link-local and Tailscale
+// defaultAllowedRanges are the private, loopback, link-local and Tailscale
 // addresses (ADR 0007).
-func DefaultAllowedRanges() []string {
+func defaultAllowedRanges() []string {
 	return []string{
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
 		"127.0.0.0/8", "::1/128",
@@ -91,7 +91,7 @@ func (s *Store) ClientAccess() ClientAccess {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.access == nil {
-		return ClientAccess{DefaultAllowedRanges()}
+		return ClientAccess{defaultAllowedRanges()}
 	}
 	return *s.access
 }
@@ -122,24 +122,26 @@ func (s *Store) Snapshot() Snapshot {
 	return Snapshot{append([]Upstream{}, s.upstreams...), s.access}
 }
 
-// Restore replaces every setting, or none if the snapshot has a fault.
-func (s *Store) Restore(snapshot Snapshot) error {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces every setting and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, u := range snapshot.Upstreams {
 		if _, err := restored.createUpstream(u); err != nil {
-			return fmt.Errorf("upstream %s: %w", u.ID, err)
+			return nil, fmt.Errorf("upstream %s: %w", u.ID, err)
 		}
 	}
 	if snapshot.ClientAccess != nil {
 		if _, err := restored.replaceClientAccess(*snapshot.ClientAccess); err != nil {
-			return fmt.Errorf("client access: %w", err)
+			return nil, fmt.Errorf("client access: %w", err)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.upstreams, s.servers = restored.upstreams, restored.servers
-	s.access, s.allowed = restored.access, restored.allowed
-	return nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.upstreams, s.servers = restored.upstreams, restored.servers
+		s.access, s.allowed = restored.access, restored.allowed
+	}, nil
 }
 
 func (s *Store) setUpstreams(upstreams []Upstream) {

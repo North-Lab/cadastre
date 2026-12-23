@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/North-Lab/cadastre/internal/problem"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -138,7 +139,7 @@ func (s *Store) RecordSet(zoneID, id string) (RecordSet, error) {
 func (s *Store) zone(id string) (*zone, error) {
 	z, ok := s.byID[id]
 	if !ok {
-		return nil, &Problem{Kind: NotFound, Reason: fmt.Sprintf("there is no zone with the ID %q", id)}
+		return nil, problem.New(problem.NotFound, "", fmt.Sprintf("there is no zone with the ID %q", id))
 	}
 	return z, nil
 }
@@ -146,7 +147,7 @@ func (s *Store) zone(id string) (*zone, error) {
 func (z *zone) set(id string) (*recordSet, error) {
 	set, ok := z.sets[id]
 	if !ok {
-		return nil, &Problem{Kind: NotFound, Reason: fmt.Sprintf("the zone has no record set with the ID %q", id)}
+		return nil, problem.New(problem.NotFound, "", fmt.Sprintf("the zone has no record set with the ID %q", id))
 	}
 	return set, nil
 }
@@ -169,23 +170,25 @@ func (s *Store) Snapshot() Snapshot {
 	return snapshot
 }
 
-// Restore replaces every zone, or none if the snapshot has a fault.
-func (s *Store) Restore(snapshot Snapshot) error {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns
+// replaces every zone and cannot fail.
+func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
 		if _, err := restored.createZone(from.Zone); err != nil {
-			return fmt.Errorf("zone %s: %w", from.Zone.ID, err)
+			return nil, fmt.Errorf("zone %s: %w", from.Zone.ID, err)
 		}
 		z := restored.byID[from.Zone.ID]
 		for _, set := range from.RecordSets {
 			if _, err := restored.createRecordSet(set); err != nil {
-				return fmt.Errorf("record set %s: %w", set.ID, err)
+				return nil, fmt.Errorf("record set %s: %w", set.ID, err)
 			}
 		}
 		z.Serial = from.Zone.Serial
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.byID, s.byName = restored.byID, restored.byName
-	return nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.byID, s.byName = restored.byID, restored.byName
+	}, nil
 }

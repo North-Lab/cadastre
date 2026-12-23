@@ -12,11 +12,11 @@ import (
 
 const fromUpstream = wire.Code(4095)
 
-type forwarder struct{ enabled bool }
+type answerer struct{ enabled bool }
 
-func (f forwarder) Enabled() bool { return f.enabled }
+func (a answerer) Enabled() bool { return a.enabled }
 
-func (f forwarder) Answer(wire.Query) wire.Response { return wire.Response{Code: fromUpstream} }
+func (a answerer) Answer(wire.Query) wire.Response { return wire.Response{Code: fromUpstream} }
 
 func TestStepsOfAQuery(t *testing.T) {
 	t.Parallel()
@@ -48,7 +48,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{outside, "elsewhere.example.", wire.TypeA, wire.Refused, wire.Refused},
 	} {
 		for enabled, want := range map[bool]wire.Code{false: test.alone, true: test.forwarding} {
-			handler := query.Handler(settings.NewStore(), local, forwarder{enabled})
+			handler := query.Handler(settings.NewStore(), local, answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})
 			if got.Code != want || got.RecursionAvailable != (enabled && test.client == inside) {
 				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s", test.client, test.name, test.recordType, enabled, got, want)

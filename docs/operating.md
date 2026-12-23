@@ -118,7 +118,7 @@ curl --user admin --json '{"name": "router", "address": "192.0.2.1:5353"}' $api/
 
 An address is always an IP address, so that a node can start without DNS. The port is 53 unless you give one. Upstreams must resolve names for others, as public resolvers and most routers do. Never use a Cadastre node as its own upstream.
 
-Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second.
+Upstreams are asked in the order of their names. The next one is asked when one gives no answer in 1.5 seconds, or less if there are more than three, or answers with an error. When none answers, the client gets SERVFAIL within 5 seconds, and the node logs `no upstream answered` with the reasons, at most once a minute. It asks again for the same name after a second. At most 4096 questions wait for upstreams at once. More get SERVFAIL at once, and the node logs `too many questions are waiting for upstreams`, also at most once a minute.
 
 **Cache.** Each node remembers answers for as long as their TTL says, in up to 128 MiB of memory, and drops those that were unused for longest when that is full. "Does not exist" and "no data" are remembered for as long as the public zone's SOA says, but for 3 hours at most. A restart empties the cache. Changing the upstreams does not, so restart the node if the old one gave wrong answers.
 

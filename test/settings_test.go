@@ -1,8 +1,10 @@
 package test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/client"
@@ -31,6 +33,45 @@ func allowedRanges(t *testing.T, node *harness.Node) []string {
 		t.Fatalf("reading client access answered %s: %s", response.Status(), response.Body)
 	}
 	return response.JSON200.AllowedRanges
+}
+
+func TestOnlyOneOfSeveralCreationsSetsClientAccess(t *testing.T) {
+	t.Parallel()
+	node := harness.Start(t, harness.NewConfig(t))
+	api := node.AdminClient()
+	defaults := allowedRanges(t, node)
+	const writers = 8
+	created := make(chan []string, writers)
+	var creating sync.WaitGroup
+	for i := range writers {
+		creating.Go(func() {
+			ranges := []string{"127.0.0.0/8", fmt.Sprintf("192.0.2.%d/32", i)}
+			response, err := api.CreateClientAccessWithResponse(t.Context(), client.ClientAccessSettings{AllowedRanges: ranges})
+			switch {
+			case err != nil:
+				t.Error(err)
+			case response.JSON201 != nil:
+				created <- response.JSON201.AllowedRanges
+			case response.ApplicationproblemJSON409 == nil:
+				t.Errorf("a creation answered %s: %s", response.Status(), response.Body)
+			}
+		})
+	}
+	creating.Wait()
+	if len(created) != 1 {
+		t.Fatalf("%d creations succeeded, want 1", len(created))
+	}
+	if got, want := allowedRanges(t, node), <-created; !reflect.DeepEqual(got, want) {
+		t.Errorf("the ranges are %q, want %q", got, want)
+	}
+
+	explicit := client.ClientAccessSettings{AllowedRanges: defaults}
+	if set, err := api.ReplaceClientAccessWithResponse(t.Context(), explicit); err != nil || set.JSON200 == nil {
+		t.Fatalf("setting the default ranges answered %s, %v", set.Body, err)
+	}
+	if again, err := api.CreateClientAccessWithResponse(t.Context(), explicit); err != nil || again.ApplicationproblemJSON409 == nil {
+		t.Errorf("creating what someone set to the default ranges answered %s, %v", again.Body, err)
+	}
 }
 
 func TestUpstreamsAreAPIResourcesThatSurviveARestart(t *testing.T) {

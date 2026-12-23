@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -68,44 +66,40 @@ func (r *clientAccessResource) ValidateConfig(ctx context.Context, req resource.
 	reportInvalid(&resp.Diagnostics, settings.ClientAccess{AllowedRanges: wanted.AllowedRanges}.Check())
 }
 
-// Create refuses to replace ranges that something else set, as creating any
-// other object that exists is refused (ADR 0006).
+// Create leaves it to the node to refuse when something else has set the ranges
+// (ADR 0006), because two creations at once could both find the defaults here.
 func (r *clientAccessResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	const summary = "Client access was not created"
-	existing, err := call[client.ClientAccess](r.api.GetClientAccess(ctx))
-	if err == nil && !slices.Equal(existing.AllowedRanges, settings.DefaultAllowedRanges()) {
-		err = errors.New("the allowed ranges are no longer the defaults; import " + clientAccessID + " if nothing else manages them, or add a moved block if this block has a new name")
+	var plan clientAccessModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	wanted := plan.settings(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	access, err := call[client.ClientAccess](r.api.CreateClientAccess(ctx, wanted))
+	if isConflict(err) {
+		err = fmt.Errorf("%w; import %s if nothing else manages it, or add a moved block if this block has a new name", err, clientAccessID)
 	}
 	if err != nil {
 		report(&resp.Diagnostics, summary, err)
 		return
 	}
-	var plan clientAccessModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if replaced, ok := r.replace(ctx, plan, summary, &resp.Diagnostics); ok {
-		resp.Diagnostics.Append(resp.State.Set(ctx, replaced)...)
-	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
 }
 
 func (r *clientAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan clientAccessModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if replaced, ok := r.replace(ctx, plan, "Client access was not changed", &resp.Diagnostics); ok {
-		resp.Diagnostics.Append(resp.State.Set(ctx, replaced)...)
+	wanted := plan.settings(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
-}
-
-func (r *clientAccessResource) replace(ctx context.Context, plan clientAccessModel, summary string, diags *diag.Diagnostics) (clientAccessModel, bool) {
-	wanted := plan.settings(ctx, diags)
-	if diags.HasError() {
-		return clientAccessModel{}, false
-	}
-	replaced, err := call[client.ClientAccess](r.api.ReplaceClientAccess(ctx, wanted))
+	access, err := call[client.ClientAccess](r.api.ReplaceClientAccess(ctx, wanted))
 	if err != nil {
-		report(diags, summary, err)
-		return clientAccessModel{}, false
+		report(&resp.Diagnostics, "Client access was not changed", err)
+		return
 	}
-	return newClientAccessModel(ctx, replaced, diags), true
+	resp.Diagnostics.Append(resp.State.Set(ctx, newClientAccessModel(ctx, access, &resp.Diagnostics))...)
 }
 
 func (r *clientAccessResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {

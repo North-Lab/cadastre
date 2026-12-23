@@ -48,7 +48,8 @@ func ParseType(text string) (Type, error) {
 type Data struct {
 	rr     dns.RR
 	target Name
-	// canonical is the same for every spelling of a value.
+	// canonical is the canonicalForm of a value that was parsed. A received one
+	// has none, because it would double the memory that the cache needs.
 	canonical string
 }
 
@@ -106,8 +107,8 @@ func parseData(t Type, text string) (Data, error) {
 }
 
 func newData(rr dns.RR) (Data, error) {
-	canonical, err := pack(rr)
-	return Data{rr: rr, canonical: canonical}, err
+	canonical, err := canonicalForm(rr)
+	return Data{rr: rr, target: targetOf(rr), canonical: canonical}, err
 }
 
 func newDataWithTarget(text string, build func(target string) dns.RR) (Data, error) {
@@ -115,12 +116,49 @@ func newDataWithTarget(text string, build func(target string) dns.RR) (Data, err
 	if err != nil {
 		return Data{}, err
 	}
-	canonical, err := pack(build(string(target.Key())))
-	return Data{build(string(target)), target, canonical}, err
+	return newData(build(string(target)))
 }
 
-func pack(rr dns.RR) (string, error) {
+func targetOf(rr dns.RR) Name {
+	switch rr := rr.(type) {
+	case *dns.CNAME:
+		return Name(rr.Target)
+	case *dns.DNAME:
+		return Name(rr.Target)
+	case *dns.NS:
+		return Name(rr.Ns)
+	case *dns.MX:
+		return Name(rr.Mx)
+	}
+	return ""
+}
+
+// canonicalForm is the same for every spelling of a value. RFC 4034, section
+// 6.2, lists the types whose names have no case. Its rare ones are left out, so
+// two spellings of one of those differ.
+func canonicalForm(rr dns.RR) (string, error) {
+	rr = rr.Clone()
 	*rr.Header() = dns.Header{Name: "."}
+	key := func(name *string) { *name = string(Name(*name).Key()) }
+	switch rr := rr.(type) {
+	case *dns.CNAME:
+		key(&rr.Target)
+	case *dns.DNAME:
+		key(&rr.Target)
+	case *dns.NS:
+		key(&rr.Ns)
+	case *dns.PTR:
+		key(&rr.Ptr)
+	case *dns.MX:
+		key(&rr.Mx)
+	case *dns.SRV:
+		key(&rr.Target)
+	case *dns.SOA:
+		key(&rr.Ns)
+		key(&rr.Mbox)
+	case *dns.RRSIG:
+		key(&rr.SignerName)
+	}
 	m := dns.Msg{Answer: []dns.RR{rr}}
 	if err := m.Pack(); err != nil {
 		return "", errors.New("it does not fit in a DNS message")
@@ -166,11 +204,69 @@ func describeSyntaxError(t Type) error {
 	}
 }
 
-// Target is the name that a CNAME, NS or MX value points to.
+// Target is the name that a CNAME, DNAME, NS or MX value points to.
 func (d Data) Target() Name { return d.target }
 
 // Equal reports whether two values of one type mean the same.
-func (d Data) Equal(other Data) bool { return d.canonical == other.canonical }
+func (d Data) Equal(other Data) bool {
+	a, errA := d.canonicalForm()
+	b, errB := other.canonicalForm()
+	return errA == nil && errB == nil && a == b
+}
+
+func (d Data) canonicalForm() (string, error) {
+	if d.canonical != "" {
+		return d.canonical, nil
+	}
+	return canonicalForm(d.rr)
+}
+
+// Type is the type of the record that has this data.
+func (d Data) Type() Type { return questionType(d.rr) }
+
+// Signature returns what an RRSIG covers and who signed it.
+func (d Data) Signature() (covered Type, signer Name, ok bool) {
+	signature, ok := d.rr.(*dns.RRSIG)
+	if !ok {
+		return 0, "", false
+	}
+	return Type(signature.TypeCovered), Name(signature.SignerName), true
+}
+
+// NegativeTTL is how long the zone of an SOA lets others remember that a name
+// or type does not exist.
+func (d Data) NegativeTTL() (seconds uint32, ok bool) {
+	soa, ok := d.rr.(*dns.SOA)
+	if !ok {
+		return 0, false
+	}
+	return soa.Minttl, true
+}
+
+// MemorySize is about how many bytes the record's data takes in memory, and
+// never much less. A list can take far more there than in a message: an empty
+// TXT string is one byte in one and sixteen in the other.
+func (r Record) MemorySize() int {
+	const header, perString, perListItem, worstCase = 100, 16, 16, 32
+	size := header + 2*r.Data.rr.Len()
+	switch rr := r.Data.rr.(type) {
+	case *dns.A, *dns.AAAA, *dns.CNAME, *dns.DNAME, *dns.NS, *dns.PTR, *dns.MX, *dns.SOA, *dns.SRV,
+		*dns.DS, *dns.DNSKEY, *dns.RRSIG, *dns.RFC3597:
+		return size
+	case *dns.TXT:
+		size += perListItem * cap(rr.Txt)
+		for _, text := range rr.Txt {
+			size += perString + 2*len(text)
+		}
+		return size
+	case *dns.NSEC:
+		return size + 2*cap(rr.TypeBitMap)
+	case *dns.NSEC3:
+		return size + 2*cap(rr.TypeBitMap)
+	default:
+		return header + worstCase*rr.Len()
+	}
+}
 
 func (d Data) record(owner Name, ttl uint32) dns.RR {
 	rr := d.rr.Clone()

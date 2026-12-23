@@ -152,61 +152,7 @@ func fromRRs(rrs []dns.RR) []Record {
 		if ttl > math.MaxInt32 {
 			ttl = 0 // RFC 2181, section 8.
 		}
-		data := Data{rr: rr}
-		switch rr := rr.(type) {
-		case *dns.CNAME:
-			data.target = Name(rr.Target)
-		case *dns.DNAME:
-			data.target = Name(rr.Target)
-		}
-		records = append(records, Record{Name(header.Name), ttl, data})
+		records = append(records, Record{Name(header.Name), ttl, Data{rr: rr, target: targetOf(rr)}})
 	}
 	return records
-}
-
-// Type is the type of the record that has this data.
-func (d Data) Type() Type { return questionType(d.rr) }
-
-// Signature returns what an RRSIG covers and who signed it.
-func (d Data) Signature() (covered Type, signer Name, ok bool) {
-	signature, ok := d.rr.(*dns.RRSIG)
-	if !ok {
-		return 0, "", false
-	}
-	return Type(signature.TypeCovered), Name(signature.SignerName), true
-}
-
-// NegativeTTL is how long the zone of an SOA lets others remember that a name
-// or type does not exist.
-func (d Data) NegativeTTL() (seconds uint32, ok bool) {
-	soa, ok := d.rr.(*dns.SOA)
-	if !ok {
-		return 0, false
-	}
-	return soa.Minttl, true
-}
-
-// MemorySize is about how many bytes the record's data takes in memory, and
-// never much less. A list can take far more there than in a message: an empty
-// TXT string is one byte in one and sixteen in the other.
-func (r Record) MemorySize() int {
-	const header, perString, perListItem, worstCase = 100, 16, 16, 32
-	size := header + 2*r.Data.rr.Len()
-	switch rr := r.Data.rr.(type) {
-	case *dns.A, *dns.AAAA, *dns.CNAME, *dns.DNAME, *dns.NS, *dns.PTR, *dns.MX, *dns.SOA, *dns.SRV,
-		*dns.DS, *dns.DNSKEY, *dns.RRSIG, *dns.RFC3597:
-		return size
-	case *dns.TXT:
-		size += perListItem * cap(rr.Txt)
-		for _, text := range rr.Txt {
-			size += perString + 2*len(text)
-		}
-		return size
-	case *dns.NSEC:
-		return size + 2*cap(rr.TypeBitMap)
-	case *dns.NSEC3:
-		return size + 2*cap(rr.TypeBitMap)
-	default:
-		return header + worstCase*rr.Len()
-	}
 }

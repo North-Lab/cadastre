@@ -105,16 +105,17 @@ func registerSettings(api huma.API, node *cluster.Node) {
 			return &body[ClientAccess]{fromClientAccess(store.ClientAccess())}, nil
 		})
 
+	creation := newOperation("create-client-access", http.MethodPost, clientAccessURL, "Set which clients may ask, unless it is already set", "Client access", http.StatusConflict)
+	creation.DefaultStatus = http.StatusCreated
+	creation.Description = "Replaces the defaults. It is a conflict if anything has replaced them already, even with the same ranges."
+	registerProtected(api, creation,
+		func(_ context.Context, in *body[ClientAccessSettings]) (*body[ClientAccess], error) {
+			return changeClientAccess(node, settings.CreateClientAccess, in.Body)
+		})
+
 	registerProtected(api, newOperation("replace-client-access", http.MethodPut, clientAccessURL, "Replace which clients may ask", "Client access"),
 		func(_ context.Context, in *body[ClientAccessSettings]) (*body[ClientAccess], error) {
-			applied, err := node.ChangeSettings(settings.Change{
-				Operation:    settings.ReplaceClientAccess,
-				ClientAccess: &settings.ClientAccess{AllowedRanges: in.Body.AllowedRanges},
-			})
-			if err != nil {
-				return nil, toHTTP(err)
-			}
-			return &body[ClientAccess]{fromClientAccess(*applied.ClientAccess)}, nil
+			return changeClientAccess(node, settings.ReplaceClientAccess, in.Body)
 		})
 
 	reset := newOperation("reset-client-access", http.MethodDelete, clientAccessURL, "Allow the default clients again", "Client access")
@@ -134,6 +135,17 @@ func changeUpstream(node *cluster.Node, operation settings.Operation, id string,
 		return nil, toHTTP(err)
 	}
 	return &body[Upstream]{fromUpstream(*applied.Upstream)}, nil
+}
+
+func changeClientAccess(node *cluster.Node, operation settings.Operation, wanted ClientAccessSettings) (*body[ClientAccess], error) {
+	applied, err := node.ChangeSettings(settings.Change{
+		Operation:    operation,
+		ClientAccess: &settings.ClientAccess{AllowedRanges: wanted.AllowedRanges},
+	})
+	if err != nil {
+		return nil, toHTTP(err)
+	}
+	return &body[ClientAccess]{fromClientAccess(*applied.ClientAccess)}, nil
 }
 
 func fromUpstream(u settings.Upstream) Upstream {

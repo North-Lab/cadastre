@@ -100,6 +100,13 @@ func TestTofuManagesClientAccess(t *testing.T) {
 	if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "import") {
 		t.Errorf("replacing ranges that something else set: %+v", errs)
 	}
+	// Someone can also have set the very ranges that are the defaults.
+	if set, err := node.AdminClient().ReplaceClientAccessWithResponse(t.Context(), client.ClientAccessSettings{AllowedRanges: defaults}); err != nil || set.JSON200 == nil {
+		t.Fatalf("setting the default ranges answered %s, %v", set.Body, err)
+	}
+	if errs := tofu.Refused("apply", "-auto-approve"); len(errs) != 1 || !strings.Contains(errs[0].Detail, "import") {
+		t.Errorf("replacing default ranges that something else set: %+v", errs)
+	}
 	if result := tofu.Run("import", "-no-color", "cadastre_client_access.lab", "other"); result.Code == 0 || !strings.Contains(result.Stderr, "client-access") {
 		t.Errorf("importing with another ID exited with %d: %s", result.Code, result.Stderr)
 	}

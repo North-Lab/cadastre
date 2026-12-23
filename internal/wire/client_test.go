@@ -132,6 +132,53 @@ func TestExchangeEndsWithItsContext(t *testing.T) {
 	}
 }
 
+func TestReceivedDataIsComparedAndHasATarget(t *testing.T) {
+	t.Parallel()
+	receive := func(recordType uint16, data []byte) Data {
+		server := serveRaw(t, func(query []byte) [][]byte {
+			return [][]byte{answerTo(query, 0, 1, record(toQuestion, recordType, dns.ClassINET, 60, data...))}
+		})
+		got, err := exchangeSoon(t, server, Query{Name: "www.example.", Type: Type(recordType)})
+		if err != nil || len(got.Answer) != 1 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		return got.Answer[0].Data
+	}
+	upper, lower, other := raw("Mail", "Example"), raw("mail", "example"), raw("other", "example")
+	numbers := make([]byte, 20)
+	for name, test := range map[string]struct {
+		recordType        uint16
+		a, same, distinct []byte
+		target            Name
+	}{
+		"A":     {dns.TypeA, []byte{192, 0, 2, 1}, []byte{192, 0, 2, 1}, []byte{192, 0, 2, 2}, ""},
+		"TXT":   {dns.TypeTXT, []byte{1, 'a'}, []byte{1, 'a'}, []byte{1, 'A'}, ""},
+		"CNAME": {dns.TypeCNAME, upper, lower, other, "Mail.Example."},
+		"DNAME": {dns.TypeDNAME, upper, lower, other, "Mail.Example."},
+		"NS":    {dns.TypeNS, upper, lower, other, "Mail.Example."},
+		"PTR":   {dns.TypePTR, upper, lower, other, ""},
+		"MX":    {dns.TypeMX, append([]byte{0, 10}, upper...), append([]byte{0, 10}, lower...), append([]byte{0, 20}, lower...), "Mail.Example."},
+		"SRV":   {dns.TypeSRV, append(make([]byte, 6), upper...), append(make([]byte, 6), lower...), append(make([]byte, 6), other...), ""},
+		"SOA":   {dns.TypeSOA, slices.Concat(upper, upper, numbers), slices.Concat(lower, lower, numbers), slices.Concat(lower, other, numbers), ""},
+		"RRSIG": {dns.TypeRRSIG, slices.Concat(numbers[:18], upper, numbers), slices.Concat(numbers[:18], lower, numbers), slices.Concat(numbers[:18], other, numbers), ""},
+	} {
+		a := receive(test.recordType, test.a)
+		if a.Target() != test.target {
+			t.Errorf("%s points to %q, want %q", name, a.Target(), test.target)
+		}
+		if !a.Equal(receive(test.recordType, test.same)) {
+			t.Errorf("%s: two spellings of one value are not equal", name)
+		}
+		if a.Equal(receive(test.recordType, test.distinct)) {
+			t.Errorf("%s: two values are equal", name)
+		}
+	}
+	parsed, err := ParseData(TypeMX, "10 MAIL.example.")
+	if err != nil || !parsed.Equal(receive(dns.TypeMX, append([]byte{0, 10}, lower...))) {
+		t.Errorf("a parsed value is not equal to the same one received: %v", err)
+	}
+}
+
 // A signature covers the exact bytes of a record's data.
 func TestRecordDataPassesThroughUnchanged(t *testing.T) {
 	t.Parallel()

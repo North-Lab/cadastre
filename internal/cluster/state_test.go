@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/raft"
@@ -86,6 +87,46 @@ func TestZonesSurviveARaftSnapshotAndTheLogAfterIt(t *testing.T) {
 		if got, _ := store.Lookup(wire.Query{Name: name, Type: wire.TypeA}); len(got.Answer) != 1 {
 			t.Errorf("%s answers %+v", name, got)
 		}
+	}
+}
+
+func TestSnapshotWithAFaultReplacesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		goodZones    = `[{"zone":{"id":"new","name":"new.example","soa":{"primary_server":"new.example","mailbox":"nobody.invalid"}}}]`
+		badZones     = `[{"zone":{"id":"new","name":""}}]`
+		goodSettings = `{"upstreams":[{"id":"new","name":"new","address":"192.0.2.2"}]}`
+		badSettings  = `{"upstreams":[{"id":"new","name":"new","address":"nowhere"}]}`
+	)
+	state := newState()
+	for i, change := range []string{
+		`{"zones":{"operation":"create-zone","zone":{"id":"old","name":"old.example","soa":{"primary_server":"old.example","mailbox":"nobody.invalid"}}}}`,
+		`{"settings":{"operation":"create-upstream","upstream":{"id":"old","name":"old","address":"192.0.2.1"}}}`,
+	} {
+		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: []byte(change)}).(result); applied.err != nil {
+			t.Fatal(applied.err)
+		}
+	}
+	restore := func(zones, settings string) error {
+		return state.Restore(io.NopCloser(strings.NewReader(`{"zones":` + zones + `,"settings":` + settings + `}`)))
+	}
+	before := snapshot{state.zones.Snapshot(), state.settings.Snapshot()}
+	for name, err := range map[string]error{
+		"settings": restore(goodZones, badSettings),
+		"zones":    restore(badZones, goodSettings),
+	} {
+		if err == nil {
+			t.Errorf("a snapshot with a fault in its %s was restored", name)
+		}
+	}
+	if after := (snapshot{state.zones.Snapshot(), state.settings.Snapshot()}); !reflect.DeepEqual(after, before) {
+		t.Errorf("the state is %+v, want %+v", after, before)
+	}
+	if err := restore(goodZones, goodSettings); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.settings.Upstreams(); len(got) != 1 || got[0].ID != "new" || state.zones.Zones()[0].ID != "new" {
+		t.Errorf("a good snapshot left %+v and %+v", state.zones.Zones(), got)
 	}
 }
 
