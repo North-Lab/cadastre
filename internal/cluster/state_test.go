@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -174,6 +175,11 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 	var want snapshot
 	if err := json.Unmarshal(stored, &want); err != nil {
 		t.Fatal(err)
+	}
+
+	for i, u := range want.Settings.Upstreams {
+		// Versions that knew only plain DNS wrote no protocol.
+		want.Settings.Upstreams[i].Protocol = cmp.Or(u.Protocol, wire.Plain)
 	}
 
 	replayed := newState()
