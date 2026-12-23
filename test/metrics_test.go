@@ -84,6 +84,9 @@ func TestMetricsCountQueriesByResultAndReason(t *testing.T) {
 		askNode(t, node, clientQuery{name: name})
 	}
 	askNode(t, node, clientQuery{name: "uncached.example.", noRD: true})
+	const mailb = 253
+	askNode(t, node, clientQuery{name: "home.example.", recordType: mailb})
+	// A request for a zone transfer is no query, so it is not in the counts below.
 	askNode(t, node, clientQuery{name: "home.example.", recordType: dnsmessage.TypeAXFR})
 	requireMetrics(t, node, map[string]float64{
 		queries("NOERROR", "local"):                             1,

@@ -248,9 +248,10 @@ func (s dnsService) serve(ctx context.Context) error {
 		return fmt.Errorf("data_dir: %w", err)
 	}
 	handlers := wire.Handlers{
-		Query:    query.Handler(settings, zones, filter, s.lists, elsewhere),
-		Updates:  update.New(settings, node, s.log),
-		Answered: func(a wire.Answered) { s.events.Publish(a) },
+		Query:     query.Handler(settings, zones, filter, s.lists, elsewhere),
+		Updates:   update.New(settings, node, s.log),
+		Transfers: update.NewTransferrer(settings, node, s.log),
+		Answered:  func(a wire.Answered) { s.events.Publish(a) },
 	}
 	stopped := make(chan error, len(s.listeners))
 	for _, listener := range s.listeners {

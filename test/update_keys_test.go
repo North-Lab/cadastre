@@ -60,7 +60,7 @@ func TestUpdateKeySecretIsNeverShownAndIsEncryptedOnDisk(t *testing.T) {
 	created := *response.JSON201
 	want := client.UpdateKey{
 		Id: created.Id, Name: "External-DNS.", Algorithm: new(client.UpdateKeyAlgorithm("hmac-sha256")), Zones: []string{"home.example"},
-		Types: &[]string{"A"}, SecretVersion: 1, Owner: emergencyAdmin,
+		Types: &[]string{"A"}, ZoneTransfers: new(false), SecretVersion: 1, Owner: emergencyAdmin,
 	}
 	if !reflect.DeepEqual(created, want) {
 		t.Errorf("the created key is %s, want %s", describe(created), describe(want))

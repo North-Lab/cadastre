@@ -15,11 +15,12 @@ const updateKeysTag = "Update keys"
 
 // UpdateKeySettings has only what a read shows, so not the secret.
 type UpdateKeySettings struct {
-	Name      string   `json:"name" minLength:"1" example:"external-dns" doc:"The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it."`
-	Algorithm string   `json:"algorithm" required:"false" enum:"hmac-sha256,hmac-sha384,hmac-sha512" default:"hmac-sha256" doc:"How the key signs. A message signed in another way is refused."`
-	Zones     []string `json:"zones" minItems:"1" nullable:"false" example:"[\"home.example\"]" doc:"The names of the zones that the key may change. They need not exist yet."`
-	Names     []string `json:"names,omitempty" required:"false" minItems:"1" nullable:"false" example:"[\"*.apps.home.example\"]" doc:"The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones."`
-	Types     []string `json:"types,omitempty" required:"false" minItems:"1" nullable:"false" example:"[\"A\",\"TXT\"]" doc:"The record types that the key may change. Without this list, it may change every type."`
+	Name          string   `json:"name" minLength:"1" example:"external-dns" doc:"The name that DNS software sends with a signature: letters, digits, hyphens and underscores, with dots between them. Case and a trailing dot do not matter. No other update key has it."`
+	Algorithm     string   `json:"algorithm" required:"false" enum:"hmac-sha256,hmac-sha384,hmac-sha512" default:"hmac-sha256" doc:"How the key signs. A message signed in another way is refused."`
+	Zones         []string `json:"zones" minItems:"1" nullable:"false" example:"[\"home.example\"]" doc:"The names of the zones that the key may change. They need not exist yet."`
+	Names         []string `json:"names,omitempty" required:"false" minItems:"1" nullable:"false" example:"[\"*.apps.home.example\"]" doc:"The full names that the key may change. A first label of * stands for every name below the rest, at any depth. Without this list, the key may change every name in its zones."`
+	Types         []string `json:"types,omitempty" required:"false" minItems:"1" nullable:"false" example:"[\"A\",\"TXT\"]" doc:"The record types that the key may change. Without this list, it may change every type."`
+	ZoneTransfers bool     `json:"zone_transfers" required:"false" default:"false" doc:"Whether the key may also read its zones by zone transfer (AXFR). It then gets every record, whatever names and types it may change."`
 }
 
 type NewUpdateKey struct {
@@ -107,6 +108,7 @@ func registerUpdateKeys(api huma.API, node *cluster.Node) {
 func changeUpdateKey(ctx context.Context, node *cluster.Node, operation updatekeys.Operation, id string, wanted UpdateKeySettings, secret string) (*body[UpdateKey], error) {
 	applied, err := node.ChangeUpdateKeys(originOf(ctx), updatekeys.Change{Operation: operation, Key: &updatekeys.Key{
 		ID: id, Name: wanted.Name, Algorithm: wire.Algorithm(wanted.Algorithm), Zones: wanted.Zones, Names: wanted.Names, Types: wanted.Types,
+		ZoneTransfers: wanted.ZoneTransfers,
 	}}, secret)
 	if err != nil {
 		return nil, toHTTP(err)
@@ -115,5 +117,5 @@ func changeUpdateKey(ctx context.Context, node *cluster.Node, operation updateke
 }
 
 func fromUpdateKey(k updatekeys.Key) UpdateKey {
-	return UpdateKey{k.ID, UpdateKeySettings{k.Name, string(k.Algorithm), k.Zones, k.Names, k.Types}, k.SecretVersion, fromOwner(k.Owner)}
+	return UpdateKey{k.ID, UpdateKeySettings{k.Name, string(k.Algorithm), k.Zones, k.Names, k.Types, k.ZoneTransfers}, k.SecretVersion, fromOwner(k.Owner)}
 }

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"golang.org/x/net/netutil"
+
+	"github.com/North-Lab/cadastre/internal/logs"
 )
 
 const (
@@ -83,8 +85,10 @@ type Handlers struct {
 	Query Handler
 	// Updates is nil for a server that takes none.
 	Updates Updater
-	// Answered is told about each query after its answer was sent. It can be nil,
-	// and must not wait for anything.
+	// Transfers is nil for a server that gives none.
+	Transfers Transferrer
+	// Answered is told about each query after its answer was sent, but not about
+	// updates and zone transfers. It can be nil, and must not wait for anything.
 	Answered func(Answered)
 }
 
@@ -135,8 +139,8 @@ func (l *Listener) Close() { l.tcp.Close(); l.udp.Close() }
 // Serve answers messages until the context ends, and then releases the address.
 func (l *Listener) Serve(ctx context.Context, handlers Handlers, log *slog.Logger) error {
 	defer l.Close()
-	s := &server{handlers.Query, handlers.Updates, handlers.Answered, log}
-	udp, tcp := s.newServer(), s.newServer()
+	s := newServer(handlers, log)
+	udp, tcp := s.forLibrary(), s.forLibrary()
 	udp.PacketConn = l.udp
 	tcp.Listener = halfCloseListener{netutil.LimitListener(l.tcp, maxTCPConnections)}
 
@@ -172,13 +176,25 @@ func start(ctx context.Context, network string, server *dns.Server, stopped chan
 }
 
 type server struct {
-	handler  Handler
-	updates  Updater
-	answered func(Answered)
-	log      *slog.Logger
+	handler   Handler
+	updates   Updater
+	transfers Transferrer
+	answered  func(Answered)
+	log       *slog.Logger
+	// sending has a place for each zone transfer that is under way.
+	sending chan struct{}
+	// A client with a key can cause these at will.
+	tooMany, brokeOff logs.Throttle
 }
 
-func (s *server) newServer() *dns.Server {
+func newServer(handlers Handlers, log *slog.Logger) *server {
+	return &server{
+		handler: handlers.Query, updates: handlers.Updates, transfers: handlers.Transfers, answered: handlers.Answered, log: log,
+		sending: make(chan struct{}, maxTransfers),
+	}
+}
+
+func (s *server) forLibrary() *dns.Server {
 	server := dns.NewServer()
 	server.UDPSize = udpQuerySize
 	server.ReadTimeout = tcpReadTimeout
@@ -216,7 +232,7 @@ func (s *server) reject(m *dns.Msg) dns.MsgAcceptAction {
 	return dns.MsgReject
 }
 
-func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
+func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, m *dns.Msg) {
 	defer func() {
 		if problem := recover(); problem != nil {
 			s.log.Error("a DNS message failed", "error", problem, "stack", string(debug.Stack()))
@@ -237,7 +253,11 @@ func (s *server) ServeDNS(_ context.Context, w dns.ResponseWriter, m *dns.Msg) {
 		m.UDPSize = udpQuerySize
 	}
 	if m.Opcode == dns.OpcodeUpdate && m.Version == 0 {
-		s.serveUpdate(w, m)
+		s.serveUpdate(w, m, limit)
+		return
+	}
+	if s.transfers != nil && m.Version == 0 && asksForTransfer(m) {
+		s.serveTransfer(ctx, w, m, limit)
 		return
 	}
 	q := queryOf(w, m)

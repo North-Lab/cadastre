@@ -237,12 +237,7 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 		want.Settings.Upstreams[i].Protocol = cmp.Or(u.Protocol, wire.Plain)
 	}
 
-	replayed := newState()
-	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
-		if applied := replayed.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil && !errors.As(applied.err, new(*owners.RefusedError)) {
-			t.Errorf("log entry %d: %v", i+1, applied.err)
-		}
-	}
+	replayed := replay(t, log)
 	restored := newState()
 	if err := restored.Restore(io.NopCloser(bytes.NewReader(stored))); err != nil {
 		t.Fatal(err)
@@ -278,6 +273,18 @@ func TestStoredLogAndSnapshotStillLoad(t *testing.T) {
 			t.Errorf("from the %s: %s, want %+v", from, encoded, want.Audit)
 		}
 	}
+}
+
+// replay applies a log with one entry on each line. An owner can have refused some.
+func replay(t *testing.T, log []byte) *replicatedState {
+	t.Helper()
+	state := newState()
+	for i, line := range bytes.Split(bytes.TrimSpace(log), []byte("\n")) {
+		if applied := state.Apply(&raft.Log{Index: uint64(i + 1), Data: line}).(result); applied.err != nil && !errors.As(applied.err, new(*owners.RefusedError)) {
+			t.Errorf("log entry %d: %v", i+1, applied.err)
+		}
+	}
+	return state
 }
 
 // storedLists stands for what a node downloaded.

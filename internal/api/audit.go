@@ -171,6 +171,11 @@ func fromEntry(e audit.Entry) (AuditEntry, error) {
 		if err := json.Unmarshal(value.from, value.to); err != nil {
 			return AuditEntry{}, err
 		}
+		// The history leaves it out while it is off, or versions from before there
+		// were zone transfers would keep different entries (ADR 0016).
+		if _, ok := (*value.to)["zone_transfers"]; !ok && e.Object.Kind == audit.UpdateKey {
+			(*value.to)["zone_transfers"] = false
+		}
 	}
 	return entry, nil
 }
