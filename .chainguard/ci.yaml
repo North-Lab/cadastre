@@ -6,8 +6,8 @@ environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
   # nsd is the server that ours is compared with. iproute2 splits the network between
   # nodes, and gives those that share a virtual IP a network. nftables breaks the DNS of
-  # the one that holds it. curl and xz fetch and unpack Nix.
-  packages: [bash, curl, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables, nsd, xz]
+  # the one that holds it. curl and xz fetch and unpack Nix. Java runs TLC, for the check model.
+  packages: [bash, curl, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, iproute2, nftables, nsd, openjdk-25-default-jvm-headless, xz]
   vars:
     TMPDIR: /var/tmp
     # The tests that split networks and fill disks fail without root instead of being skipped.
@@ -103,6 +103,14 @@ checks:
     timeout: 20m
     network: *goproxy
     cmd: [go, run, ./internal/fuzz, -each, 30s]
+  model:
+    description: TLC checks the TLA+ models of joining, leaving and upgrading, and finds the faults that it must find.
+    timeout: 20m
+    network:
+      # TLC is a file of a GitHub release. Its checksum is in internal/model.
+      egress: [proxy.golang.org, sum.golang.org, storage.googleapis.com, github.com, release-assets.githubusercontent.com]
+      policy: deny
+    cmd: [go, run, ./internal/model]
   benchmark:
     description: A node costs no more than a few times the CPU time of a simple server beside it, and stays within its memory target.
     timeout: 10m

@@ -20,6 +20,7 @@ Public authoritative DNS is not a goal.
 - `docs/operating.md`: how to run it, how to manage it with OpenTofu, and how to compare it with the server it replaces.
 - `flake.nix` and `nix/`: the packages, the NixOS module and its tests. `nix flake check` runs them, and is slow without KVM. After a change to `go.mod`, it prints the new `vendorHash` for `nix/package.nix`.
 - `docs/fuzzing.md`: how to look for input that breaks a node.
+- `model/`: TLA+ models of how nodes join, leave and are upgraded, and how to check them.
 - `docs/performance.md`: how fast a node is, and how to measure it.
 - `test/differences_test.go`: where Cadastre's answers differ from those of NSD, and why. The test that compares them needs `nsd` on the `PATH`.
 - `api/openapi.yaml`: the API, generated from the code by `go generate ./...`.

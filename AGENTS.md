@@ -17,3 +17,7 @@ The five canonical labels plus `needs-grilling` and `backlog`, the harness state
 ### Domain docs
 
 `GLOSSARY.md` and `docs/adr/`, with the shared ADR front-matter. See `docs/agents/domain.md`.
+
+## Models
+
+`model/` has TLA+ models of joining, leaving and upgrading. A change to `internal/cluster` that alters a step in the tables of `model/README.md` changes the model too, in the same pull request.
