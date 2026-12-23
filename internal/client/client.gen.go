@@ -448,6 +448,9 @@ type Zone struct {
 	// Examples: home.example.
 	Name string `json:"name"`
 
+	// Overlay Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+	Overlay *bool `json:"overlay,omitempty"`
+
 	// Serial Increases with every change to the zone or its record sets.
 	Serial int32 `json:"serial"`
 
@@ -466,6 +469,9 @@ type ZoneSettings struct {
 	//
 	// Examples: home.example.
 	Name string `json:"name"`
+
+	// Overlay Whether a name without a record set in the zone is asked upstream, so that the zone overrides part of a public domain. Otherwise the zone is authoritative, and such a name does not exist.
+	Overlay *bool `json:"overlay,omitempty"`
 
 	// Soa The settings of the zone's SOA record.
 	Soa *SOA `json:"soa,omitempty"`

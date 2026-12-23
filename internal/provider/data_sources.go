@@ -23,8 +23,9 @@ func (d *zoneData) Schema(_ context.Context, _ datasource.SchemaRequest, resp *d
 	resp.Schema = schema.Schema{
 		Description: "Finds a zone by its name.",
 		Attributes: map[string]schema.Attribute{
-			"id":   schema.StringAttribute{Computed: true, Description: zoneIDText},
-			"name": schema.StringAttribute{Required: true, Description: "The full name of the zone, in any spelling."},
+			"id":      schema.StringAttribute{Computed: true, Description: zoneIDText},
+			"name":    schema.StringAttribute{Required: true, Description: "The full name of the zone, in any spelling."},
+			"overlay": schema.BoolAttribute{Computed: true, Description: overlayText},
 			"soa": schema.SingleNestedAttribute{
 				Computed:    true,
 				Description: soaText,

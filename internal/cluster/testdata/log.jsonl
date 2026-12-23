@@ -23,3 +23,6 @@
 {"api_tokens":{"operation":"create-token","token":{"id":"t2","name":"gone","role":"admin","expires_at":"2027-01-31T00:00:00Z","hash":"0000000000000000000000000000000000000000000000000000000000000002"}}}
 {"api_tokens":{"operation":"replace-token","token":{"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00"}}}
 {"api_tokens":{"operation":"delete-token","token":{"id":"t2","name":"","role":"","expires_at":""}}}
+{"zones":{"operation":"create-zone","zone":{"id":"z3","name":"over.example","overlay":true,"soa":{"primary_server":"over.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"zones":{"operation":"create-zone","zone":{"id":"z4","name":"switched.example","soa":{"primary_server":"switched.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}
+{"zones":{"operation":"replace-zone","zone":{"id":"z4","name":"switched.example","overlay":true,"soa":{"primary_server":"switched.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":0}}}

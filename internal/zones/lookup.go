@@ -62,30 +62,33 @@ func (n *heldName) remove(labels []string, recordType wire.Type) {
 }
 
 // Lookup answers a question from the zones, following CNAMEs from zone to
-// zone. It returns false when the name is in none of them.
-func (s *Store) Lookup(q wire.Query) (wire.Response, bool) {
+// zone. It also returns the name to ask elsewhere, if there is one: that is the
+// name in the question or what CNAMEs lead to, when no zone answers for it. The
+// response then has only those CNAMEs.
+func (s *Store) Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	z := s.closest(q.Name)
-	if z == nil {
-		return wire.Response{}, false
-	}
-	response := wire.Response{Authoritative: true}
 	asked := map[wire.Name]bool{}
-	for z != nil && !asked[q.Name.Key()] {
+	for q.Name != "" && !asked[q.Name.Key()] {
+		z := s.closest(q.Name)
+		if z == nil {
+			return response, q.Name
+		}
+		found := z.locate(q)
+		if z.Overlay && !z.holds(found, q.Type) {
+			return response, q.Name
+		}
+		if len(asked) == 0 {
+			response.Authoritative = true
+		}
 		asked[q.Name.Key()] = true
 		if parent := s.parentSide(q, z); parent != nil {
 			response.Authority = parent.negativeSOA()
 			break
 		}
-		target := z.answer(q, &response)
-		if target == "" {
-			break
-		}
-		q.Name = target
-		z = s.closest(target)
+		q.Name = z.answer(q, found, &response)
 	}
-	return response, true
+	return response, ""
 }
 
 // parentSide returns the zone above z when it has to answer instead of z. That
@@ -109,29 +112,52 @@ func (s *Store) closest(name wire.Name) *zone {
 	return nil
 }
 
-// answer adds what the zone says about the question to the response. When that
-// is a CNAME to follow, it returns the target.
-func (z *zone) answer(q wire.Query, response *wire.Response) (target wire.Name) {
+// location is where a zone looks for the answer to a question.
+type location struct {
+	// name is nil when nothing in the zone matches.
+	name *heldName
+	// delegated means that name is a zone cut, and that the servers of the zone
+	// below it have the answer.
+	delegated bool
+}
+
+func (z *zone) locate(q wire.Query) location {
 	labels, _ := q.Name.Key().LabelsBelow(z.parsed.key)
 	place := z.apex
 	for i, label := range slices.Backward(labels) {
 		child := place.children[label]
 		if child == nil {
 			// The closest name that exists is place, so only its wildcard can match (RFC 4592).
-			if child = place.children[wildcard]; child == nil {
-				response.Code = wire.NameError
-				response.Authority = z.negativeSOA()
-				return ""
-			}
-			place = child
-			break
+			return location{name: place.children[wildcard]}
 		}
 		place = child
 		// The parent's side of a zone cut answers for DS itself (RFC 4035, section 3.1.4.1).
 		if place.sets[wire.TypeNS] != nil && (i > 0 || q.Type != wire.TypeDS) {
-			z.refer(place.sets[wire.TypeNS], response)
-			return ""
+			return location{place, true}
 		}
+	}
+	return location{name: place}
+}
+
+// holds reports whether an overlay answers a question itself. The SOA that every
+// zone has does not count for other types, or an overlay would always hide the
+// public addresses, mail servers and DNSSEC keys of its own name.
+func (z *zone) holds(found location, asked wire.Type) bool {
+	return found.name != nil && (len(found.name.sets) > 0 || found.name == z.apex && asked == wire.TypeSOA)
+}
+
+// answer adds what the zone says about the question to the response. When that
+// is a CNAME to follow, it returns the target.
+func (z *zone) answer(q wire.Query, found location, response *wire.Response) (target wire.Name) {
+	place := found.name
+	if place == nil {
+		response.Code = wire.NameError
+		response.Authority = z.negativeSOA()
+		return ""
+	}
+	if found.delegated {
+		z.refer(place.sets[wire.TypeNS], response)
+		return ""
 	}
 
 	records := z.matching(place, q)

@@ -16,10 +16,16 @@ import (
 
 // Zone is a zone as it was written, with its serial number.
 type Zone struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	SOA    SOA    `json:"soa"`
-	Serial uint32 `json:"serial"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Overlay sends the names that the zone does not hold to an upstream.
+	Overlay bool   `json:"overlay,omitempty"`
+	SOA     SOA    `json:"soa"`
+	Serial  uint32 `json:"serial"`
+}
+
+func (z Zone) sameSettings(other Zone) bool {
+	return z.Name == other.Name && z.Overlay == other.Overlay && z.SOA == other.SOA
 }
 
 type SOA struct {
@@ -52,7 +58,7 @@ type Reader interface {
 	Zone(id string) (Zone, error)
 	RecordSets(zoneID string) ([]RecordSet, error)
 	RecordSet(zoneID, id string) (RecordSet, error)
-	Lookup(q wire.Query) (wire.Response, bool)
+	Lookup(q wire.Query) (response wire.Response, elsewhere wire.Name)
 }
 
 // Store is safe for concurrent use. The objects it returns must not be changed.

@@ -5,6 +5,9 @@
 {"id":"ns","zone_id":"z1","name":"lab.home.example","type":"NS","ttl":60,"values":["ns.lab.home.example."]},
 {"id":"txt","zone_id":"z1","name":"text.home.example","type":"TXT","ttl":60,"values":["\"two words\" \"\\\"quoted\\\"; \\195\\169\"","\"\"","bare"]},
 {"id":"aaaa","zone_id":"z1","name":"www.home.example.","type":"AAAA","ttl":60,"values":["2001:DB8:0::1","::ffff:192.0.2.1"]}
-]}],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}},"api_tokens":[
+]},
+{"zone":{"id":"z3","name":"over.example","overlay":true,"soa":{"primary_server":"over.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":1},"record_sets":[]},
+{"zone":{"id":"z4","name":"switched.example","overlay":true,"soa":{"primary_server":"switched.example","mailbox":"nobody.invalid.","refresh":3600,"retry":1200,"expire":604800,"negative_ttl":300,"ttl":3600},"serial":2},"record_sets":[]}
+],"settings":{"upstreams":[{"id":"u1","name":"Quad9_v6","address":"[2620:fe::fe]:53"}],"client_access":{"allowed_ranges":["192.0.2.0/24","2001:DB8::/32"]}},"api_tokens":[
 {"id":"t1","name":"Dash board","role":"read-only","expires_at":"2027-01-31T00:00:00.50+01:00","hash":"6472988df073b5fb203e33d1ded5345c5425e078f3b5816d202c9ad07ac4decd"}
 ]}
