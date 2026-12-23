@@ -1,0 +1,119 @@
+# Models of the cluster
+
+Two models in TLA+ describe what Cadastre adds to Raft. TLC tries every order of the steps in them, within bounds, and looks for one that breaks a rule.
+
+| Model | About |
+|---|---|
+| `Nodes.tla` | How nodes join and leave: `internal/cluster/nodes.go` and [ADR 0019](../docs/adr/0019-nodes-join-with-a-token-and-share-the-cluster-ca.md) |
+| `Formats.tla` | How a new data format starts during an upgrade: [ADR 0022](../docs/adr/0022-a-format-starts-once-every-node-has-said-that-it-can-read-it.md), which #25 builds |
+
+**A change to the code or the ADR that alters a step below also changes the model,** in the same pull request, and the other way around.
+
+## Run it
+
+```sh
+go run ./internal/model                  # what the check `model` runs, in a few minutes
+go run ./internal/model Nodes-changes    # one configuration
+go run ./internal/model -large           # the larger bounds
+```
+
+It needs Java 11 or later. The first run downloads TLC 1.7.4 and checks its SHA-256. `-java` names another Java, and `-memory 12g` gives TLC more memory than 2 GB.
+
+Each `.cfg` file is one configuration, and says at its top what TLC must report. **Some must fail.** `broken` ones take a rule out, which shows that the model can fail. `found` ones are the code of `nodes.go` before its repair ([below](#what-it-found)). To try other bounds, copy a file, change the numbers and name it.
+
+<!-- bounds: measured next -->
+
+## Nodes
+
+A **machine** is one data directory. Two machines can have the same node ID, which is how a node joins again while the removed one still runs.
+
+| Step | In the code |
+|---|---|
+| `Admit` | `admit`, and `JoinNode` in `nodes.Store.Apply`. The node that is asked checks what it knows itself, which can be old. |
+| `Answer`, `NoAnswer` | `Join` gets the answer and writes its roster, or never gets it |
+| `Attend` | `attend`, up to where it has the lock `taking` |
+| `CheckAttend` | `takeIn`: the `Barrier` and the look at the roster |
+| `Add` | `takeIn`: `AddNonvoter`, or `AddVoter` for a node that has caught up |
+| `Want`, `WantOrphan`, `Gone` | Someone asks for a removal until the list of nodes no longer has the node |
+| `Remove`, `CheckRemove` | `removeAsLeader` up to the second look at the term, with `checkQuorumWithout` |
+| `HandOver` | `removeAsLeader` for the leader itself: `LeadershipTransfer` |
+| `Drop` | `dropServer` |
+| `Strike` | `RemoveNode`, with `commitWith` and `proposeAsLeader` |
+| `GiveUp` | Any of these when the node does not lead any more |
+| `Accepts`, `Learn` | `Roster.Has` in `internal/link`, and `nodesChanged` |
+| `Replicate`, `Commit`, `Elect`, `StepDown` | `hashicorp/raft` |
+
+| Rule | Says |
+|---|---|
+| `RemovedNeverVotes`, `OldNumberStaysOut` | Raft has a node, with or without a vote, only while the roster has it with that number |
+| `QuorumStays` | After a removal, the voters that the leader reached are enough to make changes |
+| `HeardMeansRefused` | A node that has heard of a removal refuses the removed one |
+| `TokensWorkOnce`, `NumbersDiffer` | A join token lets in one node, and no two get the same number |
+| `RemovalEnds`, `JoinEnds` | What was interrupted can be finished or asked for again |
+| `OneHistory` | Nodes agree on what is committed, so the picture of Raft is sound |
+
+The constants `Lock`, `GuardRaft`, `GuardRoster` and `Unlisted` switch rules of the code on and off.
+
+**Left out:** what is in a token and when it expires, certificates, a node that moves to another address, snapshots, and `CreateJoinToken`, which is a change like any other. A removed machine never stops, which is worse than what happens. A change that would be refused when it is applied is not in the log at all, because it alters nothing. Two leaders that are both to go could pass the lead on for ever, so `Handovers` limits that.
+
+**Not promised:** a node that gets a vote and is then lost for good can leave too few voters, as any lost voter can. With one or two nodes that stops all changes.
+
+## Formats
+
+There are two versions. Version 1 knows format 1, and version 2 knows both. `Join`, `attend` and removal are those of `Nodes.tla` with its guards, in fewer steps.
+
+| Step | In ADR 0022 |
+|---|---|
+| `Announce` | A node says what it can read, with its number, also late |
+| `StartFormat` | The entry that starts format 2, decided at its place in the log |
+| `Write` | The first entry in the new format, which any node can make |
+| `Connected`, `Needs` | Who talks Raft with whom, and what a disk needs |
+| `Boot`, `Refuse` | A version starts, or is refused by its own disk or by the leader |
+| `Stop`, `Upgrade`, `GoBack` | What Joe does |
+| `Admit`, `Answer`, `Attend`, `Drop`, `Strike` | Joining and leaving |
+
+| Rule | Says |
+|---|---|
+| `NothingUnreadable`, `DiskIsReadable` | No node gets an entry that it cannot read, or runs on a disk that has one |
+| `StartsOnce` | The format starts once |
+| `AllCanRead` | When it is in use, every node on the roster has said that it can read it |
+| `NobodyLeftBehind`, `GoingBackWorks` | A node that went back before the start becomes ready, and then no start leaves it behind |
+| `Starts` | The format starts once every node is upgraded and runs |
+
+**Left out:** the snapshot before the start, the wait of 10 minutes, and formats after the second.
+
+## What is assumed of hashicorp/raft
+
+Both models take the log and the election as given. A leader sends its whole log at once, an election is one step, and at most one node leads. Each assumption was checked in the source of version 1.8.0. **Check them again when that version changes.**
+
+| Assumption | Where |
+|---|---|
+| A change of the servers counts from when a node has it in its log, not from when it is committed. `GetConfiguration` returns that one too. If the entry is replaced, the change is undone. | `appendConfigurationEntry`, `appendEntries`, `getLatestConfiguration` |
+| A leader takes such a change only once the last one is committed, and something in its own term is. So at most one is open. | `configurationChangeChIfStable` |
+| `prevIndex` 0 means that nothing is compared. `GetConfiguration` and `Stats` do not give the index to pass: it is always 0. The future of a change of the servers does. | `nextConfiguration`, `GetConfiguration`, `Stats` |
+| `AddVoter` and `AddNonvoter` for an ID that is there replace the address. `AddNonvoter` keeps a vote. | `nextConfiguration` |
+| What a leader waits for fails when it loses its place, and can still be committed later. What it has not handed to Raft yet does not notice: the calls work again if the same node leads again. Nothing in the API is tied to a term. | `runLeader`, `ApplyLog`, `requestConfigChange` |
+| A node that believes it leads without being the leader can commit nothing, and gives up when it does not reach a majority of the voters. So a second leader needs no step of its own. | `checkLeaderLease`, `appendEntries` |
+| A majority of the voters in a node's own latest list elects it. They refuse a node that is not in theirs or has no vote there, and one with an older log. A node with an empty list votes for anyone. | `electSelf`, `requestVote` |
+| A new leader first commits an empty entry. What `Barrier`, `Apply` or a change of the servers returned after is applied here. | `runLeader`, `runFSM` |
+| `LeadershipTransfer` picks the voter with the most of the log. The leader takes no changes meanwhile, and goes on leading if it fails. If nothing was written since a voter died, that one can be picked, again and again, until something is. The model leaves this out: `HandOver` goes only to a node that can be reached. | `pickServer`, `leaderLoop` |
+
+## What it found
+
+The code as #22 left it breaks the rules if **a leader loses its place and gets it back while one of its removals or attendances is between two steps**. Its checks are then from before another leader's changes, and nothing notices.
+
+| Configuration | What happens |
+|---|---|
+| `Nodes-found-attend` | `takeIn` adds a node to Raft that was removed after the check |
+| `Nodes-found-voter` | A removal takes a node off the roster although Raft has it again, as a voter |
+| `Nodes-found-quorum` | A removal goes on after another one, and too few voters are left |
+| `Nodes-found-stuck` | A node that only Raft has cannot be removed any more |
+| `Nodes-found-strike` | With `GuardRaft` alone, an old removal still takes a node off the roster that has joined again |
+
+The repair that the other configurations have is not in the code yet:
+
+- **`GuardRaft`:** before its checks, a removal or attendance writes Raft's servers once more, unchanged, with `AddVoter` for the leader itself. It passes the index of that entry as `prevIndex` to the change that follows. Any other change in between has then moved the index, and Raft refuses.
+- **`GuardRoster`:** the entry that takes a node off the roster has the term of the checks. Applying it does nothing if the entry's own term in the log is another one.
+- **`Unlisted`:** a node that Raft has and the roster does not can be removed.
+
+Once the code has the repair, delete the `found` configurations that it makes pointless, or keep them as `broken` ones.

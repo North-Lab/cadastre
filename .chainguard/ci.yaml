@@ -4,7 +4,8 @@
 version: 1
 environment:
   # bind-tools has dig, and py3.13-dnspython is the other client that transfers a zone.
-  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython]
+  # Java runs TLC, for the check model.
+  packages: [bash, git, go-1.27, opentofu-1.12, bind-tools, python-3.13, py3.13-dnspython, openjdk-25-default-jvm-headless]
   vars:
     TMPDIR: /var/tmp
     # Use the packaged Go; never download a toolchain go.mod might ask for.
@@ -45,3 +46,11 @@ checks:
     timeout: 20m
     network: *goproxy
     cmd: [go, run, ./internal/fuzz, -each, 30s]
+  model:
+    description: TLC checks the TLA+ models of joining, leaving and upgrading, and finds the faults that it must find.
+    timeout: 20m
+    network:
+      # TLC is a file of a GitHub release. Its checksum is in internal/model.
+      egress: [proxy.golang.org, sum.golang.org, storage.googleapis.com, github.com, release-assets.githubusercontent.com]
+      policy: deny
+    cmd: [go, run, ./internal/model]
