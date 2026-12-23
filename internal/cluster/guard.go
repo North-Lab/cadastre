@@ -76,20 +76,59 @@ func (g *guard) AppendEntriesPipeline(id raft.ServerID, address raft.ServerAddre
 	if err != nil {
 		return nil, err
 	}
-	return guardedPipeline{pipeline, g, id}, nil
+	guarded := &guardedPipeline{
+		AppendPipeline: pipeline, guard: g, id: id, answers: make(chan raft.AppendFuture), closed: make(chan struct{}),
+	}
+	go guarded.follow()
+	return guarded, nil
 }
 
 type guardedPipeline struct {
 	raft.AppendPipeline
-	guard *guard
-	id    raft.ServerID
+	guard   *guard
+	id      raft.ServerID
+	answers chan raft.AppendFuture
+	closed  chan struct{}
+	once    sync.Once
 }
 
-func (p guardedPipeline) AppendEntries(request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) (raft.AppendFuture, error) {
+func (p *guardedPipeline) AppendEntries(request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) (raft.AppendFuture, error) {
 	if err := p.guard.check(p.id, request); err != nil {
 		return nil, err
 	}
+	p.guard.noteRequest(p.id, request)
 	return p.AppendPipeline.AppendEntries(request, response)
+}
+
+func (p *guardedPipeline) Consumer() <-chan raft.AppendFuture { return p.answers }
+
+func (p *guardedPipeline) Close() error {
+	p.once.Do(func() { close(p.closed) })
+	return p.AppendPipeline.Close()
+}
+
+// follow passes the answers on, and ends the pipeline at the first one that is no success.
+// Raft (1.8.0) reads no more of them then, and AppendEntries would block for ever if two
+// more requests were under way. The node would get nothing until another one leads.
+func (p *guardedPipeline) follow() {
+	for {
+		select {
+		case answer := <-p.AppendPipeline.Consumer():
+			if answer.Error() == nil {
+				p.guard.noteAnswer(p.id, answer.Request(), answer.Response())
+			}
+			if answer.Error() != nil || !answer.Response().Success {
+				p.AppendPipeline.Close()
+			}
+			select {
+			case p.answers <- answer:
+			case <-p.closed:
+				return
+			}
+		case <-p.closed:
+			return
+		}
+	}
 }
 
 func (g *guard) check(id raft.ServerID, request *raft.AppendEntriesRequest) error {

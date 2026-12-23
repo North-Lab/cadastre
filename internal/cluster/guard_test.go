@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -18,6 +19,9 @@ func (a answering) AppendEntries(id raft.ServerID, _ raft.ServerAddress, _ *raft
 }
 
 type nullPipeline struct{ raft.AppendPipeline }
+
+func (nullPipeline) Consumer() <-chan raft.AppendFuture { return nil }
+func (nullPipeline) Close() error                       { return nil }
 
 func (nullPipeline) AppendEntries(*raft.AppendEntriesRequest, *raft.AppendEntriesResponse) (raft.AppendFuture, error) {
 	return nil, nil
@@ -93,6 +97,7 @@ func TestGuardHoldsBackAVoteOnlyWhileTheOthersAreEnough(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer pipeline.Close()
 		request := &raft.AppendEntriesRequest{Term: 3, LeaderCommitIndex: test.committed, Entries: []*raft.Log{list}}
 		if _, err := pipeline.AppendEntries(request, nil); test.to == "c" && errors.Is(err, errHeldBack) != test.held {
 			t.Errorf("%s: a pipeline gives %v, want it held back: %t", name, err, test.held)
@@ -148,6 +153,60 @@ func TestGuardGivesTheOthersTimeBeforeItTakesThemForGone(t *testing.T) {
 	require("while b answers and stores nothing", 4, false)
 	send(4, "b", vote)
 	require("once b stores again", 4, true)
+}
+
+// Raft stops reading the answers of a pipeline after the first refusal. With two more
+// requests under way, its own pipeline then blocks for ever.
+func TestPipelineEndsAfterARefusal(t *testing.T) {
+	t.Parallel()
+	open := func() *raft.NetworkTransport {
+		transport, err := raft.NewTCPTransport("127.0.0.1:0", nil, 3, transportTimeout, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { transport.Close() })
+		return transport
+	}
+	from, to := open(), open()
+	go func() {
+		for {
+			select {
+			case request := <-to.Consumer():
+				request.Respond(&raft.AppendEntriesResponse{}, nil)
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	guard := newGuard(from, "a", func() (latestServers, error) { return latestServers{}, nil })
+	pipeline, err := guard.AppendEntriesPipeline("b", to.LocalAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipeline.Close()
+	ended := make(chan error, 1)
+	go func() {
+		for {
+			request := &raft.AppendEntriesRequest{Term: 1, Entries: []*raft.Log{{Index: 1}}}
+			if _, err := pipeline.AppendEntries(request, &raft.AppendEntriesResponse{}); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}()
+	if answer := <-pipeline.Consumer(); answer.Response().Success {
+		t.Error("the first answer is no refusal")
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("sending blocks after a refusal")
+	}
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if guard.takesEntries("b") {
+		t.Error("a node that refused entries counts as one that takes them")
+	}
 }
 
 func TestStoreFindsTheLatestServers(t *testing.T) {

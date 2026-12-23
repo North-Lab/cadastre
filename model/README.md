@@ -127,7 +127,7 @@ There are two versions. Version 1 knows format 1, and version 2 knows both. `Joi
 
 ## What is assumed of hashicorp/raft
 
-Both models take the log and the election as given. A leader sends its whole log at once, an election is one step, and at most one node leads. Each assumption was checked in the source of version 1.8.0. `internal/cluster/raft_library_test.go` tests those that the repairs rest on, marked with ✓. **Check the others again when that version changes.**
+Both models take the log and the election as given. A leader sends its whole log at once, an election is one step, and at most one node leads. Each assumption was checked in the source of version 1.8.0. `raft_library_test.go` and `guard_test.go` in `internal/cluster` test those that the repairs rest on, marked with ✓. **Check the others again when that version changes.**
 
 | Assumption | Where |
 |---|---|
@@ -141,6 +141,7 @@ Both models take the log and the election as given. A leader sends its whole log
 | A leader that removes a node also tries to send it the entry that does so. Without `CutFirst`, that node can be the only other one that gets it. ✓ | `startStopReplication`, `replicateTo` |
 | A new leader first commits an empty entry. What `Barrier`, `Apply` or a change of the servers returned after is applied here. ✓ | `runLeader`, `runFSM` |
 | A node that cannot store entries refuses them without `NoRetryBackoff`, and one that lacks earlier ones refuses with it. ✓ | `appendEntries` |
+| After a refusal, Raft reads no more answers of a pipeline, which then blocks for ever if two more requests are under way. `guard` ends the pipeline at a refusal, so a node whose disk was full gets the log again. ✓ | `pipelineDecode`, `netPipeline` |
 | `LeadershipTransfer` picks the voter with the most of the log. The leader takes no changes meanwhile, and goes on leading if it fails. If nothing was written since a voter died, that one can be picked, again and again, until something is. The `Barrier` in `removeAsLeader` writes something, so `HandOver` goes only to a node that can be reached. | `pickServer`, `leaderLoop` |
 
 ## What it found

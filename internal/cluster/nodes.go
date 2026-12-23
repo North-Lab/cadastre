@@ -177,7 +177,7 @@ func (n *Node) RemoveNode(ctx context.Context, origin audit.Origin, id string) e
 // has it. Without a leader, that is as far as this node has heard.
 func (n *Node) numberOf(ctx context.Context, id string) uint64 {
 	before, _ := n.state.nodes.Roster().Named(id)
-	if err := n.hearOfAll(ctx); err != nil {
+	if n.isCutOff() || n.hearOfAll(ctx) != nil {
 		return before.Number
 	}
 	now, _ := n.state.nodes.Roster().Named(id)
