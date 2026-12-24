@@ -29,8 +29,8 @@ func (u *Updater) Update(wanted wire.Update) wire.Code {
 	case err != nil:
 		return u.fail(wanted.KeyName, err)
 	case outcome.Code != wire.Success && (!outcome.IsRepeatable || u.repeatable.Allows(time.Now())):
-		u.log.Warn("a DNS update was refused", "client", wanted.Client.Unmap().String(), "key", string(wanted.KeyName),
-			"zone", string(wanted.Zone), "code", outcome.Code.String(), "reason", outcome.Reason)
+		u.log.Warn("a DNS update was refused", "client", wanted.Client.Unmap().String(), "key", wanted.KeyName,
+			"zone", wanted.Zone, "code", outcome.Code.String(), "reason", outcome.Reason)
 	}
 	return outcome.Code
 }

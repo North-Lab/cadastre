@@ -70,14 +70,16 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 	node.Restart()
 	askNode(t, node, clientQuery{name: "after-a-restart.example."})
 	node.RequireLogged(`"name":"after-a-restart.example."`)
+	askNode(t, node, clientQuery{name: "a \r\u0085\x7f\xffb.example."})
+	node.RequireLogged(`b.example."`)
 	malformed := clientQuery{name: "www.example."}.pack(t)
 	malformed[11] = 1 // An additional record that is not there.
 	exchange(t, "udp", node.DNSAddresses[0], malformed)
 	node.RequireLogged(`"reason":"malformed"`)
 	setQueryLog(t, node, false)
 	askNode(t, node, clientQuery{name: "after.example."})
-	// The other one is after-a-restart.example.
-	requireMetrics(t, node, map[string]float64{queries("NOERROR", "upstream"): 2})
+	// The others are after-a-restart.example and the one with control characters.
+	requireMetrics(t, node, map[string]float64{queries("NOERROR", "upstream"): 3})
 
 	logged := loggedQueries(t, node.StopAndReadLog())
 	var got []string
@@ -92,6 +94,7 @@ func TestQueryLogIsOffUntilItIsTurnedOn(t *testing.T) {
 		"127.0.0.3 www.example. A NOERROR cache",
 		"127.0.0.1 ads.example. AAAA NOERROR blocked",
 		"127.0.0.1 after-a-restart.example. A NOERROR upstream",
+		`127.0.0.1 a\032\013\194\133\127\255b.example. A NOERROR upstream`,
 		"   FORMERR malformed",
 	}
 	slices.Sort(got)

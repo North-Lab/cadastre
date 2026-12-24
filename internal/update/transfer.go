@@ -28,8 +28,8 @@ func (t *Transferrer) Transfer(wanted wire.Transfer) ([]wire.Record, wire.Code) 
 	case err != nil:
 		return nil, t.fail(wanted.KeyName, err)
 	case outcome.Code != wire.Success && t.notAllowed.Allows(time.Now()):
-		t.log.Warn("a zone transfer was refused", "client", wanted.Client.Unmap().String(), "key", string(wanted.KeyName),
-			"zone", string(wanted.Zone), "code", outcome.Code.String(), "reason", outcome.Reason)
+		t.log.Warn("a zone transfer was refused", "client", wanted.Client.Unmap().String(), "key", wanted.KeyName,
+			"zone", wanted.Zone, "code", outcome.Code.String(), "reason", outcome.Reason)
 	}
 	return records, outcome.Code
 }

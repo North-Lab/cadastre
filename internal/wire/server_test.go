@@ -44,7 +44,7 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 		served <- listener.Serve(ctx, Handlers{
 			Query:    func(Query) Response { return Response{Answer: tooLarge, Reason: "local"} },
 			Answered: func(a Answered) { answered <- a },
-		}, slog.New(slog.NewTextHandler(&logged, nil)))
+		}, slog.New(slog.NewJSONHandler(&logged, nil)))
 	}()
 
 	connection, err := net.Dial("tcp", listener.Addr())
@@ -53,7 +53,7 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	}
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(30 * time.Second))
-	packet := message(1, 0, raw("big", "example"), []byte{0, 16, 0, 1})
+	packet := message(1, 0, raw("big\r\x7f", "example"), []byte{0, 16, 0, 1})
 	if _, err := connection.Write(framed(packet)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +64,14 @@ func TestResponseThatCannotBePackedIsLoggedAndAnswersSERVFAIL(t *testing.T) {
 	if code := response[5] & 0xF; code != dns.RcodeServerFailure {
 		t.Errorf("code %d, want SERVFAIL", code)
 	}
-	if got := <-answered; got.Code != ServerFailure || got.Reason != Unpackable || got.Name != "big.example." {
+	if got := <-answered; got.Code != ServerFailure || got.Reason != Unpackable || got.Name != "big\r\x7f.example." {
 		t.Errorf("the query is reported as %+v, want SERVFAIL and %s", got, Unpackable)
 	}
 	stop()
 	if err := <-served; err != nil {
 		t.Error(err)
 	}
-	if !strings.Contains(logged.String(), "name=big.example. type=TXT") {
+	if !strings.Contains(logged.String(), `"name":"big\\013\\127.example.","type":"TXT"`) {
 		t.Errorf("the log does not name the question: %q", logged.String())
 	}
 }

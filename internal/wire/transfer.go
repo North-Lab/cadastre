@@ -72,7 +72,7 @@ func (s *server) serveTransfer(ctx context.Context, w dns.ResponseWriter, m *dns
 		defer func() { <-s.sending }()
 	default:
 		if s.tooMany.Allows(time.Now()) {
-			s.log.Warn("too many zone transfers are under way", "client", r.client.Unmap().String(), "key", string(r.keyName))
+			s.log.Warn("too many zone transfers are under way", "client", r.client.Unmap().String(), "key", r.keyName)
 		}
 		s.replySigned(r, Response{Code: ServerFailure})
 		return
@@ -110,9 +110,9 @@ func isCurrent(held *dns.SOA, latest Record) bool {
 // closing the connection.
 func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r signedRequest, records []Record) {
 	m := r.m
-	zone := m.Question[0].Header().Name
+	zone := Name(m.Question[0].Header().Name)
 	if room := r.roomInMessage(); slices.ContainsFunc(records, func(record Record) bool { return record.size() > room }) {
-		s.log.Error("a zone transfer failed", "zone", zone, "key", string(r.keyName), "error", errRecordTooLarge)
+		s.log.Error("a zone transfer failed", "zone", zone, "key", r.keyName, "error", errRecordTooLarge)
 		s.replySigned(r, Response{Code: ServerFailure})
 		return
 	}
@@ -126,7 +126,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r sign
 		n := countForMessage(records)
 		m.Answer, records = toRRs(records[:n]), records[n:]
 		if err := r.sign(m, Success, &options); err != nil {
-			s.log.Error("a zone transfer broke off", "zone", zone, "key", string(r.keyName), "error", fmt.Errorf("packing a message: %w", err))
+			s.log.Error("a zone transfer broke off", "zone", zone, "key", r.keyName, "error", fmt.Errorf("packing a message: %w", err))
 			stream.breakOff()
 			return
 		}
@@ -135,7 +135,7 @@ func (s *server) sendTransfer(ctx context.Context, stream *halfCloseConn, r sign
 		}
 		if _, err := m.WriteTo(r.w); err != nil {
 			if ctx.Err() == nil && s.brokeOff.Allows(time.Now()) {
-				s.log.Warn("a zone transfer broke off", "client", r.client.Unmap().String(), "zone", zone, "key", string(r.keyName), "error", err)
+				s.log.Warn("a zone transfer broke off", "client", r.client.Unmap().String(), "zone", zone, "key", r.keyName, "error", err)
 			}
 			return
 		}
