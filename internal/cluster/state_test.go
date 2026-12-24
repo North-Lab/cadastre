@@ -74,8 +74,8 @@ func loginEntry(index, term uint64, writer string) *raft.Log {
 	return &raft.Log{Index: index, Term: term, Type: raft.LogCommand, Data: fmt.Appendf(nil, `{"login":{},"writer":{"kind":"api-token","name":%q},"route":"api","time":"2027-01-01T00:00:00Z"}`, writer)}
 }
 
-// openLogged is open, and also returns what the node logs.
-// openLogged opens a node with a version that reads formats up to the newest one.
+// openLogged opens a node with a version that reads formats up to the newest one, and also
+// returns what it logs.
 func openLogged(t *testing.T, dataDir string, newest int) (*Node, *safeBuffer) {
 	t.Helper()
 	logged := &safeBuffer{}

@@ -15,8 +15,8 @@ type Reads struct {
 	Format int `json:"format"`
 	// Version is only for people.
 	Version string `json:"version,omitempty"`
-	// Count rises on the node's own disk each time that one of the others is another one, so
-	// that what a node said before is known as old.
+	// Count rises on the node's own disk each time that it starts with another Format or
+	// Version, so that what a node said before is known as old.
 	Count uint64 `json:"count"`
 }
 

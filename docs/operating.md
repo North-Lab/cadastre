@@ -292,7 +292,7 @@ For IPv4 and IPv6, create two. A second DNS server in the clients' settings is n
 | `address` | One IPv4 or IPv6 address. Link-local ones are refused. |
 | `virtual_router_id` | A number from 1 to 255 that nothing else on the segment uses for VRRP. Routers and keepalived often have 1 or 51. An IPv4 and an IPv6 address can share one. |
 | `node_addresses` | The own address of every node on that interface, this one included, all of the same kind as `address`. Set it where the network does not carry multicast, as in many clouds. It is empty at first, and the nodes then find each other by multicast. Add a new node here before it can take part. |
-| `preferred_nodes` | The IDs of up to 10 nodes that should hold the address, the most preferred first. It is empty at first, and the address then stays where it is until its holder stops. |
+| `preferred_nodes` | The IDs of up to 10 nodes that should hold the address, the most preferred first. It is empty at first, and the address then stays where it is until its holder stops. Any node can be the first to hold a new address, and a preferred one then takes it once it has worked without a fault for `take_back_after`. |
 | `take_back_after` | For how many seconds, from 1 to 86400, a more preferred node must have worked without a fault before it takes the address back. 300 at first. |
 
 A `PUT` with another `address`, `virtual_router_id` or `node_addresses` starts a new election, during which nobody holds the address for about 2 seconds. The other settings change without one.

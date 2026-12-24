@@ -53,7 +53,7 @@ func (u *upgradable) tryStart(newest int, snapshotDir string) error {
 	u.t.Helper()
 	listener, err := net.Listen("tcp", u.address)
 	if err != nil {
-		u.t.Fatal(err)
+		return err
 	}
 	u.address = listener.Addr().String()
 	log := slog.New(slog.NewTextHandler(u.logged, nil))
@@ -686,7 +686,7 @@ func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kept == "compacted" {
-				requireCompacted(t, dataDir)
+				requireReads(t, requireCompactedSnapshot(t, dataDir), nodes.Reads{Format: format, Version: "(devel)", Count: 1})
 			}
 			node, err := Open(Options{
 				DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 7), Events: events.NewStream(), Log: slog.New(slog.DiscardHandler),
@@ -711,7 +711,22 @@ func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
 	}
 }
 
-func requireCompacted(t *testing.T, dataDir string) {
+// requireReads restores Raft's snapshot without a node, because a node that starts says
+// anew what it reads, which would hide that the snapshot's own was lost.
+func requireReads(t *testing.T, content io.ReadCloser, want nodes.Reads) {
+	t.Helper()
+	state := newState()
+	if err := state.restore(content); err != nil {
+		t.Fatal(err)
+	}
+	if node, ok := state.nodes.Roster().Named("node-1"); !ok || node.Reads != want {
+		t.Errorf("the snapshot is restored with %+v, want what node-1 reads to be %+v", node, want)
+	}
+}
+
+// requireCompactedSnapshot fails unless the log begins after Raft's newest snapshot, and
+// returns the state in that.
+func requireCompactedSnapshot(t *testing.T, dataDir string) io.ReadCloser {
 	t.Helper()
 	taken, err := raft.NewFileSnapshotStore(dataDir, snapshotsRetained, io.Discard)
 	if err != nil {
@@ -726,4 +741,9 @@ func requireCompacted(t *testing.T, dataDir string) {
 	if first, err := s.FirstIndex(); err != nil || first != 0 && first <= list[0].Index {
 		t.Errorf("the log begins with %d, %v, and the snapshot has everything up to %d", first, err, list[0].Index)
 	}
+	_, content, err := taken.Open(list[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
 }
