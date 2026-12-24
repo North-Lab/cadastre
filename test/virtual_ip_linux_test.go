@@ -30,9 +30,14 @@ const (
 	failover = 3 * time.Second
 	// settled is long enough for an election, and to notice that nothing moves.
 	settled = 3 * time.Second
-	// undisputed is how often a holder says that it is one. Nodes that come equally early
-	// can all take the address, until they hear each other.
+	// undisputed is how long one holder must stay alone. Nodes that come equally early can
+	// all take the address, but within one advertisement interval of internal/vrrp they
+	// hear each other, and all but one give way.
 	undisputed = 500 * time.Millisecond
+	// ownAddress is the problem of a node whose machine has the virtual IP by itself.
+	ownAddress = "is already an address of this machine"
+	// noCapabilities is the problem of a node that can never hold a virtual IP.
+	noCapabilities = "the process needs CAP_NET_ADMIN and CAP_NET_RAW"
 )
 
 // site is three nodes on one segment, and a client that asks them all the time.
@@ -96,13 +101,22 @@ func (s *site) createHeldBy(node int, address string, change func(*client.Virtua
 		s.lan.RunAt(other, "ip", "address", "add", prefix, "dev", "lo")
 	}
 	created := s.create(address, change)
+	for i := range s.configs {
+		if i == node {
+			continue
+		}
+		s.waitForStatus(i, created.Id, "held back", func(v client.VirtualIPStatus) bool {
+			problem := deref(v.Problem)
+			return v.State == client.Unable && (strings.Contains(problem, ownAddress) || strings.Contains(problem, noCapabilities))
+		})
+	}
 	s.waitForStatus(node, created.Id, "holding the address", func(v client.VirtualIPStatus) bool { return v.State == client.Holding })
 	for _, other := range others {
 		s.lan.RunAt(other, "ip", "address", "delete", prefix, "dev", "lo")
 	}
 	for i := range s.configs {
 		s.waitForStatus(i, created.Id, "no longer held back", func(v client.VirtualIPStatus) bool {
-			return !strings.Contains(deref(v.Problem), "is already an address of this machine")
+			return !strings.Contains(deref(v.Problem), ownAddress)
 		})
 	}
 	return created
@@ -110,14 +124,25 @@ func (s *site) createHeldBy(node int, address string, change func(*client.Virtua
 
 func (s *site) waitForStatus(node int, id, want string, is func(client.VirtualIPStatus) bool) {
 	s.t.Helper()
-	var last []client.VirtualIPStatus
+	last, ok := s.pollStatuses(node, func(all []client.VirtualIPStatus) bool {
+		i := slices.IndexFunc(all, func(v client.VirtualIPStatus) bool { return v.Id == id })
+		return i >= 0 && is(all[i])
+	})
+	if !ok {
+		s.t.Fatalf("node %d says %s, want it %s", node, describe(last), want)
+	}
+}
+
+// pollStatuses asks the node until its statuses are right, and returns the last ones.
+func (s *site) pollStatuses(node int, right func([]client.VirtualIPStatus) bool) (last []client.VirtualIPStatus, ok bool) {
+	s.t.Helper()
 	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		last = s.statuses(node)
-		if i := slices.IndexFunc(last, func(v client.VirtualIPStatus) bool { return v.Id == id }); i >= 0 && is(last[i]) {
-			return
+		if right(last) {
+			return last, true
 		}
 	}
-	s.t.Fatalf("node %d says %s, want it %s", node, describe(last), want)
+	return last, false
 }
 
 // answers asks once from the client, and reports whether the right answer came.
@@ -226,14 +251,12 @@ func (s *site) statuses(node int) []client.VirtualIPStatus {
 
 func (s *site) requireStatus(node int, state client.VirtualIPStatusState, problem string) {
 	s.t.Helper()
-	var last []client.VirtualIPStatus
-	for end := time.Now().Add(2 * settled); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		last = s.statuses(node)
-		if len(last) == 1 && last[0].State == state && strings.Contains(deref(last[0].Problem), problem) && (problem != "" || deref(last[0].Problem) == "") {
-			return
-		}
+	last, ok := s.pollStatuses(node, func(all []client.VirtualIPStatus) bool {
+		return len(all) == 1 && all[0].State == state && strings.Contains(deref(all[0].Problem), problem) && (problem != "" || deref(all[0].Problem) == "")
+	})
+	if !ok {
+		s.t.Errorf("node %d says %s, want %s with %q", node, describe(last), state, problem)
 	}
-	s.t.Errorf("node %d says %s, want %s with %q", node, describe(last), state, problem)
 }
 
 // breakDNS drops every query to the node, also its own.
@@ -527,7 +550,7 @@ func TestNodeThatCannotHoldTheVirtualIPSaysWhyAndAnswers(t *testing.T) {
 		}
 	})
 	s.create(virtual4, prefer("node-1"))
-	s.requireStatus(0, client.Unable, "the process needs CAP_NET_ADMIN and CAP_NET_RAW")
+	s.requireStatus(0, client.Unable, noCapabilities)
 	s.nodes[0].RequireLogged("this node cannot hold the virtual IP")
 	s.requireAnswers("10.77.0.1", "without the privileges", failover)
 	s.requireAnswers(virtual4, "from the other node", 2*failover)
@@ -584,7 +607,7 @@ func TestNodeSaysWhatIsWrongWithItsInterface(t *testing.T) {
 	// An address of the machine itself must not get a lifetime, and stay when Cadastre stops.
 	s.create("10.77.0.1", func(v *client.VirtualIPSettings) { v.VirtualRouterId = 54 })
 	for end := time.Now().Add(settled); ; time.Sleep(20 * time.Millisecond) {
-		if all := s.statuses(0); strings.Contains(deref(all[0].Problem), "is already an address of this machine") {
+		if all := s.statuses(0); strings.Contains(deref(all[0].Problem), ownAddress) {
 			break
 		} else if time.Now().After(end) {
 			t.Fatalf("the statuses are %s", describe(all))

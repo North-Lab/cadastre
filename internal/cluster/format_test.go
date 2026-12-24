@@ -686,7 +686,7 @@ func TestCompactedDataHasWhatOnlyTheNodesOfAClusterShare(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kept == "compacted" {
-				requireReads(t, requireCompacted(t, dataDir), nodes.Reads{Format: format, Version: "(devel)", Count: 1})
+				requireReads(t, requireCompactedSnapshot(t, dataDir), nodes.Reads{Format: format, Version: "(devel)", Count: 1})
 			}
 			node, err := Open(Options{
 				DataDir: dataDir, ID: "node-1", Secrets: newSecrets(t, 7), Events: events.NewStream(), Log: slog.New(slog.DiscardHandler),
@@ -724,8 +724,9 @@ func requireReads(t *testing.T, content io.ReadCloser, want nodes.Reads) {
 	}
 }
 
-// requireCompacted returns the state in Raft's newest snapshot.
-func requireCompacted(t *testing.T, dataDir string) io.ReadCloser {
+// requireCompactedSnapshot fails unless the log begins after Raft's newest snapshot, and
+// returns the state in that.
+func requireCompactedSnapshot(t *testing.T, dataDir string) io.ReadCloser {
 	t.Helper()
 	taken, err := raft.NewFileSnapshotStore(dataDir, snapshotsRetained, io.Discard)
 	if err != nil {
