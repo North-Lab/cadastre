@@ -14,6 +14,14 @@ _Avoid_: instance, member, peer
 The **Nodes** that share one **Replicated state**. A single Node is a Cluster of one.
 _Avoid_: group, pool
 
+**Service**:
+One of the things a **Cluster** does for clients on a network: DNS now, DHCP later. It is enabled for the whole Cluster, and is off until someone enables it. IPAM is not one: it is the model that the Services share.
+_Avoid_: subservice, subsystem, plugin, server
+
+**Core**:
+What every **Node** always runs, whichever **Services** are enabled: it keeps the **Replicated state**, serves the API, and keeps each enabled Service running.
+_Avoid_: control plane, supervisor, kernel
+
 **Replicated state**:
 Everything every **Node** must agree on: zones, record sets, settings, credentials, the **Roster**, the **Cluster CA** and the **Audit history**.
 _Avoid_: database, config
