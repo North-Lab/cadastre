@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/virtualips"
 )
 
@@ -151,7 +152,7 @@ func (m *testNode) change(t *testing.T, operation virtualips.Operation, change f
 		t.Fatal(err)
 	}
 	change(&wanted)
-	if _, err := m.store.Apply(owners.Owner{Kind: owners.APIToken, Name: "t"}, virtualips.Change{Operation: operation, VirtualIP: &wanted}); err != nil {
+	if _, err := m.store.Apply(replicated.By(owners.Owner{Kind: owners.APIToken, Name: "t"}), virtualips.Change{Operation: operation, VirtualIP: &wanted}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -219,7 +220,7 @@ func (s Snapshot) RaiseSerials(by uint32) {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces every zone and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
 		if _, err := restored.createZone(from.Zone); err != nil {

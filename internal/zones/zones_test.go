@@ -9,6 +9,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -30,7 +31,7 @@ func set(zoneID, id, name, recordType string, values ...string) zones.Change {
 func apply(t *testing.T, store *zones.Store, changes ...zones.Change) {
 	t.Helper()
 	for _, change := range changes {
-		if _, err := store.Apply(writer, change); err != nil {
+		if _, err := store.Apply(replicated.By(writer), change); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -38,7 +39,7 @@ func apply(t *testing.T, store *zones.Store, changes ...zones.Change) {
 
 func restore(t *testing.T, store *zones.Store, snapshot zones.Snapshot) {
 	t.Helper()
-	replace, err := store.PrepareRestore(snapshot)
+	replace, err := store.PrepareRestore(snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +101,12 @@ func TestRefusedChangeChangesNothing(t *testing.T) {
 		{Operation: "rename-zone", Zone: &zones.Zone{ID: "z1"}},
 		{Operation: zones.DeleteZone},
 	} {
-		if _, err := store.Apply(writer, change); err == nil {
+		if _, err := store.Apply(replicated.By(writer), change); err == nil {
 			t.Errorf("%+v was accepted", change)
 		}
 	}
 	var refusal *problem.Problem
-	if _, err := store.Apply(writer, set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &refusal) || refusal.Field != "name" {
+	if _, err := store.Apply(replicated.By(writer), set("z1", "s2", "elsewhere.example", "A", "192.0.2.1")); !errors.As(err, &refusal) || refusal.Field != "name" {
 		t.Errorf("a name outside the zone: %v", err)
 	}
 	if after := store.Snapshot(); !reflect.DeepEqual(after, before) {

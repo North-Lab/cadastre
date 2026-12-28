@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // BlockedMailbox is the mailbox in the made-up SOA of a blocked answer. That SOA
@@ -100,6 +101,15 @@ type state struct {
 	fallback *DefaultPolicy
 }
 
+// NewStores returns the client groups and the policies together, because each refers to the
+// other: a group has a policy that exists, and no policy goes that a group has.
+func NewStores() (*networks.Store, *Store) {
+	var policies *Store
+	groups := networks.NewStore(func(id string) error { return policies.CheckPolicy(id) })
+	policies = NewStore(groups)
+	return groups, policies
+}
+
 func NewStore(groups Groups) *Store { return &Store{groups: groups, changed: make(chan struct{})} }
 
 func (s *Store) read() state {
@@ -173,7 +183,7 @@ func (s *Store) Snapshot() Snapshot {
 // PrepareRestore reads a snapshot and changes nothing. The client groups are
 // those of the same snapshot. The function it returns replaces everything and
 // cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot, groups []networks.ClientGroup) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, others replicated.Others) (replace func(), err error) {
 	restored := state{fallback: snapshot.DefaultPolicy}
 	if restored.policies, err = objects.Collect(snapshot.Policies); err != nil {
 		return nil, err
@@ -185,7 +195,7 @@ func (s *Store) PrepareRestore(snapshot Snapshot, groups []networks.ClientGroup)
 	if err != nil {
 		return nil, fmt.Errorf("filtering: %w", err)
 	}
-	for _, g := range groups {
+	for _, g := range replicated.Other[networks.Snapshot](others, networks.Name).ClientGroups {
 		if g.PolicyID != "" && rules[g.PolicyID] == nil {
 			return nil, fmt.Errorf("the client group %s has the filtering policy %q, which does not exist", g.ID, g.PolicyID)
 		}

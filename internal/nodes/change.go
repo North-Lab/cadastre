@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type Operation string
@@ -103,14 +104,14 @@ func (c Change) Check() error {
 
 func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o) }
 
-// Apply makes a change, or refuses it and changes nothing. The term is that of its entry
-// in the log, and the time is that of the change. A refusal is a *problem.Problem, and any
-// other error means that this version cannot read the change.
-func (s *Store) Apply(c Change, term uint64, now time.Time) (Change, error) {
+// Apply makes a change, or refuses it and changes nothing. A refusal is a
+// *problem.Problem, and any other error means that this version cannot read the change.
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	now := from.Time
 	if err := c.Check(); err != nil {
 		return Change{}, err
 	}
-	if c.Term != 0 && c.Term != term {
+	if c.Term != 0 && c.Term != from.Term {
 		return Change{}, ErrOtherTerm
 	}
 	s.mu.Lock()
@@ -135,7 +136,7 @@ func (s *Store) Apply(c Change, term uint64, now time.Time) (Change, error) {
 	case DeleteJoinToken:
 		i := slices.IndexFunc(s.tokens, func(t JoinToken) bool { return t.ID == c.Token.ID })
 		if i < 0 {
-			return Change{}, problem.New(problem.NotFound, "", fmt.Sprintf("there is no join token with the ID %q", c.Token.ID))
+			return Change{}, tokenNotFound(c.Token.ID)
 		}
 		s.tokens = slices.Delete(s.tokens, i, i+1)
 		return applied, nil

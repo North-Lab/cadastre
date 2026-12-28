@@ -252,11 +252,12 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 		{origin, nodeChange(nodes.RemoveNode, "node-2", ""), audit.Node},
 		{origin, logEntry{Nodes: &nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: 2, Snapshot: "s", NodeID: "node-1"}}}, audit.Format},
 	} {
-		action, check, err := step.entry.kind()
+		_, change, err := step.entry.change()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := check(); err != nil {
+		action := change.Action()
+		if err := change.Check(); err != nil {
 			t.Errorf("a leader would refuse %s from another node: %v", action, err)
 		}
 		covered[action] = true
@@ -286,7 +287,8 @@ func TestEveryOperationHasAnEntry(t *testing.T) {
 
 func TestEveryKindOfChangeIsKnown(t *testing.T) {
 	t.Parallel()
-	kinds := 0
+	state := newState()
+	kinds, stores := 0, 0
 	for i := range reflect.TypeFor[logEntry]().NumField() {
 		field := reflect.TypeFor[logEntry]().Field(i)
 		if field.Type.Kind() != reflect.Pointer {
@@ -295,18 +297,36 @@ func TestEveryKindOfChangeIsKnown(t *testing.T) {
 		kinds++
 		var entry logEntry
 		reflect.ValueOf(&entry).Elem().Field(i).Set(reflect.New(field.Type.Elem()))
-		if _, _, err := entry.kind(); err != nil {
-			t.Errorf("kind does not know %s: %v", field.Name, err)
+		store, _, err := entry.change()
+		if err != nil {
+			t.Errorf("change does not know %s: %v", field.Name, err)
 		}
-		if _, err := newState().applyChange(entry, 1); errors.Is(err, errUnknownChange) {
-			t.Errorf("applyChange does not know %s", field.Name)
+		if entry.Update != nil || entry.Login != nil {
+			continue
 		}
-		if _, err := newState().touchedBy(entry); errors.Is(err, errUnknownChange) && entry.Update == nil {
-			t.Errorf("touchedBy does not know %s", field.Name)
+		stores++
+		if _, err := state.store(store); err != nil {
+			t.Errorf("the store of %s: %v", field.Name, err)
 		}
 	}
 	if kinds == 0 {
 		t.Error("an entry has no kinds of change")
+	}
+	if stores != len(state.stores) {
+		t.Errorf("an entry can have a change for %d stores, and there are %d", stores, len(state.stores))
+	}
+}
+
+func TestEveryKindOfObjectIsInOneStore(t *testing.T) {
+	t.Parallel()
+	in := map[audit.Kind]string{}
+	for _, store := range newState().stores {
+		for _, kind := range store.kinds {
+			if other, taken := in[kind]; taken {
+				t.Errorf("the stores %s and %s both have the kind %s", other, store.name, kind)
+			}
+			in[kind] = store.name
+		}
 	}
 }
 
@@ -398,8 +418,14 @@ func TestChangeThatTheHistoryCannotShowStopsTheState(t *testing.T) {
 		if err := json.Unmarshal(data, &entry); err != nil {
 			t.Fatal(err)
 		}
-		if touched, err := state.touchedBy(entry); err == nil {
-			t.Errorf("without a known %s, the change touches %+v and gives no error", name, touched)
+		if store, change, err := entry.change(); err == nil && store != "" {
+			known, err := state.store(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if touched, err := known.Touches(change, entry.Time); err == nil {
+				t.Errorf("without a known %s, the change touches %+v and gives no error", name, touched)
+			}
 		}
 		state.Apply(&raft.Log{Index: 1, Data: data})
 		if state.unreadable() == nil {

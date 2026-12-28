@@ -9,6 +9,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -32,11 +33,11 @@ func TestStepsOfAQuery(t *testing.T) {
 	local := zones.NewStore()
 	for _, zone := range []zones.Zone{{ID: "z", Name: "home.example"}, {ID: "o", Name: "over.example", Overlay: true}} {
 		zone.SOA = zones.SOA{PrimaryServer: zone.Name, Mailbox: "nobody.invalid"}
-		if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateZone, Zone: &zone}); err != nil {
+		if _, err := local.Apply(replicated.By(owners.Owner{}), zones.Change{Operation: zones.CreateZone, Zone: &zone}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := local.Apply(owners.Owner{}, zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
+	if _, err := local.Apply(replicated.By(owners.Owner{}), zones.Change{Operation: zones.CreateRecordSet, RecordSet: &zones.RecordSet{
 		ID: "alias", ZoneID: "z", Name: "alias.home.example", Type: "CNAME", Values: []string{"elsewhere.example."},
 	}}); err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ func TestStepsOfAQuery(t *testing.T) {
 		{inside, query.SelfCheck, wire.TypeA, selfChecked, selfChecked},
 	} {
 		for enabled, want := range map[bool]answered{false: test.alone, true: test.forwarding} {
-			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore()), nil, answerer{enabled})
+			handler := query.Handler(settings.NewStore(), local, filtering.NewStore(networks.NewStore(nil)), nil, answerer{enabled})
 			got := handler(wire.Query{Name: test.name, Type: test.recordType, Client: netip.MustParseAddr(test.client)})
 			if got.Code != want.code || got.Reason != want.reason || got.RecursionAvailable != (enabled && test.client == inside) {
 				t.Errorf("%s asks %s type %d, forwarding %v: %+v, want code %s and reason %s", test.client, test.name, test.recordType, enabled, got, want.code, want.reason)

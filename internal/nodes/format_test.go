@@ -10,6 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type cluster struct {
@@ -33,7 +34,7 @@ func newCluster(t *testing.T, reads nodes.Reads) cluster {
 
 func (c cluster) must(change nodes.Change) nodes.Change {
 	c.t.Helper()
-	applied, err := c.Apply(change, 1, start)
+	applied, err := c.Apply(replicated.Entry{Term: 1, Time: start}, change)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -44,16 +45,16 @@ func (c cluster) join(id string, reads nodes.Reads) (nodes.Change, error) {
 	c.t.Helper()
 	value := nodes.NewTokenValue(c.certificate)
 	c.must(nodes.Change{Operation: nodes.CreateJoinToken, Token: &nodes.JoinToken{ID: id, Hash: access.Hash(value), ExpiresAt: start.Add(time.Hour)}})
-	return c.Apply(nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id, Reads: reads}, Token: &nodes.JoinToken{Hash: access.Hash(value)}}, 1, start)
+	return c.Apply(replicated.Entry{Term: 1, Time: start}, nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id, Reads: reads}, Token: &nodes.JoinToken{Hash: access.Hash(value)}})
 }
 
 func (c cluster) say(node nodes.Node) error {
-	_, err := c.Apply(nodes.Change{Operation: nodes.SayVersion, Node: &node}, 1, start)
+	_, err := c.Apply(replicated.Entry{Term: 1, Time: start}, nodes.Change{Operation: nodes.SayVersion, Node: &node})
 	return err
 }
 
 func (c cluster) start(number int) error {
-	_, err := c.Apply(nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: number, Snapshot: "before.snapshot", NodeID: "node-1"}}, 1, start)
+	_, err := c.Apply(replicated.Entry{Term: 1, Time: start}, nodes.Change{Operation: nodes.StartFormat, Format: &nodes.Format{Number: number, Snapshot: "before.snapshot", NodeID: "node-1"}})
 	return err
 }
 

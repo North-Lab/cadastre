@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // sessionsPerPerson limits what one person can add to the replicated state.
@@ -135,7 +136,8 @@ func checkText(what, text string) error {
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new form of issuer.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Change{}, errors.New(err.Error())
@@ -213,14 +215,6 @@ func (s *Store) checkProviderWriter(writer owners.Owner) error {
 		return errNoProvider()
 	}
 	return s.provider.Owner.Check("the identity provider", writer)
-}
-
-// OwnedBy reports whether RenameOwner would change the provider, which is all
-// that has an owner here.
-func (s *Store) OwnedBy(owner owners.Owner) (provider bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.provider != nil && s.provider.Owner == owner
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

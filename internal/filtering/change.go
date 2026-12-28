@@ -8,6 +8,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type Operation string
@@ -104,7 +105,8 @@ func (d DefaultPolicy) Check() error {
 // object that already exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the
 // change.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Whoever wrote the change checked it, so this version cannot read it. Only
 		// the text, because wrapping a *problem.Problem would make this a refusal.
@@ -213,12 +215,6 @@ func (s *state) checkBlocklistUnused(id string) error {
 		}
 	}
 	return nil
-}
-
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) (policies []Policy, lists []Blocklist, ownsDefault bool) {
-	held := s.read()
-	return held.policies.OwnedBy(owner), held.blocklists.OwnedBy(owner), held.fallback != nil && held.fallback.Owner == owner
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

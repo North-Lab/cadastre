@@ -7,6 +7,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -112,7 +113,7 @@ func TestInvalidChangesOfBlocklistsAreRefused(t *testing.T) {
 		before := s.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = s.Apply(tool, test.change)
+			_, err = s.Apply(replicated.By(tool), test.change)
 		}
 		requireRefusal(t, name, err, test.kind, test.field, test.reason)
 		if after := s.Snapshot(); !reflect.DeepEqual(after, before) {
@@ -152,10 +153,10 @@ func TestSnapshotRestoresBlocklistsAndTheirOwners(t *testing.T) {
 	}
 	restored.RenameOwner(tool, other)
 	change := blocklist(filtering.ReplaceBlocklist, "m", "https://lists.example/other")
-	if _, err := restored.Apply(tool, change); err == nil {
+	if _, err := restored.Apply(replicated.By(tool), change); err == nil {
 		t.Error("someone else changed a blocklist")
 	}
-	if _, err := restored.Apply(other, change); err != nil {
+	if _, err := restored.Apply(replicated.By(other), change); err != nil {
 		t.Error(err)
 	}
 	restored.apply(t, blocklist(filtering.TakeOverBlocklist, "m", ""), change)

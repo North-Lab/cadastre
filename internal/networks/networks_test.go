@@ -10,6 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 var (
@@ -22,7 +23,7 @@ func anyPolicy(string) error { return nil }
 func apply(t *testing.T, store *networks.Store, changes ...networks.Change) {
 	t.Helper()
 	for _, change := range changes {
-		if _, err := store.Apply(tool, change, anyPolicy); err != nil {
+		if _, err := store.Apply(replicated.By(tool), change); err != nil {
 			t.Fatalf("%+v: %v", change, err)
 		}
 	}
@@ -50,7 +51,7 @@ func requireGroups(t *testing.T, store *networks.Store, want map[string]string) 
 
 func TestClientIsInTheGroupWithTheMostSpecificRange(t *testing.T) {
 	t.Parallel()
-	store := networks.NewStore()
+	store := networks.NewStore(anyPolicy)
 	requireGroups(t, store, map[string]string{"192.168.1.1": ""})
 	apply(t, store,
 		network(networks.CreateNetwork, "home", "192.168.0.0/16"),
@@ -77,7 +78,7 @@ func TestClientIsInTheGroupWithTheMostSpecificRange(t *testing.T) {
 
 func filled(t *testing.T) *networks.Store {
 	t.Helper()
-	store := networks.NewStore()
+	store := networks.NewStore(anyPolicy)
 	apply(t, store,
 		network(networks.CreateNetwork, "lan", "192.168.0.0/16"),
 		network(networks.CreateNetwork, "spare", "172.16.0.0/12"),
@@ -134,7 +135,7 @@ func TestInvalidChangesAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		before := store.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = store.Apply(tool, test.change, anyPolicy)
+			_, err = store.Apply(replicated.By(tool), test.change)
 		}
 		requireRefusal(t, name, err, test.kind, test.field, test.reason)
 		if after := store.Snapshot(); !reflect.DeepEqual(after, before) {
@@ -151,19 +152,19 @@ func TestIdenticalObjectOfAnotherOwnerIsAConflict(t *testing.T) {
 		"group":   {Operation: networks.CreateClientGroup, ClientGroup: &networks.ClientGroup{ID: "new", Name: "h", NetworkIDs: []string{"spare"}}},
 	} {
 		before := store.Snapshot()
-		if _, err := store.Apply(tool, change, anyPolicy); err != nil || !reflect.DeepEqual(store.Snapshot(), before) {
+		if _, err := store.Apply(replicated.By(tool), change); err != nil || !reflect.DeepEqual(store.Snapshot(), before) {
 			t.Errorf("%s: its owner's repeated creation gave %v and left %+v", name, err, store.Snapshot())
 		}
-		_, err := store.Apply(other, change, anyPolicy)
+		_, err := store.Apply(replicated.By(other), change)
 		requireRefusal(t, name, err, problem.Conflict, "name", `belongs to the API token "tool"`)
 	}
 }
 
 func TestSnapshotRestoresEverything(t *testing.T) {
 	t.Parallel()
-	store, restored := filled(t), networks.NewStore()
+	store, restored := filled(t), networks.NewStore(anyPolicy)
 	for _, snapshot := range []networks.Snapshot{store.Snapshot(), {}} {
-		replace, err := restored.PrepareRestore(snapshot)
+		replace, err := restored.PrepareRestore(snapshot, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +178,7 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 	}
 	broken := store.Snapshot()
 	broken.Networks = nil
-	if _, err := restored.PrepareRestore(broken); err == nil {
+	if _, err := restored.PrepareRestore(broken, nil); err == nil {
 		t.Error("a snapshot whose client group has a missing network was restored")
 	}
 }
@@ -194,10 +195,10 @@ func TestOnlyTheOwnerChangesAnObjectUntilATakeover(t *testing.T) {
 		"group":   {group(networks.ReplaceClientGroup, networks.ClientGroup{ID: "g"}), group(networks.TakeOverClientGroup, networks.ClientGroup{ID: "g"})},
 	} {
 		var refused *problem.Problem
-		if _, err := store.Apply(tool, test.change, anyPolicy); !errors.As(err, &refused) || refused.Type != problem.NotOwner || !strings.Contains(refused.Reason, `"other"`) {
+		if _, err := store.Apply(replicated.By(tool), test.change); !errors.As(err, &refused) || refused.Type != problem.NotOwner || !strings.Contains(refused.Reason, `"other"`) {
 			t.Errorf("%s: changing another's gave %v", name, err)
 		}
-		if _, err := store.Apply(other, test.change, anyPolicy); err != nil {
+		if _, err := store.Apply(replicated.By(other), test.change); err != nil {
 			t.Errorf("%s: the renamed owner's change gave %v", name, err)
 		}
 		apply(t, store, test.takeover, test.change)

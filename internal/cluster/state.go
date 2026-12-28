@@ -22,6 +22,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
 	"github.com/North-Lab/cadastre/internal/updatekeys"
@@ -46,6 +47,8 @@ type replicatedState struct {
 	nodes      *nodes.Store
 	virtualIPs *virtualips.Store
 	audit      *audit.Store
+	stores     []namedStore
+	parts      []part
 	events     *unpublished
 	log        *slog.Logger
 	fault      atomic.Pointer[error]
@@ -65,12 +68,23 @@ type replicatedState struct {
 }
 
 func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedState {
-	groups := networks.NewStore()
-	return &replicatedState{
-		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: filtering.NewStore(groups),
+	groups, policies := filtering.NewStores()
+	s := &replicatedState{
+		zones: zones.NewStore(), settings: settings.NewStore(), networks: groups, filtering: policies,
 		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), virtualIPs: virtualips.NewStore(), audit: audit.NewStore(),
 		events: &unpublished{stream: stream}, log: log, progress: newProgress(), newest: formats.Newest,
 	}
+	addStore(s, "zones", s.zones, func(of *snapshot) *zones.Snapshot { return &of.Zones })
+	addStore(s, "settings", s.settings, func(of *snapshot) *settings.Snapshot { return &of.Settings })
+	addStore(s, networks.Name, s.networks, func(of *snapshot) *networks.Snapshot { return &of.Networks })
+	addStore(s, "filtering", s.filtering, func(of *snapshot) *filtering.Snapshot { return &of.Filtering })
+	addStore(s, "api_tokens", s.tokens, func(of *snapshot) *tokens.Snapshot { return &of.Tokens })
+	addStore(s, "update_keys", s.updateKeys, func(of *snapshot) *updatekeys.Snapshot { return &of.UpdateKeys })
+	addStore(s, "identity", s.identity, func(of *snapshot) *identity.Snapshot { return &of.Identity })
+	addStore(s, "nodes", watchedNodes{s.nodes, s}, func(of *snapshot) *nodes.Snapshot { return &of.Nodes })
+	addStore(s, "virtual_ips", s.virtualIPs, func(of *snapshot) *virtualips.Snapshot { return &of.VirtualIPs })
+	addPart(s, "audit_history", auditHistory{s.audit}, func(of *snapshot) *audit.Snapshot { return &of.Audit })
+	return s
 }
 
 // unreadable returns why the state stopped, or nil.
@@ -102,6 +116,45 @@ type logEntry struct {
 	Nodes      *nodes.Change      `json:"nodes,omitempty"`
 	VirtualIPs *virtualips.Change `json:"virtual_ips,omitempty"`
 	Login      *login             `json:"login,omitempty"`
+}
+
+// change returns the change of the entry, and the name of the store that it is for. A
+// login and a DNS update are for none.
+func (e logEntry) change() (store string, change replicated.Change, err error) {
+	switch {
+	case e.Zones != nil:
+		return "zones", *e.Zones, nil
+	case e.Settings != nil:
+		return "settings", *e.Settings, nil
+	case e.Networks != nil:
+		return networks.Name, *e.Networks, nil
+	case e.Filtering != nil:
+		return "filtering", *e.Filtering, nil
+	case e.Tokens != nil:
+		return "api_tokens", *e.Tokens, nil
+	case e.UpdateKeys != nil:
+		return "update_keys", *e.UpdateKeys, nil
+	case e.Update != nil:
+		return "", *e.Update, nil
+	case e.Identity != nil:
+		return "identity", *e.Identity, nil
+	case e.Nodes != nil:
+		return "nodes", *e.Nodes, nil
+	case e.VirtualIPs != nil:
+		return "virtual_ips", *e.VirtualIPs, nil
+	case e.Login != nil:
+		return "", *e.Login, nil
+	default:
+		return "", nil, errUnknownChange
+	}
+}
+
+func (e logEntry) check() error {
+	_, change, err := e.change()
+	if err != nil {
+		return err
+	}
+	return change.Check()
 }
 
 // result holds what the store of a change returned, whose type depends on its kind.
@@ -189,81 +242,6 @@ func (s *replicatedState) apply(log *raft.Log) (any, error) {
 	return s.applyAndRecord(entry, log.Index, log.Term)
 }
 
-func (s *replicatedState) applyChange(entry logEntry, term uint64) (any, error) {
-	switch {
-	case entry.Zones != nil:
-		return s.zones.Apply(entry.Writer, *entry.Zones)
-	case entry.Settings != nil:
-		return s.settings.Apply(entry.Writer, *entry.Settings)
-	case entry.Networks != nil:
-		return s.networks.Apply(entry.Writer, *entry.Networks, s.filtering.CheckPolicy)
-	case entry.Filtering != nil:
-		return s.filtering.Apply(entry.Writer, *entry.Filtering)
-	case entry.Tokens != nil:
-		return s.applyToTokens(entry.Writer, *entry.Tokens)
-	case entry.UpdateKeys != nil:
-		return s.applyToUpdateKeys(entry.Writer, *entry.UpdateKeys)
-	case entry.Update != nil:
-		applied, err := s.applyUpdate(*entry.Update)
-		return applied.outcome, err
-	case entry.Identity != nil:
-		return s.identity.Apply(entry.Writer, *entry.Identity)
-	case entry.Nodes != nil:
-		defer s.reportNodes()
-		if entry.Nodes.Operation == nodes.StartFormat {
-			return s.startFormat(entry, term)
-		}
-		return s.nodes.Apply(*entry.Nodes, term, entry.Time)
-	case entry.VirtualIPs != nil:
-		return s.virtualIPs.Apply(entry.Writer, *entry.VirtualIPs)
-	case entry.Login != nil:
-		return nil, nil
-	default:
-		return nil, errUnknownChange
-	}
-}
-
-// applyToTokens lets a token that gets another name keep what it owns, which
-// can include itself.
-func (s *replicatedState) applyToTokens(writer owners.Owner, change tokens.Change) (any, error) {
-	var before tokens.Token
-	if change.Token != nil {
-		before, _ = s.tokens.Token(change.Token.ID)
-	}
-	applied, err := s.tokens.Apply(writer, change)
-	if err != nil || change.Operation != tokens.ReplaceToken || applied.Token.Name == before.Name {
-		return applied, err
-	}
-	s.renameOwner(before.Identity(), applied.Token.Identity())
-	renamed, err := s.tokens.Token(applied.Token.ID)
-	applied.Token = &renamed
-	return applied, err
-}
-
-func (s *replicatedState) renameOwner(from, to owners.Owner) {
-	s.zones.RenameOwner(from, to)
-	s.settings.RenameOwner(from, to)
-	s.networks.RenameOwner(from, to)
-	s.filtering.RenameOwner(from, to)
-	s.tokens.RenameOwner(from, to)
-	s.updateKeys.RenameOwner(from, to)
-	s.identity.RenameOwner(from, to)
-	s.virtualIPs.RenameOwner(from, to)
-}
-
-// applyToUpdateKeys lets a key that gets another name keep what it owns.
-func (s *replicatedState) applyToUpdateKeys(writer owners.Owner, change updatekeys.Change) (any, error) {
-	var before updatekeys.Key
-	if change.Key != nil {
-		before, _ = s.updateKeys.Key(change.Key.ID)
-	}
-	applied, err := s.updateKeys.Apply(writer, change)
-	if err == nil && change.Operation == updatekeys.ReplaceKey && applied.Key.Identity() != before.Identity() {
-		s.renameOwner(before.Identity(), applied.Key.Identity())
-	}
-	return applied, err
-}
-
 type appliedUpdate struct {
 	outcome zones.Outcome
 	// writer is the key. It has no value if there is no such key.
@@ -288,7 +266,7 @@ func signingKey(keys updatekeys.Reader, id string, secretVersion int64) (updatek
 // the signature of a refused update too, because the same message could succeed
 // later.
 func (s *replicatedState) applyUpdate(u signedUpdate) (appliedUpdate, error) {
-	if err := u.check(); err != nil {
+	if err := u.Check(); err != nil {
 		return appliedUpdate{}, err
 	}
 	if !s.updateKeys.Use(u.Signature, u.Received, u.ValidUntil) {
@@ -315,15 +293,14 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 	return s.current(), nil
 }
 
-func (s *replicatedState) current() snapshot {
-	var format nodes.Format
+func (s *replicatedState) current() (now snapshot) {
 	if inUse := s.nodes.Format(); inUse != nodes.First {
-		format = inUse
+		now.Format = inUse
 	}
-	return snapshot{
-		format, s.zones.Snapshot(), s.settings.Snapshot(), s.networks.Snapshot(), s.filtering.Snapshot(),
-		s.tokens.Snapshot(), s.updateKeys.Snapshot(), s.identity.Snapshot(), s.nodes.Snapshot(), s.virtualIPs.Snapshot(), s.audit.Snapshot(),
+	for _, part := range s.parts {
+		part.save(&now)
 	}
+	return now
 }
 
 // Restore stops the state at a snapshot that it cannot read. The changes before that
@@ -361,30 +338,20 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	if err := decode(bytes.NewReader(content), &saved); err != nil {
 		return fmt.Errorf("reading a snapshot: %w", err)
 	}
+	saved.Format = format
 	// Nothing is replaced until every store can read its part, or the node would
 	// hold a state that was never committed.
-	replaceZones, zonesErr := s.zones.PrepareRestore(saved.Zones)
-	replaceSettings, settingsErr := s.settings.PrepareRestore(saved.Settings)
-	replaceNetworks, networksErr := s.networks.PrepareRestore(saved.Networks)
-	replaceFiltering, filteringErr := s.filtering.PrepareRestore(saved.Filtering, saved.Networks.ClientGroups)
-	replaceTokens, tokensErr := s.tokens.PrepareRestore(saved.Tokens)
-	replaceUpdateKeys, updateKeysErr := s.updateKeys.PrepareRestore(saved.UpdateKeys)
-	replaceIdentity, identityErr := s.identity.PrepareRestore(saved.Identity)
-	replaceNodes, nodesErr := s.nodes.PrepareRestore(saved.Nodes, format)
-	replaceVirtualIPs, virtualIPsErr := s.virtualIPs.PrepareRestore(saved.VirtualIPs)
-	if err := errors.Join(zonesErr, settingsErr, networksErr, filteringErr, tokensErr, updateKeysErr, identityErr, nodesErr, virtualIPsErr); err != nil {
+	replace := make([]func(), len(s.parts))
+	failed := make([]error, len(s.parts))
+	for i, part := range s.parts {
+		replace[i], failed[i] = part.prepareRestore(&saved, s.othersIn(&saved))
+	}
+	if err := errors.Join(failed...); err != nil {
 		return err
 	}
-	replaceZones()
-	replaceSettings()
-	replaceNetworks()
-	replaceFiltering()
-	replaceTokens()
-	replaceUpdateKeys()
-	replaceIdentity()
-	replaceNodes()
-	replaceVirtualIPs()
-	s.audit.Restore(saved.Audit)
+	for _, replacePart := range replace {
+		replacePart()
+	}
 	s.fault.Store(nil)
 	s.restoredTo = 0
 	s.reportNodes()
@@ -400,42 +367,3 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 }
 
 func (snapshot) Release() {}
-
-// kind returns what the audit history calls the change, and what finds the parts of
-// it that this version cannot read, without the state.
-func (e logEntry) kind() (action string, check func() error, err error) {
-	switch {
-	case e.Zones != nil:
-		return string(e.Zones.Operation), e.Zones.Check, nil
-	case e.Settings != nil:
-		return string(e.Settings.Operation), e.Settings.Check, nil
-	case e.Networks != nil:
-		return string(e.Networks.Operation), e.Networks.Check, nil
-	case e.Filtering != nil:
-		return string(e.Filtering.Operation), e.Filtering.Check, nil
-	case e.Tokens != nil:
-		return string(e.Tokens.Operation), e.Tokens.Check, nil
-	case e.UpdateKeys != nil:
-		return string(e.UpdateKeys.Operation), e.UpdateKeys.Check, nil
-	case e.Update != nil:
-		return updateAction, e.Update.check, nil
-	case e.Identity != nil:
-		return string(e.Identity.Operation), e.Identity.Check, nil
-	case e.Nodes != nil:
-		return string(e.Nodes.Operation), e.Nodes.Check, nil
-	case e.VirtualIPs != nil:
-		return string(e.VirtualIPs.Operation), e.VirtualIPs.Check, nil
-	case e.Login != nil:
-		return loginAction, func() error { return nil }, nil
-	default:
-		return "", nil, errUnknownChange
-	}
-}
-
-func (e logEntry) check() error {
-	_, check, err := e.kind()
-	if err != nil {
-		return err
-	}
-	return check()
-}

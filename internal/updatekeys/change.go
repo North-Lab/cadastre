@@ -3,10 +3,10 @@ package updatekeys
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type Operation string
@@ -55,7 +55,8 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new algorithm.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Change{}, errors.New(err.Error())
@@ -123,8 +124,10 @@ func (s *Store) replace(writer owners.Owner, wanted Key) (Key, error) {
 	default:
 		parsed.SecretVersion++
 	}
+	before := existing.Identity()
 	*existing = parsed
-	return parsed.Key, nil
+	s.renameOwner(before, existing.Identity())
+	return existing.Key, nil
 }
 
 func (s *Store) takeOver(writer owners.Owner, id string) (Key, error) {
@@ -148,13 +151,13 @@ func (s *Store) delete(writer owners.Owner, id string) error {
 	return nil
 }
 
-func (s *Store) OwnedBy(owner owners.Owner) []Key {
-	return slices.DeleteFunc(s.Keys(), func(k Key) bool { return k.Owner != owner })
-}
-
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.renameOwner(from, to)
+}
+
+func (s *Store) renameOwner(from, to owners.Owner) {
 	for _, k := range s.byID {
 		if k.Owner == from {
 			k.Owner = to

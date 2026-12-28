@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // Network is a network as it was written.
@@ -96,6 +97,7 @@ type Reader interface {
 
 // Store is safe for concurrent use. The objects it returns must not be changed.
 type Store struct {
+	checkPolicy func(id string) error
 	// changing lets one change at a time make the next state. It is apart from mu,
 	// because filtering asks for groups while it holds a lock of its own.
 	changing sync.Mutex
@@ -112,7 +114,9 @@ type state struct {
 	groups   objects.Collection[ClientGroup]
 }
 
-func NewStore() *Store { return &Store{} }
+// NewStore takes what refuses the ID of a filtering policy that does not exist. It can be
+// nil if no group will have a policy.
+func NewStore(checkPolicy func(id string) error) *Store { return &Store{checkPolicy: checkPolicy} }
 
 func (s *Store) read() state {
 	s.mu.RLock()
@@ -205,7 +209,7 @@ func (s *Store) Snapshot() Snapshot {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	var restored state
 	if restored.networks, err = objects.Collect(snapshot.Networks); err != nil {
 		return nil, err

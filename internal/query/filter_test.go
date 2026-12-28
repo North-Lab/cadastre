@@ -9,6 +9,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
@@ -29,13 +30,13 @@ func (c chain) Answer(q wire.Query) wire.Response {
 
 func filterWith(t *testing.T, policy filtering.Policy) *filtering.Store {
 	t.Helper()
-	store := filtering.NewStore(networks.NewStore())
+	store := filtering.NewStore(networks.NewStore(nil))
 	policy.ID, policy.Name = "p", "p"
 	for _, change := range []filtering.Change{
 		{Operation: filtering.CreatePolicy, Policy: &policy},
 		{Operation: filtering.CreateDefaultPolicy, DefaultPolicy: &filtering.DefaultPolicy{PolicyID: "p"}},
 	} {
-		if _, err := store.Apply(owners.Owner{}, change); err != nil {
+		if _, err := store.Apply(replicated.By(owners.Owner{}), change); err != nil {
 			t.Fatal(err)
 		}
 	}

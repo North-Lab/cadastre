@@ -13,6 +13,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/query"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/special"
 	"github.com/North-Lab/cadastre/internal/wire"
@@ -38,7 +39,7 @@ func handlers(t testing.TB) wire.Handlers {
 		if err := change.Check(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := local.Apply(owners.Owner{}, change); err != nil {
+		if _, err := local.Apply(replicated.By(owners.Owner{}), change); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -70,12 +71,12 @@ func handlers(t testing.TB) wire.Handlers {
 	add("home.example", "large.home.example", "TXT", wire.FormatText(string(make([]byte, 3000))))
 	add("over.example", "www.over.example", "A", "192.0.2.9")
 
-	filter := filtering.NewStore(networks.NewStore())
+	filter := filtering.NewStore(networks.NewStore(nil))
 	for _, change := range []filtering.Change{
 		{Operation: filtering.CreatePolicy, Policy: &filtering.Policy{ID: "p", Name: "p", Block: []string{"bad.example"}, BlockedAnswer: filtering.ZeroAddress}},
 		{Operation: filtering.CreateDefaultPolicy, DefaultPolicy: &filtering.DefaultPolicy{PolicyID: "p"}},
 	} {
-		if _, err := filter.Apply(owners.Owner{}, change); err != nil {
+		if _, err := filter.Apply(replicated.By(owners.Owner{}), change); err != nil {
 			t.Fatal(err)
 		}
 	}

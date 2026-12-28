@@ -11,6 +11,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -132,7 +133,8 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new form of address.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Change{}, errors.New(err.Error())
@@ -250,27 +252,6 @@ func (s *Store) deleteUpstream(writer owners.Owner, id string) error {
 	}
 	s.setUpstreams(changed)
 	return nil
-}
-
-// Owned is the part of the settings that one owner has.
-type Owned struct {
-	Upstreams       []Upstream
-	ForwardingRules []ForwardingRule
-	// Singletons are the IDs of settings that there is only one of.
-	Singletons []string
-}
-
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) Owned {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	owned := Owned{Upstreams: s.upstreams.OwnedBy(owner), ForwardingRules: s.rules.OwnedBy(owner)}
-	for _, one := range s.singletons() {
-		if one.isOwnedBy(owner) {
-			owned.Singletons = append(owned.Singletons, one.objectID())
-		}
-	}
-	return owned
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {
