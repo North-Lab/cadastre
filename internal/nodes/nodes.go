@@ -213,7 +213,11 @@ func (s *Store) PrepareRestore(snapshot Snapshot, others replicated.Others) (rep
 	if err := snapshot.check(); err != nil {
 		return nil, err
 	}
-	format := cmp.Or(replicated.Other[Format](others, FormatName), First)
+	format, err := replicated.Other[Format](others, FormatName)
+	if err != nil {
+		return nil, fmt.Errorf("the nodes: %w", err)
+	}
+	format = cmp.Or(format, First)
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()

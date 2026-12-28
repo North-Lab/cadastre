@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -178,7 +177,7 @@ func (s *replicatedState) ownedBy(owner owners.Owner) (owned []audit.Object) {
 func (s *replicatedState) held(object audit.Object) (held, error) {
 	i := slices.IndexFunc(s.stores, func(store namedStore) bool { return slices.Contains(store.kinds, object.Kind) })
 	if i < 0 {
-		return held{}, fmt.Errorf("the audit history does not know the kind of object %q", object.Kind)
+		return held{}, replicated.UnknownKind(object)
 	}
 	found, err := s.stores[i].Held(object)
 	if err != nil {

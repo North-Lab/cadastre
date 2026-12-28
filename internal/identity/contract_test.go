@@ -12,7 +12,7 @@ import (
 func TestOwnedObjects(t *testing.T) {
 	t.Parallel()
 	groups := map[bool]string{false: "a", true: "b"}
-	replicatedtest.Run(t, func() replicated.Store { return replicated.Untyped(identity.NewStore()) },
+	replicatedtest.Run(t, func() replicatedtest.Subject { return replicatedtest.Of(identity.NewStore(), nil) },
 		replicatedtest.Unowned(audit.Session),
 		replicatedtest.Owned[identity.Operation]{
 			Kind: audit.IdentityProvider, Create: identity.CreateProvider, Replace: identity.ReplaceProvider, TakeOver: identity.TakeOverProvider, Delete: identity.DeleteProvider,

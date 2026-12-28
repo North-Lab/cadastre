@@ -8,6 +8,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "identity"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind { return []audit.Kind{audit.IdentityProvider, audit.Session} }
@@ -48,14 +51,18 @@ func (s *Store) Touches(change Change, at time.Time) (replicated.Touched, error)
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
-	if object.Kind == audit.Session {
+	switch object.Kind {
+	case audit.Session:
 		session, err := s.Session(object.ID)
 		return replicated.Held{Name: session.Identity().Name, Value: sessionValue{session.Subject, session.ExpiresAt}, Secret: session.Hash}, err
+	case audit.IdentityProvider:
+		provider, err := s.Provider()
+		return replicated.Held{Value: providerValue{
+			object.ID, provider, append([]string{}, provider.AdminGroups...), append([]string{}, provider.ReadOnlyGroups...),
+		}}, err
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
-	provider, err := s.Provider()
-	return replicated.Held{Value: providerValue{
-		object.ID, provider, append([]string{}, provider.AdminGroups...), append([]string{}, provider.ReadOnlyGroups...),
-	}}, err
 }
 
 // providerValue always has both lists of groups.

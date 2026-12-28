@@ -14,6 +14,9 @@ import (
 // nodes so that any version finds it.
 const FormatName = "format"
 
+// Name is the name of this store.
+const Name = "nodes"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind {
@@ -74,8 +77,10 @@ func (s *Store) Held(object audit.Object) (replicated.Held, error) {
 			return replicated.Held{}, problem.New(problem.NotFound, "", "the cluster has no certificate authority yet")
 		}
 		return replicated.Held{Value: authorityValue{object.ID, Fingerprint(authority.Certificate)}, Secret: authority.SealedKey}, nil
-	default:
+	case audit.Format:
 		return replicated.Held{Value: formatValue{object.ID, s.Format()}}, nil
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
 }
 

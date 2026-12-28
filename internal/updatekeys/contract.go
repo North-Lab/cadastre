@@ -8,6 +8,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "update_keys"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind { return []audit.Kind{audit.UpdateKey} }
@@ -35,6 +38,9 @@ func (s *Store) Touches(change Change, _ time.Time) (replicated.Touched, error) 
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
+	if object.Kind != audit.UpdateKey {
+		return replicated.Held{}, replicated.UnknownKind(object)
+	}
 	key, err := s.Key(object.ID)
 	secret := key.SealedSecret
 	key.SealedSecret = ""

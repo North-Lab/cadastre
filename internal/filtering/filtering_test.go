@@ -20,6 +20,9 @@ var (
 	other = owners.Owner{Kind: owners.APIToken, Name: "other"}
 )
 
+// noGroups is what a snapshot without client groups holds for others.
+var noGroups = replicated.Others{networks.Name: networks.Snapshot{}}
+
 // stores has the policies and the groups that they depend on.
 type stores struct {
 	*filtering.Store
@@ -231,7 +234,7 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 	t.Parallel()
 	s, restored := filled(t), newStores()
 	for _, snapshot := range []filtering.Snapshot{s.Snapshot(), {}} {
-		replace, err := restored.PrepareRestore(snapshot, nil)
+		replace, err := restored.PrepareRestore(snapshot, noGroups)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -244,35 +247,14 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 			t.Errorf("after restoring %+v, filtering is %v", snapshot, got)
 		}
 	}
-	withGroups := func(name string) any {
-		if name != networks.Name {
-			return nil
-		}
-		return s.groups.Snapshot()
-	}
+	withGroups := replicated.Others{networks.Name: s.groups.Snapshot()}
 	if _, err := restored.PrepareRestore(s.Snapshot(), withGroups); err != nil {
 		t.Error(err)
 	}
 	if _, err := restored.PrepareRestore(filtering.Snapshot{}, withGroups); err == nil {
 		t.Error("a snapshot whose client group has a missing policy was restored")
 	}
-}
-
-func TestOnlyTheOwnerChangesAnObjectUntilATakeover(t *testing.T) {
-	t.Parallel()
-	s := filled(t)
-	s.RenameOwner(tool, other)
-	for name, test := range map[string]struct{ change, takeover filtering.Change }{
-		"policy":  {policy(filtering.ReplacePolicy, filtering.Policy{ID: "p"}), policy(filtering.TakeOverPolicy, filtering.Policy{ID: "p"})},
-		"default": {defaultPolicy(filtering.ReplaceDefaultPolicy, "p"), filtering.Change{Operation: filtering.TakeOverDefaultPolicy}},
-	} {
-		var refused *problem.Problem
-		if _, err := s.Apply(replicated.By(tool), test.change); !errors.As(err, &refused) || refused.Type != problem.NotOwner || !strings.Contains(refused.Reason, `"other"`) {
-			t.Errorf("%s: changing another's gave %v", name, err)
-		}
-		if _, err := s.Apply(replicated.By(other), test.change); err != nil {
-			t.Errorf("%s: the renamed owner's change gave %v", name, err)
-		}
-		s.apply(t, test.takeover, test.change)
+	if _, err := restored.PrepareRestore(s.Snapshot(), nil); err == nil {
+		t.Error("policies were restored without a look at the client groups")
 	}
 }

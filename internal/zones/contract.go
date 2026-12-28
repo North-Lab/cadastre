@@ -9,6 +9,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "zones"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind { return []audit.Kind{audit.Zone, audit.RecordSet} }
@@ -47,13 +50,17 @@ func (s *Store) Touches(change Change, _ time.Time) (replicated.Touched, error) 
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
-	if object.Kind == audit.Zone {
+	switch object.Kind {
+	case audit.Zone:
 		zone, err := s.Zone(object.ID)
 		return replicated.Held{Name: zone.Name, Value: zoneValue{Zone: zone, Overlay: zone.Overlay}}, err
+	case audit.RecordSet:
+		set, err := s.RecordSet(object.ZoneID, object.ID)
+		_, held := set.RecordSet.Held()
+		return held, err
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
-	set, err := s.RecordSet(object.ZoneID, object.ID)
-	_, held := set.RecordSet.Held()
-	return held, err
 }
 
 // Held returns the record set as the audit history shows it.

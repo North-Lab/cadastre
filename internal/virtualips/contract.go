@@ -8,6 +8,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "virtual_ips"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind { return []audit.Kind{audit.VirtualIP} }
@@ -27,6 +30,9 @@ func (s *Store) Touches(change Change, _ time.Time) (replicated.Touched, error) 
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
+	if object.Kind != audit.VirtualIP {
+		return replicated.Held{}, replicated.UnknownKind(object)
+	}
 	virtualIP, err := s.VirtualIP(object.ID)
 	return replicated.Held{Name: virtualIP.Name, Value: virtualIPValue{
 		virtualIP, append([]string{}, virtualIP.NodeAddresses...), append([]string{}, virtualIP.PreferredNodes...),

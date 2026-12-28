@@ -124,10 +124,8 @@ func (s *Store) replace(writer owners.Owner, wanted Key) (Key, error) {
 	default:
 		parsed.SecretVersion++
 	}
-	before := existing.Identity()
 	*existing = parsed
-	s.renameOwner(before, existing.Identity())
-	return existing.Key, nil
+	return parsed.Key, nil
 }
 
 func (s *Store) takeOver(writer owners.Owner, id string) (Key, error) {
@@ -154,10 +152,6 @@ func (s *Store) delete(writer owners.Owner, id string) error {
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.renameOwner(from, to)
-}
-
-func (s *Store) renameOwner(from, to owners.Owner) {
 	for _, k := range s.byID {
 		if k.Owner == from {
 			k.Owner = to

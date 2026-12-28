@@ -195,7 +195,11 @@ func (s *Store) PrepareRestore(snapshot Snapshot, others replicated.Others) (rep
 	if err != nil {
 		return nil, fmt.Errorf("filtering: %w", err)
 	}
-	for _, g := range replicated.Other[networks.Snapshot](others, networks.Name).ClientGroups {
+	groups, err := replicated.Other[networks.Snapshot](others, networks.Name)
+	if err != nil {
+		return nil, fmt.Errorf("filtering: %w", err)
+	}
+	for _, g := range groups.ClientGroups {
 		if g.PolicyID != "" && rules[g.PolicyID] == nil {
 			return nil, fmt.Errorf("the client group %s has the filtering policy %q, which does not exist", g.ID, g.PolicyID)
 		}

@@ -24,7 +24,7 @@ func TestOwnedObjects(t *testing.T) {
 			},
 		}
 	}
-	replicatedtest.Run(t, func() replicated.Store { return replicated.Untyped(settings.NewStore()) },
+	replicatedtest.Run(t, func() replicatedtest.Subject { return replicatedtest.Of(settings.NewStore(), nil) },
 		replicatedtest.Owned[settings.Operation]{
 			Kind: audit.Upstream, Create: settings.CreateUpstream, Replace: settings.ReplaceUpstream, TakeOver: settings.TakeOverUpstream, Delete: settings.DeleteUpstream,
 			Change: func(operation settings.Operation, id string, second bool) replicated.Change {

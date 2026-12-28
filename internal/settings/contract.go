@@ -9,6 +9,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
+// Name is the name of this store.
+const Name = "settings"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind {
@@ -69,8 +72,10 @@ func (s *Store) Held(object audit.Object) (replicated.Held, error) {
 		return replicated.Held{Value: auditRetentionValue{object.ID, s.AuditRetention()}}, nil
 	case audit.QueryLog:
 		return replicated.Held{Value: queryLogValue{object.ID, s.QueryLog()}}, nil
-	default:
+	case audit.SnapshotSchedule:
 		return replicated.Held{Value: snapshotScheduleValue{object.ID, s.SnapshotSchedule()}}, nil
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
 }
 

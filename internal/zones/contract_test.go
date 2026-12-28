@@ -15,7 +15,7 @@ func TestOwnedObjects(t *testing.T) {
 		return zones.Change{Operation: operation, Zone: &zones.Zone{ID: id, Name: "home.example", Overlay: second, SOA: zones.SOA{PrimaryServer: "home.example", Mailbox: "nobody.invalid"}}}
 	}
 	addresses := map[bool]string{false: "192.0.2.1", true: "192.0.2.2"}
-	replicatedtest.Run(t, func() replicated.Store { return replicated.Untyped(zones.NewStore()) },
+	replicatedtest.Run(t, func() replicatedtest.Subject { return replicatedtest.Of(zones.NewStore(), nil) },
 		replicatedtest.Owned[zones.Operation]{
 			Kind: audit.Zone, Create: zones.CreateZone, Replace: zones.ReplaceZone, TakeOver: zones.TakeOverZone, Delete: zones.DeleteZone, Change: home,
 		},

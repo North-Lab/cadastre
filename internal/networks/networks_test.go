@@ -183,24 +183,11 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 	}
 }
 
-func TestOnlyTheOwnerChangesAnObjectUntilATakeover(t *testing.T) {
+func TestClientsGroupHasTheNewNameOfItsOwner(t *testing.T) {
 	t.Parallel()
 	store := filled(t)
 	store.RenameOwner(tool, other)
 	if got, _ := store.GroupOf(netip.MustParseAddr("10.0.0.1")); got.Owner != other {
 		t.Errorf("after a rename, the client's group belongs to %s", got.Owner)
-	}
-	for name, test := range map[string]struct{ change, takeover networks.Change }{
-		"network": {network(networks.ReplaceNetwork, "lan", "192.0.2.0/24"), network(networks.TakeOverNetwork, "lan", "")},
-		"group":   {group(networks.ReplaceClientGroup, networks.ClientGroup{ID: "g"}), group(networks.TakeOverClientGroup, networks.ClientGroup{ID: "g"})},
-	} {
-		var refused *problem.Problem
-		if _, err := store.Apply(replicated.By(tool), test.change); !errors.As(err, &refused) || refused.Type != problem.NotOwner || !strings.Contains(refused.Reason, `"other"`) {
-			t.Errorf("%s: changing another's gave %v", name, err)
-		}
-		if _, err := store.Apply(replicated.By(other), test.change); err != nil {
-			t.Errorf("%s: the renamed owner's change gave %v", name, err)
-		}
-		apply(t, store, test.takeover, test.change)
 	}
 }

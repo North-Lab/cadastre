@@ -12,7 +12,7 @@ import (
 func TestOwnedObjects(t *testing.T) {
 	t.Parallel()
 	ranges := map[bool]string{false: "192.0.2.0/24", true: "198.51.100.0/24"}
-	replicatedtest.Run(t, func() replicated.Store { return replicated.Untyped(networks.NewStore(nil)) },
+	replicatedtest.Run(t, func() replicatedtest.Subject { return replicatedtest.Of(networks.NewStore(nil), nil) },
 		replicatedtest.Owned[networks.Operation]{
 			Kind: audit.Network, Create: networks.CreateNetwork, Replace: networks.ReplaceNetwork, TakeOver: networks.TakeOverNetwork, Delete: networks.DeleteNetwork,
 			Change: func(operation networks.Operation, id string, second bool) replicated.Change {

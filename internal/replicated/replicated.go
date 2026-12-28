@@ -36,13 +36,16 @@ func By(writer owners.Owner) Entry { return Entry{Writer: writer} }
 type Typed[C Change, R, S any] interface {
 	// Apply makes a change, or refuses it and changes nothing. A refusal is a
 	// *problem.Problem, and any other error means that this version cannot read the change.
+	// The Core calls RenameOwner only after it, so if an object that owns itself gets another
+	// name, Apply must rename the owner in its own store, or the writer gets the old one back.
 	Apply(from Entry, change C) (R, error)
 	// Touches finds what Apply can make different, before it does. An operation that the
 	// store does not know is an error, or it would be applied without an audit entry.
 	Touches(change C, at time.Time) (Touched, error)
 	// Kinds are the kinds of object that the store holds. No other store has them.
 	Kinds() []audit.Kind
-	// Held returns an object as the audit history shows it, or a problem.NotFound.
+	// Held returns an object as the audit history shows it, or a problem.NotFound. A kind
+	// that it does not know is an UnknownKind.
 	Held(object audit.Object) (Held, error)
 	// OwnedBy lists what RenameOwner would change, in the same order on every node.
 	OwnedBy(owner owners.Owner) []audit.Object
@@ -59,16 +62,23 @@ type Part[S any] interface {
 	PrepareRestore(saved S, others Others) (replace func(), err error)
 }
 
-// Others finds what the same snapshot holds for another store, by its name. It returns
-// nil for a name that it does not know. A nil Others knows none.
-type Others func(name string) any
+// Others has what the same snapshot holds for every part, by its name. It has a part that is
+// empty too.
+type Others map[string]any
 
-// Other is the part with that name, which is empty if there is none.
-func Other[S any](others Others, name string) (part S) {
-	if others != nil {
-		part, _ = others(name).(S)
+// Other is the part with that name. One that is missing or has another type is a mistake in
+// how the stores are put together, and must not look like an empty one.
+func Other[S any](others Others, name string) (S, error) {
+	part, known := others[name]
+	if !known {
+		var none S
+		return none, fmt.Errorf("a snapshot has no part %q", name)
 	}
-	return part
+	own, err := as[S](part)
+	if err != nil {
+		return own, fmt.Errorf("the part %q of a snapshot: %w", name, err)
+	}
+	return own, nil
 }
 
 // Touched is what a change can make different.
@@ -76,8 +86,8 @@ type Touched struct {
 	// Objects begin with the one that the change names, and are in the same order on
 	// every node.
 	Objects []audit.Object
-	// Renamed is set if the change gives an owner another name. Every store then lets it
-	// keep what it owns.
+	// Renamed is set if the change gives an owner another name. The Core then calls
+	// RenameOwner of every store, so that it keeps what it owns.
 	Renamed *Renamed
 }
 
@@ -99,7 +109,12 @@ func UnknownOperation(change Change) error {
 	return fmt.Errorf("the audit history does not know what the change %q touches", change.Action())
 }
 
-// Store is a Typed store whose types the Core need not know.
+// UnknownKind is the error of Held for a kind that it does not know.
+func UnknownKind(object audit.Object) error {
+	return fmt.Errorf("the audit history does not know the kind of object %q", object.Kind)
+}
+
+// Store applies and reads the changes of a Typed store whose types the Core need not know.
 type Store interface {
 	Apply(from Entry, change Change) (any, error)
 	Touches(change Change, at time.Time) (Touched, error)
@@ -107,7 +122,6 @@ type Store interface {
 	Held(object audit.Object) (Held, error)
 	OwnedBy(owner owners.Owner) []audit.Object
 	RenameOwner(from, to owners.Owner)
-	Part[any]
 }
 
 type untyped[C Change, R, S any] struct{ Typed[C, R, S] }
@@ -131,20 +145,10 @@ func (u untyped[C, R, S]) Touches(change Change, at time.Time) (Touched, error) 
 	return u.Typed.Touches(own, at)
 }
 
-func (u untyped[C, R, S]) Snapshot() any { return u.Typed.Snapshot() }
-
-func (u untyped[C, R, S]) PrepareRestore(saved any, others Others) (replace func(), err error) {
-	own, err := as[S](saved)
-	if err != nil {
-		return nil, err
-	}
-	return u.Typed.PrepareRestore(own, others)
-}
-
 func as[T any](given any) (T, error) {
 	own, ok := given.(T)
 	if !ok {
-		return own, fmt.Errorf("the store got a %T instead of a %T", given, own)
+		return own, fmt.Errorf("got a %T instead of a %T", given, own)
 	}
 	return own, nil
 }

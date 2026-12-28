@@ -50,16 +50,11 @@ func (s *replicatedState) store(name string) (replicated.Store, error) {
 }
 
 func (s *replicatedState) othersIn(saved *snapshot) replicated.Others {
-	return func(name string) any {
-		if name == nodes.FormatName {
-			return saved.Format
-		}
-		i := slices.IndexFunc(s.parts, func(p part) bool { return p.name == name })
-		if i < 0 {
-			return nil
-		}
-		return s.parts[i].in(saved)
+	others := make(replicated.Others, len(s.parts))
+	for _, part := range s.parts {
+		others[part.name] = part.in(saved)
 	}
+	return others
 }
 
 // watchedNodes is the store of the nodes. The Core itself follows what that holds.
@@ -74,6 +69,22 @@ func (w watchedNodes) Apply(from replicated.Entry, change nodes.Change) (nodes.C
 		return w.state.startFormat(from, change)
 	}
 	return w.Store.Apply(from, change)
+}
+
+// formatInUse is the format of the nodes store, which stands apart from it in a snapshot.
+type formatInUse struct{ nodes *nodes.Store }
+
+// Snapshot has nothing for the first format, which a snapshot leaves out.
+func (f formatInUse) Snapshot() nodes.Format {
+	if inUse := f.nodes.Format(); inUse != nodes.First {
+		return inUse
+	}
+	return nodes.Format{}
+}
+
+// PrepareRestore leaves it to the nodes store, which replaces its format and its nodes at once.
+func (formatInUse) PrepareRestore(nodes.Format, replicated.Others) (replace func(), err error) {
+	return func() {}, nil
 }
 
 // auditHistory is only a part of a snapshot, because no change of the log is for it: the

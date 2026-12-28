@@ -13,7 +13,7 @@ import (
 func TestOwnedObjects(t *testing.T) {
 	t.Parallel()
 	allowed := map[bool]string{false: "a.example", true: "b.example"}
-	replicatedtest.Run(t, func() replicated.Store { return replicated.Untyped(updatekeys.NewStore()) },
+	replicatedtest.Run(t, func() replicatedtest.Subject { return replicatedtest.Of(updatekeys.NewStore(), nil) },
 		replicatedtest.Owned[updatekeys.Operation]{
 			Kind: audit.UpdateKey, Create: updatekeys.CreateKey, Replace: updatekeys.ReplaceKey, TakeOver: updatekeys.TakeOverKey, Delete: updatekeys.DeleteKey,
 			Change: func(operation updatekeys.Operation, id string, second bool) replicated.Change {

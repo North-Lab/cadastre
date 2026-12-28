@@ -8,6 +8,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "api_tokens"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind { return []audit.Kind{audit.APIToken} }
@@ -33,6 +36,9 @@ func (s *Store) Touches(change Change, _ time.Time) (replicated.Touched, error) 
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
+	if object.Kind != audit.APIToken {
+		return replicated.Held{}, replicated.UnknownKind(object)
+	}
 	token, err := s.Token(object.ID)
 	secret := token.Hash
 	token.Hash = ""

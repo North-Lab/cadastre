@@ -8,6 +8,9 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Name is the name of this store.
+const Name = "filtering"
+
 func (c Change) Action() string { return string(c.Operation) }
 
 func (s *Store) Kinds() []audit.Kind {
@@ -50,9 +53,11 @@ func (s *Store) Held(object audit.Object) (replicated.Held, error) {
 	case audit.Blocklist:
 		list, err := s.Blocklist(object.ID)
 		return replicated.Held{Name: list.Name, Value: list}, err
-	default:
+	case audit.DefaultFilteringPolicy:
 		fallback := s.DefaultPolicy()
 		return replicated.Held{Value: defaultPolicyValue{object.ID, fallback.PolicyID, fallback.Owner}}, nil
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
 }
 

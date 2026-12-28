@@ -134,11 +134,11 @@ func TestURLsOfEveryFormAreAccepted(t *testing.T) {
 	}
 }
 
-func TestSnapshotRestoresBlocklistsAndTheirOwners(t *testing.T) {
+func TestSnapshotRestoresBlocklists(t *testing.T) {
 	t.Parallel()
 	s, restored := withLists(t), newStores()
 	_, changed := restored.Subscriptions()
-	replace, err := restored.PrepareRestore(s.Snapshot(), nil)
+	replace, err := restored.PrepareRestore(s.Snapshot(), noGroups)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,18 +151,9 @@ func TestSnapshotRestoresBlocklistsAndTheirOwners(t *testing.T) {
 	default:
 		t.Error("nothing told of the restored blocklists")
 	}
-	restored.RenameOwner(tool, other)
-	change := blocklist(filtering.ReplaceBlocklist, "m", "https://lists.example/other")
-	if _, err := restored.Apply(replicated.By(tool), change); err == nil {
-		t.Error("someone else changed a blocklist")
-	}
-	if _, err := restored.Apply(replicated.By(other), change); err != nil {
-		t.Error(err)
-	}
-	restored.apply(t, blocklist(filtering.TakeOverBlocklist, "m", ""), change)
 	missing := s.Snapshot()
 	missing.Blocklists = nil
-	if _, err := restored.PrepareRestore(missing, nil); err == nil {
+	if _, err := restored.PrepareRestore(missing, noGroups); err == nil {
 		t.Error("a snapshot whose policy has a missing blocklist was restored")
 	}
 }

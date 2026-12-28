@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -17,10 +18,34 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
+// Subject is a new store to test.
+type Subject struct {
+	replicated.Store
+	save func() any
+	// restore reads a part as a node does, from JSON.
+	restore func(encoded []byte) (replace func(), err error)
+}
+
+// Of takes the other parts of a snapshot that the store needs to restore its own, and nil
+// if it needs none.
+func Of[C replicated.Change, R, S any](store replicated.Typed[C, R, S], others replicated.Others) Subject {
+	return Subject{
+		Store: replicated.Untyped(store),
+		save:  func() any { return store.Snapshot() },
+		restore: func(encoded []byte) (func(), error) {
+			var saved S
+			if err := json.Unmarshal(encoded, &saved); err != nil {
+				return nil, err
+			}
+			return store.PrepareRestore(saved, others)
+		},
+	}
+}
+
 // Case is an Owned or an Unowned.
 type Case interface {
 	kind() audit.Kind
-	run(t *testing.T, newStore func() replicated.Store)
+	run(t *testing.T, newStore func() Subject)
 }
 
 // Owned says how to change an object of one kind.
@@ -42,21 +67,32 @@ type Owned[O ~string] struct {
 	// CreatedOnce says that nobody can repeat a creation, because it could not tell the
 	// writer what a creation has to.
 	CreatedOnce bool
+	// Named is set for a kind whose objects make changes to their own kind, and so can own
+	// themselves. It makes a creation or a replacement, and says which owner the object
+	// with that name is.
+	Named func(operation O, id, name string) (replicated.Change, owners.Owner)
 }
 
 // Unowned names a kind of the store whose objects have no owner.
 type Unowned audit.Kind
 
-func (u Unowned) kind() audit.Kind                             { return audit.Kind(u) }
-func (Unowned) run(*testing.T, func() replicated.Store)        {}
-func (o Owned[O]) kind() audit.Kind                            { return o.Kind }
-func (o Owned[O]) run(t *testing.T, n func() replicated.Store) { runOwned(t, o, n) }
+func (u Unowned) kind() audit.Kind                    { return audit.Kind(u) }
+func (Unowned) run(*testing.T, func() Subject)        {}
+func (o Owned[O]) kind() audit.Kind                   { return o.Kind }
+func (o Owned[O]) run(t *testing.T, n func() Subject) { runOwned(t, o, n) }
 
 // Run fails if the store has a kind that is in no case.
-func Run(t *testing.T, newStore func() replicated.Store, cases ...Case) {
+func Run(t *testing.T, newStore func() Subject, cases ...Case) {
 	t.Helper()
-	known := newStore().Kinds()
+	empty := newStore()
+	if held, err := empty.Held(audit.Object{Kind: "unknown", ID: "unknown"}); err == nil || errors.As(err, new(*problem.Problem)) {
+		t.Errorf("an object of an unknown kind is %+v, %v", held, err)
+	}
+	known := empty.Kinds()
 	for _, kind := range known {
+		if _, err := empty.Held(audit.Object{Kind: kind, ID: string(kind)}); err != nil && !isRefusal(err, problem.NotFound) {
+			t.Errorf("the store cannot read its own kind %s: %v", kind, err)
+		}
 		if !slices.ContainsFunc(cases, func(c Case) bool { return c.kind() == kind }) {
 			t.Errorf("no case is about the kind %s", kind)
 		}
@@ -85,20 +121,24 @@ var (
 type tester[O ~string] struct {
 	*testing.T
 	Owned[O]
-	replicated.Store
-	newStore func() replicated.Store
+	Subject
+	newStore func() Subject
 	id       string
 }
 
-func runOwned[O ~string](t *testing.T, kind Owned[O], newStore func() replicated.Store) {
-	for name, test := range map[string]func(tester[O]){
+func runOwned[O ~string](t *testing.T, kind Owned[O], newStore func() Subject) {
+	tests := map[string]func(tester[O]){
 		"a repeated creation":     tester[O].repeatedCreation,
 		"another writer":          tester[O].anotherWriter,
 		"a takeover":              tester[O].takeover,
 		"a new name of the owner": tester[O].newName,
 		"what an owner owns":      tester[O].owned,
-		"a restore":               tester[O].restore,
-	} {
+		"a restore":               tester[O].restored,
+	}
+	if kind.Named != nil {
+		tests["an owner of itself"] = tester[O].ownerOfItself
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := tester[O]{t, kind, newStore(), newStore, "first"}
@@ -140,15 +180,20 @@ func (s tester[O]) must(writer owners.Owner, change replicated.Change) string {
 	return applied
 }
 
-// refused fails unless the change gives a refusal and leaves everything as it was.
-func (s tester[O]) refused(writer owners.Owner, change replicated.Change) error {
+func isRefusal(err error, kind problem.Kind) bool {
+	refusal, ok := errors.AsType[*problem.Problem](err)
+	return ok && refusal.Kind == kind
+}
+
+// refused fails unless the change gives this kind of refusal and leaves everything as it was.
+func (s tester[O]) refused(kind problem.Kind, writer owners.Owner, change replicated.Change) error {
 	s.Helper()
-	before := s.encode(s.Snapshot())
+	before := s.snapshot()
 	_, err := s.apply(writer, change)
-	if !errors.As(err, new(*problem.Problem)) {
-		s.Fatalf("%s by %s gives %v, want a refusal", change.Action(), writer, err)
+	if !isRefusal(err, kind) {
+		s.Fatalf("%s by %s gives %#v, want a refusal of the kind %d", change.Action(), writer, err, kind)
 	}
-	if after := s.encode(s.Snapshot()); after != before {
+	if after := s.snapshot(); after != before {
 		s.Errorf("%s by %s was refused, and left\n%s\nand not\n%s", change.Action(), writer, after, before)
 	}
 	return err
@@ -172,7 +217,7 @@ func (s tester[O]) belongsTo(want owners.Owner) {
 		}
 		s.owns(writer)
 		for _, operation := range []O{s.Replace, s.Delete} {
-			err := s.refused(writer, s.Change(operation, s.id, true))
+			err := s.refused(problem.Conflict, writer, s.Change(operation, s.id, true))
 			if refusal, ok := errors.AsType[*owners.RefusedError](err); !ok || !refusal.Refusal.Equal(owners.Refusal{Type: problem.NotOwner, Owners: []owners.Owner{want}}) {
 				s.Errorf("%s by %s gives %v, want a refusal that names %s", operation, writer, err, want)
 			}
@@ -185,6 +230,27 @@ func (s tester[O]) owns(writer owners.Owner, want ...audit.Object) {
 	if got := s.OwnedBy(writer); !slices.Equal(got, want) {
 		s.Errorf("%s owns %+v, want %+v", writer, got, want)
 	}
+}
+
+func (s tester[O]) snapshot() string {
+	s.Helper()
+	return s.encode(s.save())
+}
+
+// withoutOwner is all that the audit history can tell of the object, except its owner.
+func (s tester[O]) withoutOwner() string {
+	s.Helper()
+	held, err := s.Held(s.object())
+	if err != nil {
+		s.Fatal(err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(s.encode(held.Value)), &value); err != nil {
+		s.Fatal(err)
+	}
+	delete(value, "owner")
+	held.Value = value
+	return s.encode(held)
 }
 
 func (s tester[O]) encode(value any) string {
@@ -200,36 +266,40 @@ func (s tester[O]) repeatedCreation() {
 	created := s.must(owner, s.Change(s.Create, s.id, false))
 	again := s.Change(s.Create, "second", false)
 	if s.CreatedOnce {
-		s.refused(owner, again)
+		s.refused(problem.Conflict, owner, again)
 	} else {
-		before := s.encode(s.Snapshot())
+		before := s.snapshot()
 		if applied := s.must(owner, again); applied != created {
 			s.Errorf("the repeated creation gives %s, want %s", applied, created)
 		}
-		if after := s.encode(s.Snapshot()); after != before {
+		if after := s.snapshot(); after != before {
 			s.Errorf("the repeated creation left\n%s\nand not\n%s", after, before)
 		}
 	}
-	s.refused(owner, s.Change(s.Create, "second", true))
+	s.refused(problem.Conflict, owner, s.Change(s.Create, "second", true))
 	s.belongsTo(owner)
 }
 
 func (s tester[O]) anotherWriter() {
 	s.must(owner, s.Change(s.Create, s.id, false))
 	s.belongsTo(owner)
-	s.refused(other, s.Change(s.Create, "second", false))
-	before := s.encode(s.Snapshot())
+	s.refused(problem.Conflict, other, s.Change(s.Create, "second", false))
+	before := s.snapshot()
 	s.must(owner, s.Change(s.Replace, s.id, true))
-	if s.encode(s.Snapshot()) == before {
+	if s.snapshot() == before {
 		s.Error("the owner's replacement changed nothing")
 	}
 	s.belongsTo(owner)
 }
 
 func (s tester[O]) takeover() {
-	s.refused(other, s.Change(s.TakeOver, s.id, false))
+	s.refused(problem.NotFound, other, s.Change(s.TakeOver, s.id, true))
 	s.must(owner, s.Change(s.Create, s.id, false))
-	s.must(other, s.Change(s.TakeOver, s.id, false))
+	before := s.withoutOwner()
+	s.must(other, s.Change(s.TakeOver, s.id, true))
+	if after := s.withoutOwner(); after != before {
+		s.Errorf("the takeover changed more than the owner, to\n%s\nfrom\n%s", after, before)
+	}
 	s.belongsTo(other)
 	s.must(other, s.Change(s.Replace, s.id, true))
 	s.belongsTo(other)
@@ -237,9 +307,9 @@ func (s tester[O]) takeover() {
 
 func (s tester[O]) newName() {
 	s.must(owner, s.Change(s.Create, s.id, false))
-	before := s.encode(s.Snapshot())
+	before := s.snapshot()
 	s.RenameOwner(other, renamed)
-	if after := s.encode(s.Snapshot()); after != before {
+	if after := s.snapshot(); after != before {
 		s.Errorf("a new name of someone else left\n%s\nand not\n%s", after, before)
 	}
 	s.RenameOwner(owner, renamed)
@@ -261,23 +331,41 @@ func (s tester[O]) owned() {
 		}
 		return
 	}
-	if refusal, ok := errors.AsType[*problem.Problem](err); !ok || refusal.Kind != problem.NotFound {
+	if !isRefusal(err, problem.NotFound) {
 		s.Errorf("the deleted object is %+v, %v", held, err)
 	}
 }
 
-func (s tester[O]) restore() {
+func (s tester[O]) restored() {
 	s.must(owner, s.Change(s.Create, s.id, false))
 	restored := s
-	restored.Store = s.newStore()
-	replace, err := restored.PrepareRestore(s.Snapshot(), nil)
+	restored.Subject = s.newStore()
+	replace, err := restored.restore([]byte(s.snapshot()))
 	if err != nil {
 		s.Fatal(err)
 	}
 	restored.owns(owner)
 	replace()
-	if got, want := s.encode(restored.Snapshot()), s.encode(s.Snapshot()); got != want {
-		s.Errorf("restored\n%s\nand not\n%s", got, want)
+	// Their JSON would be the same without a field that it cannot hold.
+	if got, want := restored.save(), s.save(); !reflect.DeepEqual(got, want) {
+		s.Errorf("restored\n%+v\nand not\n%+v", got, want)
 	}
 	restored.belongsTo(owner)
+}
+
+func (s tester[O]) ownerOfItself() {
+	create, before := s.Named(s.Create, s.id, "before")
+	s.must(before, create)
+	rename, after := s.Named(s.Replace, s.id, "after")
+	touched, err := s.Touches(rename, at)
+	if want := (replicated.Renamed{From: before, To: after}); err != nil || touched.Renamed == nil || *touched.Renamed != want {
+		s.Fatalf("a new name touches %+v, %v, want %+v", touched, err, want)
+	}
+	given := s.must(before, rename)
+	s.RenameOwner(before, after)
+	s.owns(before)
+	s.owns(after, s.object())
+	if again := s.must(after, rename); given != again {
+		s.Errorf("the writer of the new name gets\n%s\nand not\n%s", given, again)
+	}
 }

@@ -74,15 +74,16 @@ func newReplicatedState(stream *events.Stream, log *slog.Logger) *replicatedStat
 		tokens: tokens.NewStore(), updateKeys: updatekeys.NewStore(), identity: identity.NewStore(), nodes: nodes.NewStore(), virtualIPs: virtualips.NewStore(), audit: audit.NewStore(),
 		events: &unpublished{stream: stream}, log: log, progress: newProgress(), newest: formats.Newest,
 	}
-	addStore(s, "zones", s.zones, func(of *snapshot) *zones.Snapshot { return &of.Zones })
-	addStore(s, "settings", s.settings, func(of *snapshot) *settings.Snapshot { return &of.Settings })
+	addStore(s, zones.Name, s.zones, func(of *snapshot) *zones.Snapshot { return &of.Zones })
+	addStore(s, settings.Name, s.settings, func(of *snapshot) *settings.Snapshot { return &of.Settings })
 	addStore(s, networks.Name, s.networks, func(of *snapshot) *networks.Snapshot { return &of.Networks })
-	addStore(s, "filtering", s.filtering, func(of *snapshot) *filtering.Snapshot { return &of.Filtering })
-	addStore(s, "api_tokens", s.tokens, func(of *snapshot) *tokens.Snapshot { return &of.Tokens })
-	addStore(s, "update_keys", s.updateKeys, func(of *snapshot) *updatekeys.Snapshot { return &of.UpdateKeys })
-	addStore(s, "identity", s.identity, func(of *snapshot) *identity.Snapshot { return &of.Identity })
-	addStore(s, "nodes", watchedNodes{s.nodes, s}, func(of *snapshot) *nodes.Snapshot { return &of.Nodes })
-	addStore(s, "virtual_ips", s.virtualIPs, func(of *snapshot) *virtualips.Snapshot { return &of.VirtualIPs })
+	addStore(s, filtering.Name, s.filtering, func(of *snapshot) *filtering.Snapshot { return &of.Filtering })
+	addStore(s, tokens.Name, s.tokens, func(of *snapshot) *tokens.Snapshot { return &of.Tokens })
+	addStore(s, updatekeys.Name, s.updateKeys, func(of *snapshot) *updatekeys.Snapshot { return &of.UpdateKeys })
+	addStore(s, identity.Name, s.identity, func(of *snapshot) *identity.Snapshot { return &of.Identity })
+	addStore(s, nodes.Name, watchedNodes{s.nodes, s}, func(of *snapshot) *nodes.Snapshot { return &of.Nodes })
+	addStore(s, virtualips.Name, s.virtualIPs, func(of *snapshot) *virtualips.Snapshot { return &of.VirtualIPs })
+	addPart(s, nodes.FormatName, formatInUse{s.nodes}, func(of *snapshot) *nodes.Format { return &of.Format })
 	addPart(s, "audit_history", auditHistory{s.audit}, func(of *snapshot) *audit.Snapshot { return &of.Audit })
 	return s
 }
@@ -123,25 +124,25 @@ type logEntry struct {
 func (e logEntry) change() (store string, change replicated.Change, err error) {
 	switch {
 	case e.Zones != nil:
-		return "zones", *e.Zones, nil
+		return zones.Name, *e.Zones, nil
 	case e.Settings != nil:
-		return "settings", *e.Settings, nil
+		return settings.Name, *e.Settings, nil
 	case e.Networks != nil:
 		return networks.Name, *e.Networks, nil
 	case e.Filtering != nil:
-		return "filtering", *e.Filtering, nil
+		return filtering.Name, *e.Filtering, nil
 	case e.Tokens != nil:
-		return "api_tokens", *e.Tokens, nil
+		return tokens.Name, *e.Tokens, nil
 	case e.UpdateKeys != nil:
-		return "update_keys", *e.UpdateKeys, nil
+		return updatekeys.Name, *e.UpdateKeys, nil
 	case e.Update != nil:
 		return "", *e.Update, nil
 	case e.Identity != nil:
-		return "identity", *e.Identity, nil
+		return identity.Name, *e.Identity, nil
 	case e.Nodes != nil:
-		return "nodes", *e.Nodes, nil
+		return nodes.Name, *e.Nodes, nil
 	case e.VirtualIPs != nil:
-		return "virtual_ips", *e.VirtualIPs, nil
+		return virtualips.Name, *e.VirtualIPs, nil
 	case e.Login != nil:
 		return "", *e.Login, nil
 	default:
@@ -294,9 +295,6 @@ func (s *replicatedState) Snapshot() (raft.FSMSnapshot, error) {
 }
 
 func (s *replicatedState) current() (now snapshot) {
-	if inUse := s.nodes.Format(); inUse != nodes.First {
-		now.Format = inUse
-	}
 	for _, part := range s.parts {
 		part.save(&now)
 	}
@@ -341,10 +339,11 @@ func (s *replicatedState) restore(from io.ReadCloser) error {
 	saved.Format = format
 	// Nothing is replaced until every store can read its part, or the node would
 	// hold a state that was never committed.
+	others := s.othersIn(&saved)
 	replace := make([]func(), len(s.parts))
 	failed := make([]error, len(s.parts))
 	for i, part := range s.parts {
-		replace[i], failed[i] = part.prepareRestore(&saved, s.othersIn(&saved))
+		replace[i], failed[i] = part.prepareRestore(&saved, others)
 	}
 	if err := errors.Join(failed...); err != nil {
 		return err

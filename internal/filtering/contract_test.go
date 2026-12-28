@@ -5,6 +5,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/audit"
 	"github.com/North-Lab/cadastre/internal/filtering"
+	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/replicated/replicatedtest"
 )
@@ -15,9 +16,9 @@ func TestOwnedObjects(t *testing.T) {
 		return filtering.Change{Operation: operation, Policy: &filtering.Policy{ID: id, Name: name, Block: []string{block}, BlockedAnswer: filtering.NXDOMAIN}}
 	}
 	blocked := map[bool]string{false: "a.example", true: "b.example"}
-	replicatedtest.Run(t, func() replicated.Store {
+	replicatedtest.Run(t, func() replicatedtest.Subject {
 		_, policies := filtering.NewStores()
-		return replicated.Untyped(policies)
+		return replicatedtest.Of(policies, replicated.Others{networks.Name: networks.Snapshot{}})
 	},
 		replicatedtest.Owned[filtering.Operation]{
 			Kind: audit.FilteringPolicy, Create: filtering.CreatePolicy, Replace: filtering.ReplacePolicy, TakeOver: filtering.TakeOverPolicy, Delete: filtering.DeletePolicy,

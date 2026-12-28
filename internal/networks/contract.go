@@ -8,7 +8,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
-// Name is the name of this store, by which others find its part of a snapshot.
+// Name is the name of this store.
 const Name = "networks"
 
 func (c Change) Action() string { return string(c.Operation) }
@@ -36,14 +36,18 @@ func (s *Store) Touches(change Change, _ time.Time) (replicated.Touched, error) 
 }
 
 func (s *Store) Held(object audit.Object) (replicated.Held, error) {
-	if object.Kind == audit.Network {
+	switch object.Kind {
+	case audit.Network:
 		network, err := s.Network(object.ID)
 		return replicated.Held{Name: network.Name, Value: network}, err
+	case audit.ClientGroup:
+		group, err := s.ClientGroup(object.ID)
+		return replicated.Held{Name: group.Name, Value: clientGroupValue{
+			group, append([]string{}, group.NetworkIDs...), append([]string{}, group.AddressRanges...),
+		}}, err
+	default:
+		return replicated.Held{}, replicated.UnknownKind(object)
 	}
-	group, err := s.ClientGroup(object.ID)
-	return replicated.Held{Name: group.Name, Value: clientGroupValue{
-		group, append([]string{}, group.NetworkIDs...), append([]string{}, group.AddressRanges...),
-	}}, err
 }
 
 // clientGroupValue always has both lists.
