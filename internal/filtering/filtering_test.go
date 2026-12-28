@@ -11,6 +11,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/networks"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -19,6 +20,9 @@ var (
 	other = owners.Owner{Kind: owners.APIToken, Name: "other"}
 )
 
+// noGroups is what a snapshot without client groups holds for others.
+var noGroups = replicated.Others{networks.Name: networks.Snapshot{}}
+
 // stores has the policies and the groups that they depend on.
 type stores struct {
 	*filtering.Store
@@ -26,14 +30,14 @@ type stores struct {
 }
 
 func newStores() stores {
-	groups := networks.NewStore()
-	return stores{filtering.NewStore(groups), groups}
+	groups, policies := filtering.NewStores()
+	return stores{policies, groups}
 }
 
 func (s stores) apply(t *testing.T, changes ...filtering.Change) {
 	t.Helper()
 	for _, change := range changes {
-		if _, err := s.Apply(tool, change); err != nil {
+		if _, err := s.Apply(replicated.By(tool), change); err != nil {
 			t.Fatalf("%+v: %v", change, err)
 		}
 	}
@@ -41,7 +45,7 @@ func (s stores) apply(t *testing.T, changes ...filtering.Change) {
 
 func (s stores) setGroup(operation networks.Operation, g networks.ClientGroup) error {
 	g.Name = g.ID
-	_, err := s.groups.Apply(tool, networks.Change{Operation: operation, ClientGroup: &g}, s.CheckPolicy)
+	_, err := s.groups.Apply(replicated.By(tool), networks.Change{Operation: operation, ClientGroup: &g})
 	return err
 }
 
@@ -191,7 +195,7 @@ func TestInvalidChangesAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		before := s.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = s.Apply(tool, test.change)
+			_, err = s.Apply(replicated.By(tool), test.change)
 		}
 		requireRefusal(t, name, err, test.kind, test.field, test.reason)
 		if after := s.Snapshot(); !reflect.DeepEqual(after, before) {
@@ -205,10 +209,10 @@ func TestIdenticalPolicyOfAnotherOwnerIsAConflict(t *testing.T) {
 	s := filled(t)
 	same := blocksOwnID("p")
 	same.Policy.ID = "new"
-	if applied, err := s.Apply(tool, same); err != nil || applied.Policy.ID != "p" {
+	if applied, err := s.Apply(replicated.By(tool), same); err != nil || applied.Policy.ID != "p" {
 		t.Errorf("its owner's repeated creation gave %+v, %v", applied.Policy, err)
 	}
-	_, err := s.Apply(other, same)
+	_, err := s.Apply(replicated.By(other), same)
 	requireRefusal(t, "another's creation", err, problem.Conflict, "name", `belongs to the API token "tool"`)
 }
 
@@ -230,7 +234,7 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 	t.Parallel()
 	s, restored := filled(t), newStores()
 	for _, snapshot := range []filtering.Snapshot{s.Snapshot(), {}} {
-		replace, err := restored.PrepareRestore(snapshot, nil)
+		replace, err := restored.PrepareRestore(snapshot, noGroups)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,29 +247,14 @@ func TestSnapshotRestoresEverything(t *testing.T) {
 			t.Errorf("after restoring %+v, filtering is %v", snapshot, got)
 		}
 	}
-	if _, err := restored.PrepareRestore(s.Snapshot(), s.groups.ClientGroups()); err != nil {
+	withGroups := replicated.Others{networks.Name: s.groups.Snapshot()}
+	if _, err := restored.PrepareRestore(s.Snapshot(), withGroups); err != nil {
 		t.Error(err)
 	}
-	if _, err := restored.PrepareRestore(filtering.Snapshot{}, s.groups.ClientGroups()); err == nil {
+	if _, err := restored.PrepareRestore(filtering.Snapshot{}, withGroups); err == nil {
 		t.Error("a snapshot whose client group has a missing policy was restored")
 	}
-}
-
-func TestOnlyTheOwnerChangesAnObjectUntilATakeover(t *testing.T) {
-	t.Parallel()
-	s := filled(t)
-	s.RenameOwner(tool, other)
-	for name, test := range map[string]struct{ change, takeover filtering.Change }{
-		"policy":  {policy(filtering.ReplacePolicy, filtering.Policy{ID: "p"}), policy(filtering.TakeOverPolicy, filtering.Policy{ID: "p"})},
-		"default": {defaultPolicy(filtering.ReplaceDefaultPolicy, "p"), filtering.Change{Operation: filtering.TakeOverDefaultPolicy}},
-	} {
-		var refused *problem.Problem
-		if _, err := s.Apply(tool, test.change); !errors.As(err, &refused) || refused.Type != problem.NotOwner || !strings.Contains(refused.Reason, `"other"`) {
-			t.Errorf("%s: changing another's gave %v", name, err)
-		}
-		if _, err := s.Apply(other, test.change); err != nil {
-			t.Errorf("%s: the renamed owner's change gave %v", name, err)
-		}
-		s.apply(t, test.takeover, test.change)
+	if _, err := restored.PrepareRestore(s.Snapshot(), nil); err == nil {
+		t.Error("policies were restored without a look at the client groups")
 	}
 }

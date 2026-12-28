@@ -16,6 +16,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // valuePrefix lets secret scanners find a leaked session, so it cannot change.
@@ -160,10 +161,10 @@ func (s *Store) Snapshot() Snapshot {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored := NewStore()
 	if snapshot.Provider != nil {
-		if _, err := restored.Apply(snapshot.Provider.Owner, Change{Operation: CreateProvider, Provider: snapshot.Provider}); err != nil {
+		if _, err := restored.Apply(replicated.By(snapshot.Provider.Owner), Change{Operation: CreateProvider, Provider: snapshot.Provider}); err != nil {
 			return nil, fmt.Errorf("identity provider: %w", err)
 		}
 	}

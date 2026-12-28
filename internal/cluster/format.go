@@ -13,6 +13,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 var (
@@ -81,18 +82,18 @@ func (s *replicatedState) formatIn(content []byte) (nodes.Format, error) {
 }
 
 // startFormat stops the state if the format starts and this version cannot read it.
-func (s *replicatedState) startFormat(entry logEntry, term uint64) (any, error) {
+func (s *replicatedState) startFormat(from replicated.Entry, change nodes.Change) (nodes.Change, error) {
 	before := s.current()
-	applied, err := s.nodes.Apply(*entry.Nodes, term, entry.Time)
+	applied, err := s.nodes.Apply(from, change)
 	if err != nil {
 		return applied, err
 	}
 	started := s.nodes.Format()
 	if err := tooOldFor(started, s.newest); err != nil {
-		return nil, err
+		return nodes.Change{}, err
 	}
 	s.log.Info("the cluster uses a new format", "format", started.Number, "snapshot", started.Snapshot, "snapshot_node", started.NodeID)
-	s.reportFormat(&before, entry.Time)
+	s.reportFormat(&before, from.Time)
 	return applied, nil
 }
 

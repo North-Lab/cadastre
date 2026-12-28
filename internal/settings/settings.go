@@ -15,6 +15,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/addresses"
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -180,7 +181,7 @@ func (s *Store) Snapshot() Snapshot {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces every setting and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored := NewStore()
 	for _, u := range snapshot.Upstreams {
 		if err := u.Check(); err != nil {

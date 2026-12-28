@@ -7,6 +7,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/filtering"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -112,7 +113,7 @@ func TestInvalidChangesOfBlocklistsAreRefused(t *testing.T) {
 		before := s.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = s.Apply(tool, test.change)
+			_, err = s.Apply(replicated.By(tool), test.change)
 		}
 		requireRefusal(t, name, err, test.kind, test.field, test.reason)
 		if after := s.Snapshot(); !reflect.DeepEqual(after, before) {
@@ -133,11 +134,11 @@ func TestURLsOfEveryFormAreAccepted(t *testing.T) {
 	}
 }
 
-func TestSnapshotRestoresBlocklistsAndTheirOwners(t *testing.T) {
+func TestSnapshotRestoresBlocklists(t *testing.T) {
 	t.Parallel()
 	s, restored := withLists(t), newStores()
 	_, changed := restored.Subscriptions()
-	replace, err := restored.PrepareRestore(s.Snapshot(), nil)
+	replace, err := restored.PrepareRestore(s.Snapshot(), noGroups)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,18 +151,9 @@ func TestSnapshotRestoresBlocklistsAndTheirOwners(t *testing.T) {
 	default:
 		t.Error("nothing told of the restored blocklists")
 	}
-	restored.RenameOwner(tool, other)
-	change := blocklist(filtering.ReplaceBlocklist, "m", "https://lists.example/other")
-	if _, err := restored.Apply(tool, change); err == nil {
-		t.Error("someone else changed a blocklist")
-	}
-	if _, err := restored.Apply(other, change); err != nil {
-		t.Error(err)
-	}
-	restored.apply(t, blocklist(filtering.TakeOverBlocklist, "m", ""), change)
 	missing := s.Snapshot()
 	missing.Blocklists = nil
-	if _, err := restored.PrepareRestore(missing, nil); err == nil {
+	if _, err := restored.PrepareRestore(missing, noGroups); err == nil {
 		t.Error("a snapshot whose policy has a missing blocklist was restored")
 	}
 }

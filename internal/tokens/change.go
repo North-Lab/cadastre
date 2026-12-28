@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -13,6 +12,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 const maxNameLength = 100
@@ -121,7 +121,8 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new role.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Change{}, errors.New(err.Error())
@@ -184,7 +185,10 @@ func (s *Store) replace(writer owners.Owner, wanted Token) (Token, error) {
 	if err := s.checkNameIsFree(replaced); err != nil {
 		return Token{}, err
 	}
+	before := existing.Identity()
 	*existing = *replaced
+	// The token can own itself, and the writer gets it with its new owner.
+	s.renameOwner(before, existing.Identity())
 	return existing.Token, nil
 }
 
@@ -197,14 +201,13 @@ func (s *Store) takeOver(writer owners.Owner, id string) (Token, error) {
 	return existing.Token, nil
 }
 
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) []Token {
-	return slices.DeleteFunc(s.Tokens(), func(t Token) bool { return t.Owner != owner })
-}
-
 func (s *Store) RenameOwner(from, to owners.Owner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.renameOwner(from, to)
+}
+
+func (s *Store) renameOwner(from, to owners.Owner) {
 	for _, t := range s.byID {
 		if t.Owner == from {
 			t.Owner = to

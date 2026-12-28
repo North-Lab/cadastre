@@ -10,6 +10,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -18,7 +19,7 @@ var tool = owners.Owner{Kind: owners.APIToken, Name: "tool"}
 
 func apply(t *testing.T, store *settings.Store, change settings.Change) settings.Change {
 	t.Helper()
-	applied, err := store.Apply(tool, change)
+	applied, err := store.Apply(replicated.By(tool), change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestPlainUpstreamIsNotUsedBesideAnEncryptedOneUnlessItSaysSo(t *testing.T) 
 func TestChangeWithAnUnknownProtocolIsNotReadable(t *testing.T) {
 	t.Parallel()
 	store := settings.NewStore()
-	_, err := store.Apply(tool, encrypted(settings.CreateUpstream, "1", "1", func(u *settings.Upstream) { u.Protocol = "doq" }))
+	_, err := store.Apply(replicated.By(tool), encrypted(settings.CreateUpstream, "1", "1", func(u *settings.Upstream) { u.Protocol = "doq" }))
 	var refused *problem.Problem
 	if err == nil || errors.As(err, &refused) {
 		t.Errorf("got %v, want an error that is not a refusal", err)
@@ -216,7 +217,7 @@ func TestInvalidSettingsAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		before := store.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = store.Apply(tool, test.change)
+			_, err = store.Apply(replicated.By(tool), test.change)
 		}
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != test.kind || refused.Field != test.field || !strings.Contains(refused.Reason, test.reason) {
@@ -260,7 +261,7 @@ func TestCreationThatDiffersInOneSettingIsAConflict(t *testing.T) {
 		wanted := test.existing
 		wanted.ID = "2"
 		test.change(&wanted)
-		_, err := store.Apply(tool, settings.Change{Operation: settings.CreateUpstream, Upstream: &wanted})
+		_, err := store.Apply(replicated.By(tool), settings.Change{Operation: settings.CreateUpstream, Upstream: &wanted})
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != problem.Conflict || refused.Field != "name" {
 			t.Errorf("%s: got %v, want a conflict", name, err)
@@ -286,7 +287,7 @@ func TestStoreAlwaysGivesAProtocol(t *testing.T) {
 
 func restore(t *testing.T, store *settings.Store, snapshot settings.Snapshot) {
 	t.Helper()
-	replace, err := store.PrepareRestore(snapshot)
+	replace, err := store.PrepareRestore(snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +304,7 @@ func TestClientAccessIsCreatedOnlyWhileTheDefaultsApply(t *testing.T) {
 	for _, set := range []settings.Change{create("192.0.2.0/24"), allow(defaults...)} {
 		apply(t, store, set)
 		var refused *problem.Problem
-		if _, err := store.Apply(tool, create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+		if _, err := store.Apply(replicated.By(tool), create("192.0.2.0/24")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 			t.Errorf("after %+v: got %v, want a conflict", set.ClientAccess, err)
 		}
 		if got := store.ClientAccess(); !reflect.DeepEqual(got.AllowedRanges, set.ClientAccess.AllowedRanges) {

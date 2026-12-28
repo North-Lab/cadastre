@@ -14,6 +14,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -187,10 +188,10 @@ func (s *Store) Snapshot() Snapshot {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces every key and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot.Keys {
-		if _, err := restored.Apply(from.Owner, Change{Operation: CreateKey, Key: &from}); err != nil {
+		if _, err := restored.Apply(replicated.By(from.Owner), Change{Operation: CreateKey, Key: &from}); err != nil {
 			return nil, fmt.Errorf("update key %s: %w", from.ID, err)
 		}
 		restored.byID[from.ID].SecretVersion = from.SecretVersion

@@ -18,6 +18,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // AuthorityID is the ID of the certificate authority, because there is only one.
@@ -206,12 +207,17 @@ func (s *Store) Snapshot() Snapshot {
 	return Snapshot{roster, slices.Clone(s.tokens)}
 }
 
-// PrepareRestore reads a snapshot in this format and changes nothing. The function it
-// returns replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot, format Format) (replace func(), err error) {
+// PrepareRestore reads a snapshot and changes nothing. The function it returns replaces
+// everything and cannot fail. The Format is another part of the same snapshot.
+func (s *Store) PrepareRestore(snapshot Snapshot, others replicated.Others) (replace func(), err error) {
 	if err := snapshot.check(); err != nil {
 		return nil, err
 	}
+	format, err := replicated.Other[Format](others, FormatName)
+	if err != nil {
+		return nil, fmt.Errorf("the nodes: %w", err)
+	}
+	format = cmp.Or(format, First)
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()

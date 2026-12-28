@@ -68,7 +68,8 @@ func Restore(options RestoreOptions, from io.Reader) error {
 	if err := state.restore(io.NopCloser(from)); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
-	forgetNodes, err := state.nodes.PrepareRestore(nodes.Snapshot{}, formatOfNewCluster(state))
+	withFormat := snapshot{Format: formatOfNewCluster(state)}
+	forgetNodes, err := state.nodes.PrepareRestore(withFormat.Nodes, state.othersIn(&withFormat))
 	if err != nil {
 		return err
 	}

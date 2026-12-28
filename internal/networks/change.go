@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type Operation string
@@ -68,8 +69,9 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // change with its object as it is now stored: a repeated creation returns the
 // object that already exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the
-// change. checkPolicy refuses the ID of a filtering policy that does not exist.
-func (s *Store) Apply(writer owners.Owner, c Change, checkPolicy func(id string) error) (Change, error) {
+// change.
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Whoever wrote the change checked it, so this version cannot read it. Only
 		// the text, because wrapping a *problem.Problem would make this a refusal.
@@ -83,7 +85,7 @@ func (s *Store) Apply(writer owners.Owner, c Change, checkPolicy func(id string)
 		return Change{}, err
 	}
 	if applied.ClientGroup != nil && applied.ClientGroup.PolicyID != "" {
-		if err := checkPolicy(applied.ClientGroup.PolicyID); err != nil {
+		if err := s.checkPolicy(applied.ClientGroup.PolicyID); err != nil {
 			return Change{}, err
 		}
 	}
@@ -138,12 +140,6 @@ func (s *state) checkNetworkUnused(id string) error {
 		}
 	}
 	return nil
-}
-
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) ([]Network, []ClientGroup) {
-	held := s.read()
-	return held.networks.OwnedBy(owner), held.groups.OwnedBy(owner)
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

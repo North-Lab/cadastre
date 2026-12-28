@@ -94,7 +94,7 @@ func newFuzzedZones(t *testing.T) *fuzzedZones {
 
 func restoreInto(t *testing.T, store *zones.Store, snapshot zones.Snapshot) {
 	t.Helper()
-	replace, err := store.PrepareRestore(snapshot)
+	replace, err := store.PrepareRestore(snapshot, nil)
 	if err != nil {
 		t.Fatalf("the zones cannot be restored: %v", err)
 	}

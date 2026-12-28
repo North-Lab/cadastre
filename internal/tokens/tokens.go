@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/access"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 // valuePrefix lets secret scanners find a leaked token, so it cannot change.
@@ -120,10 +121,10 @@ func (s *Store) Snapshot() Snapshot {
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces every token and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored := NewStore()
 	for _, from := range snapshot {
-		if _, err := restored.Apply(from.Owner, Change{Operation: CreateToken, Token: &from}); err != nil {
+		if _, err := restored.Apply(replicated.By(from.Owner), Change{Operation: CreateToken, Token: &from}); err != nil {
 			return nil, fmt.Errorf("token %s: %w", from.ID, err)
 		}
 	}

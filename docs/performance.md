@@ -34,6 +34,14 @@ Measured on 2026-12-23, in a virtual machine with 2 CPUs (Intel Xeon 6975P-C) an
 - Changes replace the values of one record set again and again through the API. The benchmark fails if it cannot make as many as it says.
 - A start counts from starting the process until it has answered about a local and a blocked name. The files are likely to be in the page cache.
 
+## A change to a large zone
+
+A benchmark applies DNS updates to a zone with 1,000, 10,000 and 100,000 record sets, as every node does with an entry of the log. Each update gives one name another address. It is not a check, because its result depends on the machine:
+
+```sh
+go test ./internal/cluster -run '^$' -bench UpdateToALargeZone -count 6
+```
+
 ## Finding regressions
 
 The check `benchmark` runs on every change:

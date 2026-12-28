@@ -10,6 +10,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/virtualips"
 )
 
@@ -21,7 +22,7 @@ func lan() virtualips.VirtualIP {
 
 func create(t *testing.T, store *virtualips.Store, wanted virtualips.VirtualIP) error {
 	t.Helper()
-	_, err := store.Apply(joe, virtualips.Change{Operation: virtualips.Create, VirtualIP: &wanted})
+	_, err := store.Apply(replicated.By(joe), virtualips.Change{Operation: virtualips.Create, VirtualIP: &wanted})
 	return err
 }
 
@@ -95,7 +96,7 @@ func TestTwoVirtualIPsCannotShareAnAddressOrARouterID(t *testing.T) {
 		t.Errorf("the same router ID for the other family: %v", err)
 	}
 	second.Address = "fd00::53"
-	if _, err := store.Apply(joe, virtualips.Change{Operation: virtualips.Replace, VirtualIP: &second}); err == nil {
+	if _, err := store.Apply(replicated.By(joe), virtualips.Change{Operation: virtualips.Replace, VirtualIP: &second}); err == nil {
 		t.Error("a replacement took the address of another one")
 	}
 	if got := store.VirtualIPs(); len(got) != 2 || got[1].Address != "192.168.1.53" {
@@ -125,7 +126,7 @@ func TestEveryChangeAndRestoreTellsWhoFollows(t *testing.T) {
 
 	restored := virtualips.NewStore()
 	_, changed = restored.Follow()
-	replace, err := restored.PrepareRestore(store.Snapshot())
+	replace, err := restored.PrepareRestore(store.Snapshot(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestEveryChangeAndRestoreTellsWhoFollows(t *testing.T) {
 	}
 	clash := wanted
 	clash.ID, clash.Name = "b", "b"
-	if _, err := restored.PrepareRestore(virtualips.Snapshot{wanted, clash}); err == nil {
+	if _, err := restored.PrepareRestore(virtualips.Snapshot{wanted, clash}, nil); err == nil {
 		t.Error("a snapshot with one address twice was read")
 	}
 }

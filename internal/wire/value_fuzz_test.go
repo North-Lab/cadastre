@@ -10,6 +10,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/fuzztest"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -55,12 +56,12 @@ func FuzzRecordValue(f *testing.F) {
 			{Operation: zones.CreateZone, Zone: &zones.Zone{ID: "z", Name: valueZone, SOA: zones.SOA{PrimaryServer: ".", Mailbox: "."}}},
 			throughJSON(t, change),
 		} {
-			if _, err := store.Apply(owners.Owner{}, c); err != nil {
+			if _, err := store.Apply(replicated.By(owners.Owner{}), c); err != nil {
 				t.Fatalf("%s %q passes the check, but not the change: %v", recordType, value, err)
 			}
 		}
 		restarted := zones.NewStore()
-		replace, err := restarted.PrepareRestore(throughJSON(t, store.Snapshot()))
+		replace, err := restarted.PrepareRestore(throughJSON(t, store.Snapshot()), nil)
 		if err != nil {
 			t.Fatalf("%s %q does not load again: %v", recordType, value, err)
 		}

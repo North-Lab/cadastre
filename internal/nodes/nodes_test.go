@@ -9,6 +9,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
@@ -21,7 +22,7 @@ func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
 	store := nodes.NewStore()
 	must := func(change nodes.Change) nodes.Change {
 		t.Helper()
-		applied, err := store.Apply(change, 1, start)
+		applied, err := store.Apply(replicated.Entry{Term: 1, Time: start}, change)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +35,7 @@ func TestJoinTokenWorksUntilItsExpiryAndOnce(t *testing.T) {
 		must(nodes.Change{Operation: nodes.CreateJoinToken, Token: &nodes.JoinToken{ID: name, Hash: access.Hash(values[name]), ExpiresAt: start.Add(time.Hour)}})
 	}
 	join := func(token, id string, at time.Time) (nodes.Change, error) {
-		return store.Apply(nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id}, Token: &nodes.JoinToken{Hash: access.Hash(values[token])}}, 1, at)
+		return store.Apply(replicated.Entry{Term: 1, Time: at}, nodes.Change{Operation: nodes.JoinNode, Node: &nodes.Node{ID: id}, Token: &nodes.JoinToken{Hash: access.Hash(values[token])}})
 	}
 	refused := func(what string, err error) {
 		t.Helper()

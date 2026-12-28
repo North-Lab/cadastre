@@ -14,6 +14,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 const (
@@ -182,7 +183,7 @@ func (s *Store) Snapshot() Snapshot { return Snapshot(s.VirtualIPs()) }
 
 // PrepareRestore reads a snapshot and changes nothing. The function it returns
 // replaces everything and cannot fail.
-func (s *Store) PrepareRestore(snapshot Snapshot) (replace func(), err error) {
+func (s *Store) PrepareRestore(snapshot Snapshot, _ replicated.Others) (replace func(), err error) {
 	restored, err := objects.Collect(snapshot)
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
 
@@ -99,7 +100,8 @@ type Applied struct {
 //
 // Whoever wrote the change checked it, so one that fails its Check has something
 // that only another version knows, such as a new record type.
-func (s *Store) Apply(writer owners.Owner, c Change) (Applied, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Applied, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Only the text, because wrapping a *problem.Problem would make this a refusal.
 		return Applied{}, errors.New(err.Error())
@@ -393,22 +395,6 @@ func (s *Store) takeOverRecordSet(writer owners.Owner, zoneID, id string) (*reco
 	}
 	set.Owner = writer
 	return set, nil
-}
-
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) (zones []Zone, sets []RecordSet) {
-	for _, zone := range s.Zones() {
-		if zone.Owner == owner {
-			zones = append(zones, zone)
-		}
-		held, _ := s.RecordSets(zone.ID)
-		for _, set := range held {
-			if set.Owner == owner {
-				sets = append(sets, set.RecordSet)
-			}
-		}
-	}
-	return zones, sets
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

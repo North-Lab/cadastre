@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/wire"
 	"github.com/North-Lab/cadastre/internal/zones"
 )
@@ -60,7 +61,7 @@ func TestUpdateOfAnAddressChangesItsReverseRecords(t *testing.T) {
 	t.Parallel()
 	store := zones.NewStore()
 	apply(t, store, zone("home", "home.example"), zone("net", "2.0.192.in-addr.arpa"))
-	if _, err := store.Apply(updateKey, withReverse(set("home", "www", "www.home.example", "A", "192.0.2.1"))); err != nil {
+	if _, err := store.Apply(replicated.By(updateKey), withReverse(set("home", "www", "www.home.example", "A", "192.0.2.1"))); err != nil {
 		t.Fatal(err)
 	}
 	const www = "www.home.example"

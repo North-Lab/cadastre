@@ -6,6 +6,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/objects"
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 )
 
 type Operation string
@@ -48,7 +49,8 @@ func unknownChange(o Operation) error { return fmt.Errorf("unknown change %q", o
 // object that already exists. A deletion returns no object. A refusal is a
 // *problem.Problem, and any other error means that this version cannot read the
 // change.
-func (s *Store) Apply(writer owners.Owner, c Change) (Change, error) {
+func (s *Store) Apply(from replicated.Entry, c Change) (Change, error) {
+	writer := from.Writer
 	if err := c.Check(); err != nil {
 		// Whoever wrote the change checked it, so this version cannot read it. Only
 		// the text, because wrapping a *problem.Problem would make this a refusal.
@@ -83,13 +85,6 @@ func apply(held objects.Collection[VirtualIP], writer owners.Owner, c Change) (n
 		err = unknownChange(c.Operation)
 	}
 	return next, Change{Operation: c.Operation, VirtualIP: &changed}, err
-}
-
-// OwnedBy lists what RenameOwner would change.
-func (s *Store) OwnedBy(owner owners.Owner) []VirtualIP {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.held.OwnedBy(owner)
 }
 
 func (s *Store) RenameOwner(from, to owners.Owner) {

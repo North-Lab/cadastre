@@ -31,7 +31,9 @@ type signedUpdate struct {
 	zones.Update
 }
 
-func (u signedUpdate) check() error {
+func (signedUpdate) Action() string { return updateAction }
+
+func (u signedUpdate) Check() error {
 	if u.KeyID == "" || u.Signature == "" {
 		return errors.New("the update has no key or no signature")
 	}
@@ -180,5 +182,5 @@ func (n *Node) newSignedUpdate(from wire.Update) (signedUpdate, *zones.Outcome, 
 		KeyID: key.ID, SecretVersion: from.Key.Version, Signature: from.Signature,
 		Received: n.now().Unix(), ValidUntil: from.ValidUntil.Unix(), Update: update,
 	}
-	return signed, nil, signed.check()
+	return signed, nil, signed.Check()
 }

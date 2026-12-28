@@ -9,6 +9,7 @@ import (
 
 	"github.com/North-Lab/cadastre/internal/owners"
 	"github.com/North-Lab/cadastre/internal/problem"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/wire"
 )
@@ -125,7 +126,7 @@ func TestInvalidRulesAreRefusedWithTheFieldAndTheReason(t *testing.T) {
 		before := store.Snapshot()
 		err := test.change.Check()
 		if err == nil {
-			_, err = store.Apply(tool, test.change)
+			_, err = store.Apply(replicated.By(tool), test.change)
 		}
 		var refused *problem.Problem
 		if !errors.As(err, &refused) || refused.Kind != test.kind || refused.Field != test.field || !strings.Contains(refused.Reason, test.reason) {
@@ -144,10 +145,10 @@ func TestRepeatedCreationOfARuleReturnsWhatExists(t *testing.T) {
 		t.Errorf("got %+v, want the rule that exists", got.ForwardingRule)
 	}
 	var refused *problem.Problem
-	if _, err := store.Apply(tool, rule(settings.CreateForwardingRule, "other", "ts.net", "2")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+	if _, err := store.Apply(replicated.By(tool), rule(settings.CreateForwardingRule, "other", "ts.net", "2")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 		t.Errorf("other upstreams gave %v, want a conflict", err)
 	}
-	if _, err := store.Apply(owners.Owner{Kind: owners.APIToken, Name: "other"}, rule(settings.CreateForwardingRule, "other", "ts.net", "2", "3")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+	if _, err := store.Apply(replicated.By(owners.Owner{Kind: owners.APIToken, Name: "other"}), rule(settings.CreateForwardingRule, "other", "ts.net", "2", "3")); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 		t.Errorf("another writer gave %v, want a conflict", err)
 	}
 }
@@ -169,7 +170,7 @@ func TestStaleAnswersHaveADefaultAgeUntilItIsSet(t *testing.T) {
 	apply(t, store, staleAnswers(settings.CreateStaleAnswers, 0))
 	requireAge(0)
 	var refused *problem.Problem
-	if _, err := store.Apply(tool, staleAnswers(settings.CreateStaleAnswers, 0)); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
+	if _, err := store.Apply(replicated.By(tool), staleAnswers(settings.CreateStaleAnswers, 0)); !errors.As(err, &refused) || refused.Kind != problem.Conflict {
 		t.Errorf("a second creation gave %v, want a conflict", err)
 	}
 	apply(t, store, staleAnswers(settings.ReplaceStaleAnswers, 604800))
@@ -179,7 +180,7 @@ func TestStaleAnswersHaveADefaultAgeUntilItIsSet(t *testing.T) {
 	}
 	apply(t, store, settings.Change{Operation: settings.ResetStaleAnswers})
 	requireAge(24 * time.Hour)
-	if _, err := store.Apply(tool, settings.Change{Operation: settings.TakeOverStaleAnswers}); !errors.As(err, &refused) || refused.Kind != problem.NotFound {
+	if _, err := store.Apply(replicated.By(tool), settings.Change{Operation: settings.TakeOverStaleAnswers}); !errors.As(err, &refused) || refused.Kind != problem.NotFound {
 		t.Errorf("taking the default over gave %v", err)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/North-Lab/cadastre/internal/link"
 	"github.com/North-Lab/cadastre/internal/nodes"
 	"github.com/North-Lab/cadastre/internal/owners"
+	"github.com/North-Lab/cadastre/internal/replicated"
 	"github.com/North-Lab/cadastre/internal/sealed"
 	"github.com/North-Lab/cadastre/internal/settings"
 	"github.com/North-Lab/cadastre/internal/tokens"
@@ -477,7 +478,7 @@ func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
 	t.Parallel()
 	store := newState().identity
 	provider := identity.Provider{Issuer: "https://id.example.com", ClientID: "cadastre", AdminGroups: []string{"a"}}
-	if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
+	if _, err := store.Apply(replicated.By(writer), identity.Change{Operation: identity.CreateProvider, Provider: &provider}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
@@ -488,7 +489,7 @@ func TestOnlyTheOldestSessionMakesRoomForAnother(t *testing.T) {
 			hours = 1
 		}
 		value := fmt.Sprint(i)
-		if _, err := store.Apply(writer, identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
+		if _, err := store.Apply(replicated.By(writer), identity.Change{Operation: identity.CreateSession, At: now, Session: &identity.Session{
 			ID: value, Issuer: provider.Issuer, ClientID: provider.ClientID, Subject: "u1", Groups: []string{"a"},
 			ExpiresAt: now.Add(time.Duration(hours) * time.Hour), Hash: access.Hash(value),
 		}}); err != nil {
